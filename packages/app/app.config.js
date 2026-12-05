@@ -2,12 +2,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const pkg = require("./package.json");
 const withAndroidAsyncStorageSize = require("./plugins/with-android-async-storage-size");
+const withAndroidIgnoreBoldText = require("./plugins/with-android-ignore-bold-text");
 const withAndroidOptionalCamera = require("./plugins/with-android-optional-camera");
 const withAndroidProfileable = require("./plugins/with-android-profileable");
+const withAndroidSplashWindowBackground = require("./plugins/with-android-splash-window-background");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
 const withPasteInput = require("./plugins/with-paste-input");
 const withPersonalDeviceIos = require("./plugins/with-personal-device-ios");
 const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
+const withAndroidDisplayMetrics = require("./modules/paseo-display-metrics/app.plugin");
 const { getNativeReleaseVersion } = require("./native-release-version");
 const appVariant = process.env.APP_VARIANT ?? "production";
 const isPrivatePreview = appVariant === "private-preview";
@@ -119,6 +122,7 @@ export default {
     userInterfaceStyle: isPrivatePreview ? "dark" : "automatic",
     newArchEnabled: true,
     ios: {
+      icon: "./assets/images/Paseo.icon",
       supportsTablet: true,
       infoPlist: {
         NSMicrophoneUsageDescription: "This app needs access to the microphone for voice commands.",
@@ -136,8 +140,14 @@ export default {
     },
     android: {
       adaptiveIcon: {
+<<<<<<< HEAD
         foregroundImage: "./assets/images/fulcra-v1/adaptive-foreground.png",
         backgroundColor: "#181B1A",
+=======
+        backgroundColor: "#000000",
+        foregroundImage: "./assets/images/android-icon-foreground.png",
+        monochromeImage: "./assets/images/android-icon-monochrome.png",
+>>>>>>> refs/remotes/upstream/tags/v0.19.0
       },
       edgeToEdgeEnabled: true,
       predictiveBackGestureEnabled: false,
@@ -158,9 +168,12 @@ export default {
       searchPaths: ["../../node_modules", "./node_modules"],
     },
     plugins: [
+      "./modules/paseo-hardware-keyboard/app.plugin",
       "expo-router",
       withPasteInput,
       withAndroidScroll,
+      withAndroidDisplayMetrics,
+      withAndroidIgnoreBoldText,
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,
       withAndroidOptionalCamera,
@@ -183,7 +196,12 @@ export default {
           },
         },
       ],
+<<<<<<< HEAD
       ...(isPersonalDeviceIos ? [] : buildProfile.notificationPlugins),
+=======
+      withAndroidSplashWindowBackground,
+      ...buildProfile.notificationPlugins,
+>>>>>>> refs/remotes/upstream/tags/v0.19.0
       "expo-audio",
       [
         "expo-gradle-jvmargs",
