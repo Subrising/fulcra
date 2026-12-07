@@ -198,6 +198,52 @@ describe("AccountUsageRegistry cost control", () => {
   });
 });
 
+describe("AccountUsageRegistry partial readings (FU-863)", () => {
+  const fiveOnly = (at: number): AccountUsageReading => ({
+    state: "allowed",
+    observedAtMs: at,
+    source: "session",
+    windows: [{ id: "five_hour", usedPct: 99, resetsAtMs: at + 3 * 60 * MIN }],
+  });
+
+  it("a session reading with only five_hour gets one header probe, so the row shows the weekly figure", async () => {
+    const { registry, probe } = setup({
+      roster: [work],
+      sessions: () => [{ account: work, observation: fiveOnly(T0) }],
+    });
+    const rows = await registry.list({ refresh: false });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(rows[0].fiveHour?.usedPct).toBe(99); // the session's own figure stays
+    expect(rows[0].weekly?.usedPct).toBe(60); // filled by the probe
+  });
+
+  it("does not probe again inside the cool-down, and does not probe a complete reading", async () => {
+    const { registry, probe, advance } = setup({
+      roster: [work],
+      sessions: () => [{ account: work, observation: fiveOnly(T0) }],
+      probe: async () => null, // header probe fails: weekly stays missing
+    });
+    await registry.list({ refresh: false });
+    await registry.list({ refresh: false });
+    advance(ON_DEMAND_MIN_INTERVAL_MS - 1);
+    await registry.list({ refresh: false });
+    expect(probe).toHaveBeenCalledTimes(1);
+    advance(1);
+    await registry.list({ refresh: false });
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
+  it("probes for the weekly figure in the periodic pass too, and the row path shares an in-flight probe", async () => {
+    const { registry, probe } = setup({
+      roster: [work],
+      sessions: () => [{ account: work, observation: fiveOnly(T0) }],
+    });
+    await Promise.all([registry.periodicPass(), registry.rowFor(work, { refresh: false })]);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(registry.observe()[0].weekly?.usedPct).toBe(60);
+  });
+});
+
 describe("AccountUsageRegistry rows", () => {
   it("lists every pooled account, Claude and Codex, with figures, resets and status", async () => {
     const { registry } = setup({ roster: [work, personal, codex] });
@@ -267,7 +313,15 @@ describe("AccountUsageRegistry rows", () => {
   });
 
   it("drops a window whose reset time has already passed instead of showing a stale figure", async () => {
-    const { registry, advance } = setup({ roster: [work] });
+    let first = true;
+    const { registry, advance } = setup({
+      roster: [work],
+      probe: async () => {
+        if (!first) return null; // the FU-863 re-probe of a stale reading finds nothing
+        first = false;
+        return reading(40, 60, T0);
+      },
+    });
     await registry.list({ refresh: true });
     advance(4 * 24 * 60 * MIN + MIN);
     const [row] = await registry.list({ refresh: false });

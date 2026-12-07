@@ -63,7 +63,26 @@ function absorbObservation(entry: Entry, seen: AccountUsageReading): void {
     entry.sessionReadingKey = observationKey;
     entry.sessionObservedAtMs = seen.observedAtMs;
   }
-  if (!entry.reading || seen.observedAtMs >= entry.reading.observedAtMs) entry.reading = seen;
+  if (!entry.reading || seen.observedAtMs >= entry.reading.observedAtMs) {
+    entry.reading = fillMissingWindows(seen, entry.reading);
+  }
+}
+
+/**
+ * A session event names ONE window. Keep an earlier probe's figure for the other window (when not past its reset),
+ * so a header probe that filled the weekly bar is not wiped by the next partial event.
+ */
+function fillMissingWindows(
+  seen: AccountUsageReading,
+  earlier: AccountUsageReading | null,
+): AccountUsageReading {
+  if (!earlier || earlier === seen) return seen;
+  const missing = earlier.windows.filter(
+    (w) =>
+      !seen.windows.some((s) => s.id === w.id) &&
+      (w.resetsAtMs === null || w.resetsAtMs > seen.observedAtMs),
+  );
+  return missing.length === 0 ? seen : { ...seen, windows: [...seen.windows, ...missing] };
 }
 
 function countQualifiedSession(
@@ -137,6 +156,15 @@ export function accountCacheKey(account: PooledAccount): string {
     .digest("hex")}`;
 }
 
+/** A reading that lacks a window, or holds one past its reset, cannot show both bars. */
+function missingWindow(reading: AccountUsageReading | null, nowMs: number): boolean {
+  if (!reading) return false;
+  return (["five_hour", "weekly"] as const).some((id) => {
+    const found = reading.windows.find((w) => w.id === id);
+    return !found || (found.resetsAtMs !== null && found.resetsAtMs <= nowMs);
+  });
+}
+
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
 
 export class AccountUsageRegistry {
@@ -180,7 +208,10 @@ export class AccountUsageRegistry {
     await Promise.all(
       entries.map(({ entry, account }) => {
         const cold = entry.reading === null && entry.lastAttemptAtMs === null;
-        return options.refresh || cold ? this.refreshEntry(entry, account, "on-demand") : undefined;
+        const partial = missingWindow(entry.reading, this.now());
+        return options.refresh || cold || partial
+          ? this.refreshEntry(entry, account, "on-demand")
+          : undefined;
       }),
     );
     this.absorbSessions();
@@ -198,7 +229,8 @@ export class AccountUsageRegistry {
     const entry = this.upsert(account);
     this.absorbSessions();
     const cold = entry.reading === null && entry.lastAttemptAtMs === null;
-    if (options.refresh || cold) await this.refreshEntry(entry, account, "on-demand");
+    if (options.refresh || cold || missingWindow(entry.reading, this.now()))
+      await this.refreshEntry(entry, account, "on-demand");
     this.absorbSessions();
     return this.row(entry);
   }
@@ -315,9 +347,12 @@ export class AccountUsageRegistry {
     if (entry.inFlight) return entry.inFlight;
     const nowMs = this.now();
     const minGap = mode === "periodic" ? PERIODIC_MIN_INTERVAL_MS : ON_DEMAND_MIN_INTERVAL_MS;
+    // A free session reading can be fresh yet show only one window. Then only the last probe attempt
+    // sets the cool-down, so one header probe can fill the other window (no probe loop).
+    const partial = missingWindow(entry.reading, nowMs);
     const freshestMs = Math.max(
       entry.lastAttemptAtMs ?? -Infinity,
-      entry.reading?.observedAtMs ?? -Infinity,
+      partial ? -Infinity : (entry.reading?.observedAtMs ?? -Infinity),
     );
     if (nowMs - freshestMs < minGap) return Promise.resolve();
     const reader = this.readers.get(entry.account.provider);
