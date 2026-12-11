@@ -28,11 +28,14 @@ describe("pairing target password", () => {
     expect(target.changeUrl(second)).toBe(false);
   });
 
+<<<<<<< HEAD
   it("clears the direct form credential when its advanced URI changes to a relay target", () => {
     const target = new PairingTargetTracker("", true);
     expect(target.changeUrl(relayLink("srv_new"))).toBe(true);
   });
 
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.19.0
   it("keeps the password when a relay URI receives harmless whitespace", () => {
     const uri = relayLink("srv_a");
     const target = new PairingTargetTracker(uri);

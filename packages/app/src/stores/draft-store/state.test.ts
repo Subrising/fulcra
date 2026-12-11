@@ -28,6 +28,7 @@ describe("draft-store lifecycle", () => {
     expect(editDraftRecordText(edited, "", 3).lifecycle).toBe("active");
     expect(editDraftRecordText(undefined, "", 3).lifecycle).toBe("abandoned");
   });
+<<<<<<< HEAD
   it("removes the confirmation identity when a draft is edited or finalized", () => {
     const draft: DraftRecord = {
       input: { text: "sent prompt", attachments: [] },
@@ -41,6 +42,14 @@ describe("draft-store lifecycle", () => {
     expect(cleared?.unconfirmedSend).toBeUndefined();
     expect(cleared?.input).toEqual({ text: "", attachments: [] });
   });
+=======
+  it("keeps the version when a cleared draft publishes empty text again", () => {
+    const cleared = editDraftRecordText(undefined, "", 1);
+    expect(editDraftRecordText(cleared, "", 2)).toBe(cleared);
+    expect(editDraftRecordText(cleared, "follow-up", 2).version).toBe(cleared.version + 1);
+  });
+
+>>>>>>> refs/remotes/upstream/tags/v0.19.0
   it("prunes finalized tombstones after TTL", () => {
     const nowMs = 1_000_000;
     const drafts = {
@@ -159,6 +168,30 @@ describe("draft-store normalization", () => {
         version: 1,
       }),
     ).toEqual({ text: "Review this", attachments: [attachment] });
+  });
+
+  it("preserves attachments restored from a queued message when hydrating a draft", () => {
+    const attachment = {
+      kind: "agent_attachment" as const,
+      attachment: {
+        type: "uploaded_file" as const,
+        id: "upload-1",
+        fileName: "photo.png",
+        mimeType: "image/png",
+        size: 42,
+        path: "/tmp/photo.png",
+        role: "image" as const,
+      },
+    };
+
+    expect(
+      toDraftInputIfReady({
+        input: { text: "Look at this", attachments: [attachment] },
+        lifecycle: "active",
+        updatedAt: 1,
+        version: 1,
+      }),
+    ).toEqual({ text: "Look at this", attachments: [attachment] });
   });
 
   it("preserves workspace file selections when hydrating a draft", () => {

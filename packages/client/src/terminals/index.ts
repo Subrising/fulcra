@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import { z } from "zod";
 import { TerminalActivitySchema } from "@getpaseo/protocol/terminal-activity";
 import type { DaemonClient } from "../daemon-client.js";
@@ -10,8 +11,37 @@ const TerminalSchema = z.object({
   // FU-782: agent activity the host reports (null for a plain shell or a workspace script). An older host omits it.
   activity: TerminalActivitySchema.nullable().optional(),
 });
+=======
+import type { DaemonClientCore } from "../daemon-client-core.js";
 
-export type PaseoTerminal = z.infer<typeof TerminalSchema>;
+export interface PaseoTerminal {
+  id: string;
+  workspaceId: string;
+  cwd: string;
+  name: string;
+}
+>>>>>>> refs/remotes/upstream/tags/v0.19.0
+
+function parseTerminal(value: unknown): PaseoTerminal {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid terminal payload");
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    typeof record.workspaceId !== "string" ||
+    typeof record.cwd !== "string" ||
+    typeof record.name !== "string"
+  ) {
+    throw new Error("Invalid terminal payload");
+  }
+  return {
+    id: record.id,
+    workspaceId: record.workspaceId,
+    cwd: record.cwd,
+    name: record.name,
+  };
+}
 
 export interface PaseoTerminalCreateOptions {
   workspaceId: string;
@@ -44,7 +74,7 @@ export interface PaseoTerminalCaptureOptions {
   requestId?: string;
 }
 
-export type PaseoTerminalCaptureResult = Awaited<ReturnType<DaemonClient["captureTerminal"]>>;
+export type PaseoTerminalCaptureResult = Awaited<ReturnType<DaemonClientCore["captureTerminal"]>>;
 
 export interface PaseoTerminalHandle {
   readonly id: string;
@@ -70,7 +100,7 @@ export interface PaseoWorkspaceTerminalActions {
 }
 
 type TerminalClient = Pick<
-  DaemonClient,
+  DaemonClientCore,
   | "ensureConnected"
   | "getLastServerInfoMessage"
   | "createTerminal"
@@ -99,7 +129,7 @@ export function createTerminalActions(
       workspaceId: options.workspaceId,
     });
     return {
-      entries: result.terminals.map((terminal) => TerminalSchema.parse(terminal)),
+      entries: result.terminals.map((terminal) => parseTerminal(terminal)),
       requestId: result.requestId,
     };
   };
@@ -145,7 +175,7 @@ export function createTerminalActions(
       if (result.error || !result.terminal) {
         throw new Error(result.error ?? "The daemon did not create a terminal");
       }
-      return ref(TerminalSchema.parse(result.terminal));
+      return ref(parseTerminal(result.terminal));
     },
     list,
     ref,
