@@ -1,5 +1,10 @@
+<<<<<<< HEAD
 import { hasCompleteModelFiles, recordModelCompletion } from "./model-integrity.js";
 import { createWriteStream } from "node:fs";
+=======
+import { createReadStream, createWriteStream } from "node:fs";
+import { createHash } from "node:crypto";
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -178,6 +183,21 @@ export async function ensureSherpaOnnxModel(
         onProgress: (receivedBytes, totalBytes) =>
           options.onProgress?.({ phase: "downloading", receivedBytes, totalBytes }),
       });
+    }
+    const archiveSize = (await stat(archivePath)).size;
+    if (archiveSize !== spec.downloadSizeBytes) {
+      await rm(modelDir, { recursive: true, force: true });
+      await rm(archivePath, { force: true });
+      throw new Error(
+        `Model archive size mismatch: expected ${spec.downloadSizeBytes}, got ${archiveSize}`,
+      );
+    }
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(archivePath)) hash.update(chunk);
+    if (!spec.sha256 || hash.digest("hex") !== spec.sha256) {
+      await rm(modelDir, { recursive: true, force: true });
+      await rm(archivePath, { force: true });
+      throw new Error(`Model archive sha256 mismatch for ${path.basename(archivePath)}`);
     }
     options.onProgress?.({ phase: "extracting" });
 

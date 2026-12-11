@@ -1,5 +1,9 @@
+<<<<<<< HEAD
 import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import { X } from "lucide-react-native";
+=======
+import X from "lucide-react-native/icons/x";
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";

@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 // FULCRA(trusted-bundle): configured routing preserves verified bundle/principal/lifetime admission.
 import { configuredControllerPluginId } from "@getpaseo/protocol/bundled-controller";
 import { readPagedPluginCatalog } from "./plugin-catalog-paging.js";
@@ -9223,80 +9224,19 @@ export class DaemonClient {
         submitted: false,
       };
       this.waiters.add(waiter);
+=======
+export * from "./daemon-client-core.js";
+import { DaemonClientCore, type DaemonClientConfig } from "./daemon-client-core.js";
+import { strictProtocolCodec } from "./daemon-protocol-codec-strict.js";
+
+export class DaemonClient extends DaemonClientCore {
+  constructor(config: DaemonClientConfig) {
+    super({
+      ...config,
+      protocolCodec: config.protocolCodec ?? strictProtocolCodec,
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
     });
-
-    const cancel = (error: Error) => {
-      if (settled) {
-        return;
-      }
-
-      if (waiter) {
-        this.waiters.delete(waiter);
-        if (waiter.timeoutHandle) {
-          clearTimeout(waiter.timeoutHandle);
-        }
-      }
-
-      if (rejectFn) {
-        rejectFn(error);
-        return;
-      }
-
-      // Extremely unlikely: cancel called before the Promise executor ran.
-      queueMicrotask(() => {
-        if (!settled && rejectFn) {
-          rejectFn(error);
-        }
-      });
-    };
-
-    return { promise, cancel };
   }
-}
-
-function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionConfig {
-  const {
-    config,
-    provider,
-    cwd,
-    agentId: _agentId,
-    onEvent: _onEvent,
-    idempotencyKey: _idempotencyKey,
-    clientMessageId: _clientMessageId,
-    callerAgentId: _callerAgentId,
-    outputSchema: _outputSchema,
-    attachments: _attachments,
-    worktree: _worktree,
-    autoArchive: _autoArchive,
-    background: _background,
-    env: _env,
-    workspaceId: _workspaceId,
-    initialPrompt: _initialPrompt,
-    images: _images,
-    git: _git,
-    worktreeName: _worktreeName,
-    requestId: _requestId,
-    labels: _labels,
-    ...overrides
-  } = options;
-
-  const baseConfig: Partial<AgentSessionConfig> = {
-    ...(provider ? { provider } : {}),
-    ...(cwd ? { cwd } : {}),
-    ...overrides,
-  };
-
-  const merged = config ? { ...baseConfig, ...config } : baseConfig;
-
-  if (!merged.provider || !merged.cwd) {
-    throw new Error("createAgent requires provider and cwd");
-  }
-
-  return {
-    ...merged,
-    provider: merged.provider,
-    cwd: merged.cwd,
-  };
 }
 import {
   RadiusScratchInputSchema,

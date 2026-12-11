@@ -33,6 +33,10 @@ function workspace(overrides: Partial<SidebarWorkspaceEntry> = {}): SidebarWorks
     hasRunningScripts: false,
     backgroundWorkCount: 0,
     statusEnteredAt: null,
+    waitingOn: 0,
+    heartbeatCount: 0,
+    createdAt: null,
+    lastUserMessageAt: null,
     ...overrides,
     archivingAt: overrides.archivingAt ?? null,
   };

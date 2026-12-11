@@ -6,23 +6,29 @@ import { connectSeedClient } from "../support/helpers/seed-client";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import {
+  closeActiveAgentWithShortcut,
   archiveAgentFromDaemon,
-  archiveAgentFromSessions,
-  clickSessionRow,
   createIdleAgent,
+<<<<<<< HEAD
   createMockIdleAgent,
   expectArchivedAgentFocused,
   expectSessionRowArchived,
   expectSessionRowVisible,
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
   expectWorkspaceArchiveOutcome,
   expectWorkspaceTabHidden,
   fetchAgentArchivedAt,
-  openSessions,
+  openArchivedAgent,
   openWorkspaceWithAgents,
   primeAdditionalPage,
   resetSeededPageState,
+  unarchiveAgentFromConversation,
   reloadWorkspace,
 } from "../support/helpers/archive-tab";
+import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { expectComposerDraft, fillComposerDraft, submitMessage } from "../support/helpers/composer";
+import { awaitAssistantMessage, expectAgentIdle } from "../support/helpers/agent-stream";
 import { expectAgentTabActive } from "../support/helpers/launcher";
 
 async function dismissProtectedConfirmation(
@@ -66,6 +72,31 @@ test.describe("Archive tab reconciliation", () => {
     await tempRepo?.cleanup();
   });
 
+  test("restoring a closed agent retains its unsent composer draft after reload", async ({
+    page,
+  }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "archived-composer-",
+      title: "Restore unsent draft",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await submitMessage(page, "A completed conversation before closing");
+      await awaitAssistantMessage(page);
+      await expectAgentIdle(page);
+      await fillComposerDraft(page, "Keep this unsent message after closing");
+      await expectComposerDraft(page, "Keep this unsent message after closing");
+      await closeActiveAgentWithShortcut(page, agent.agentId);
+      await expect.poll(() => fetchAgentArchivedAt(agent.client, agent.agentId)).not.toBeNull();
+      await page.reload();
+      await openArchivedAgent(page, { agentId: agent.agentId });
+      await unarchiveAgentFromConversation(page);
+      await expectComposerDraft(page, "Keep this unsent message after closing");
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   test("non-UI archive prunes the archived tab across open pages and reload", async ({ page }) => {
     const archived = await createIdleAgent(client, {
       cwd: tempRepo.path,
@@ -83,12 +114,6 @@ test.describe("Archive tab reconciliation", () => {
       await primeAdditionalPage(passivePage);
       await resetSeededPageState(page);
       await resetSeededPageState(passivePage);
-      await openSessions(page);
-      await expectSessionRowVisible(page, archived.title);
-      await expectSessionRowVisible(page, surviving.title);
-      await openSessions(passivePage);
-      await expectSessionRowVisible(passivePage, archived.title);
-      await expectSessionRowVisible(passivePage, surviving.title);
       await openWorkspaceWithAgents(page, [archived, surviving]);
       await openWorkspaceWithAgents(passivePage, [archived, surviving]);
       await archiveAgentFromDaemon(client, archived.id);
@@ -107,7 +132,7 @@ test.describe("Archive tab reconciliation", () => {
     }
   });
 
-  test("Sessions archive prunes the archived tab across open pages", async ({ page }) => {
+  test("UI archive prunes the archived tab across open pages", async ({ page }) => {
     const archived = await createIdleAgent(client, {
       cwd: tempRepo.path,
       workspaceId,
@@ -126,8 +151,13 @@ test.describe("Archive tab reconciliation", () => {
       await resetSeededPageState(passivePage);
       await openWorkspaceWithAgents(page, [archived, surviving]);
       await openWorkspaceWithAgents(passivePage, [archived, surviving]);
-      await openSessions(page);
-      await archiveAgentFromSessions(page, { agentId: archived.id, title: archived.title });
+      await page
+        .getByTestId(`workspace-tab-agent_${archived.id}`)
+        .filter({ visible: true })
+        .first()
+        .click();
+      await closeActiveAgentWithShortcut(page, archived.id);
+      await expect.poll(() => fetchAgentArchivedAt(client, archived.id)).not.toBeNull();
       await reloadWorkspace(page, surviving.workspaceId);
       await expectWorkspaceTabHidden(page, archived.id);
       await expectWorkspaceArchiveOutcome(passivePage, {
@@ -139,7 +169,7 @@ test.describe("Archive tab reconciliation", () => {
     }
   });
 
-  test("clicking an archived session navigates without unarchiving it", async ({ page }) => {
+  test("opening an archived agent navigates without unarchiving it", async ({ page }) => {
     const archived = await createIdleAgent(client, {
       cwd: tempRepo.path,
       workspaceId,
@@ -156,12 +186,9 @@ test.describe("Archive tab reconciliation", () => {
     await archiveAgentFromDaemon(client, archived.id);
     const archivedAt = await fetchAgentArchivedAt(client, archived.id);
     expect(archivedAt).not.toBeNull();
-    await openSessions(page);
-    await expectSessionRowArchived(page, archived.title);
 
-    await clickSessionRow(page, archived.title);
+    await openArchivedAgent(page, { agentId: archived.id });
 
-    await expectArchivedAgentFocused(page, archived.id);
     await expectAgentTabActive(page, archived.id);
     expect(await fetchAgentArchivedAt(client, archived.id)).toBe(archivedAt);
 

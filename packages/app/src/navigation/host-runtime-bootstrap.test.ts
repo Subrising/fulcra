@@ -5,7 +5,6 @@ import {
   resolveHostIndexRoute,
   resolveOrcaHomeAvailability,
   resolveStartupRoute,
-  shouldRunStartupGiveUpTimer,
   startHostRuntimeBootstrap,
   bindHostRuntimeAppState,
 } from "./host-runtime-bootstrap";
@@ -91,6 +90,41 @@ describe("startHostRuntimeBootstrap", () => {
       "decision:true",
     ]);
   });
+
+  it("settles once the registry boot and the managed-daemon start have both finished", async () => {
+    let resolveBoot!: () => void;
+    let resolveDaemonStart!: (result: DaemonStartResult) => void;
+    let settled = false;
+
+    const bootstrap = startHostRuntimeBootstrap({
+      store: {
+        boot: () =>
+          new Promise<void>((resolve) => {
+            resolveBoot = resolve;
+          }),
+      },
+      daemonStartService: {
+        startIfEnabled: () =>
+          new Promise<DaemonStartResult>((resolve) => {
+            resolveDaemonStart = resolve;
+          }),
+      },
+      shouldStartDaemon: false,
+    });
+    void bootstrap.then(() => {
+      settled = true;
+      return;
+    });
+
+    resolveBoot();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    resolveDaemonStart({ ok: false, error: "daemon failed to start" });
+    await bootstrap;
+    expect(settled).toBe(true);
+  });
 });
 
 describe("startup blocking policy", () => {
@@ -101,18 +135,11 @@ describe("startup blocking policy", () => {
     daemonStartError: null,
   };
 
-  it("runs the give-up timer when no startup blocker is active", () => {
+  it("does not block navigation when no startup blocker is active", () => {
     const blocker = resolveStartupBlocker(noBlockerInput);
 
     expect(blocker).toEqual({ kind: "none" });
     expect(resolveStartupNavigationReady({ startupBlocker: blocker })).toBe(true);
-    expect(
-      shouldRunStartupGiveUpTimer({
-        startupBlocker: blocker,
-        anyOnlineHostServerId: null,
-        hasGivenUpWaitingForHost: false,
-      }),
-    ).toBe(true);
   });
 
   it("blocks navigation while desktop is starting the managed daemon", () => {
@@ -124,13 +151,6 @@ describe("startup blocking policy", () => {
 
     expect(blocker).toEqual({ kind: "managed-daemon-starting" });
     expect(resolveStartupNavigationReady({ startupBlocker: blocker })).toBe(false);
-    expect(
-      shouldRunStartupGiveUpTimer({
-        startupBlocker: blocker,
-        anyOnlineHostServerId: null,
-        hasGivenUpWaitingForHost: false,
-      }),
-    ).toBe(false);
   });
 
   it("unblocks navigation when any host is online", () => {
@@ -157,13 +177,6 @@ describe("startup blocking policy", () => {
       message: "daemon failed to start",
     });
     expect(resolveStartupNavigationReady({ startupBlocker: blocker })).toBe(true);
-    expect(
-      shouldRunStartupGiveUpTimer({
-        startupBlocker: blocker,
-        anyOnlineHostServerId: null,
-        hasGivenUpWaitingForHost: false,
-      }),
-    ).toBe(false);
   });
 });
 
@@ -177,7 +190,8 @@ describe("resolveStartupRoute", () => {
     workspaceSelection: null,
     workspaceSelectionStatus: "unknown" as const,
     isWorkspaceSelectionLoaded: true,
-    hasGivenUpWaitingForHost: false,
+    isWaitingForHost: true,
+    isWaitingForSetup: false,
   };
   const baseHostInput = {
     route: { kind: "host" as const, serverId: "server-saved" },
@@ -220,7 +234,7 @@ describe("resolveStartupRoute", () => {
         ...baseIndexInput,
         hostRegistryStatus: "loading",
         workspaceSelection: { serverId: "server-1", workspaceId: "workspace-a" },
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: false,
       }),
     ).toEqual({ kind: "splash" });
   });
@@ -265,7 +279,7 @@ describe("resolveStartupRoute", () => {
         ...baseIndexInput,
         workspaceSelection: { serverId: "server-saved", workspaceId: "workspace-a" },
         hosts: [{ serverId: "server-next" }],
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: false,
       }),
     ).toEqual({ kind: "redirect", href: "/h/server-next" });
   });
@@ -279,21 +293,52 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "redirect", href: "/h/srv-desktop" });
   });
 
+  it("holds the splash over the empty home while setup may still open", () => {
+    expect(
+      resolveStartupRoute({
+        ...baseIndexInput,
+        hosts: [{ serverId: "srv-desktop" }],
+        anyOnlineHostServerId: "srv-desktop",
+        isWaitingForSetup: true,
+      }),
+    ).toEqual({ kind: "splash" });
+  });
+
+  it("restores a saved workspace without waiting for setup", () => {
+    expect(
+      resolveStartupRoute({
+        ...baseIndexInput,
+        hosts: [{ serverId: "server-1" }],
+        workspaceSelection: { serverId: "server-1", workspaceId: "workspace-a" },
+        isWaitingForSetup: true,
+      }),
+    ).toEqual({ kind: "redirect", href: "/h/server-1" });
+  });
+
   it("keeps a known connecting host in app-owned routing instead of showing welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
         hosts: [{ serverId: "server-saved" }],
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: false,
       }),
     ).toEqual({ kind: "redirect", href: "/h/server-saved" });
   });
 
-  it("shows welcome after root startup gives up and no host exists", () => {
+  it("holds the splash while a startup host source can still add a host", () => {
     expect(
       resolveStartupRoute({
         ...baseIndexInput,
-        hasGivenUpWaitingForHost: true,
+        isWaitingForHost: true,
+      }),
+    ).toEqual({ kind: "splash" });
+  });
+
+  it("shows welcome as soon as no host exists and none can still arrive", () => {
+    expect(
+      resolveStartupRoute({
+        ...baseIndexInput,
+        isWaitingForHost: false,
       }),
     ).toEqual({ kind: "redirect", href: "/welcome" });
   });
@@ -325,14 +370,14 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to global project selection instead of welcome", () => {
+  it("sends removed host routes to the new workspace screen for a saved host instead of welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseHostInput,
         route: { kind: "host", serverId: "server-removed" },
         hosts: [{ serverId: "server-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: "/open-project" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
   it("shows welcome from a host route only after the registry proves no hosts exist", () => {
@@ -368,7 +413,11 @@ describe("resolveHostIndexRoute", () => {
     ).toEqual("/h/server-saved/workspace/workspace-a");
   });
 
+<<<<<<< HEAD
   it("opens Orca home when the remembered workspace is proven missing", () => {
+=======
+  it("opens new workspace for the host when the remembered workspace is proven missing", () => {
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
@@ -376,10 +425,17 @@ describe("resolveHostIndexRoute", () => {
         workspaceSelectionStatus: "missing",
         orcaHome: "present",
       }),
+<<<<<<< HEAD
     ).toEqual("/h/server-saved/plugin/orca-organization-next/sidebar/organization");
   });
 
   it("opens Orca home when the remembered workspace belongs to another host", () => {
+=======
+    ).toEqual("/new?serverId=server-saved");
+  });
+
+  it("opens new workspace for the host when the remembered workspace belongs to another host", () => {
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
@@ -387,10 +443,17 @@ describe("resolveHostIndexRoute", () => {
         workspaceSelectionStatus: "exists",
         orcaHome: "present",
       }),
+<<<<<<< HEAD
     ).toEqual("/h/server-saved/plugin/orca-organization-next/sidebar/organization");
   });
 
   it("opens Orca home when no workspace is remembered", () => {
+=======
+    ).toEqual("/new?serverId=server-saved");
+  });
+
+  it("opens new workspace for the host when no workspace is remembered", () => {
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
@@ -412,7 +475,7 @@ describe("resolveHostIndexRoute", () => {
         workspaceSelectionStatus: "unknown",
         orcaHome: "absent",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
   // The catalog arrives after connect. Redirecting before it lands is permanent, so a cold

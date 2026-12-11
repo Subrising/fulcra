@@ -111,17 +111,29 @@ export function resolveWorkerExecArgv(moduleUrl: string = import.meta.url): stri
   );
 }
 
+<<<<<<< HEAD
 export function forkLocalSpeechWorker(): LocalSpeechWorkerProcess {
   const env = { ...process.env };
   applySherpaLoaderEnv(env);
   const worker = fork(fileURLToPath(resolveWorkerUrl()), [], {
+=======
+export function forkLocalSpeechWorker(forkChild: typeof fork = fork): LocalSpeechWorkerProcess {
+  const env = { ...process.env };
+  applySherpaLoaderEnv(env);
+  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
     env,
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "ignore", "pipe", "ipc"],
+<<<<<<< HEAD
   });
   limitChildOutput(worker);
   return worker as LocalSpeechWorkerProcess;
+=======
+    windowsHide: true,
+  }) as LocalSpeechWorkerProcess;
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 }
 
 function isResponse(
@@ -190,9 +202,15 @@ function buildWorkerExitMessage(params: {
           .map(formatPendingRequestForMessage)
           .join(", ")}`
       : "";
+  const crashLogs =
+    process.platform === "darwin" ? "daemon.log and macOS DiagnosticReports" : "daemon.log";
   const stderr = params.stderrTail
     ? ` Last stderr: ${truncateStart(params.stderrTail, USER_ERROR_STDERR_MAX_CHARS)}`
+<<<<<<< HEAD
     : " Check daemon.log and macOS DiagnosticReports for Fulcra Voice crash details.";
+=======
+    : ` Check ${crashLogs} for Paseo Voice crash details.`;
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
   return `Local speech worker exited (${formatExitStatus(params.code, params.signal)})${pending}.${stderr}`;
 }
 
@@ -221,8 +239,12 @@ export class LocalSpeechWorkerClient {
     this.logger = options.logger.child({ component: "local-speech-worker-client" });
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
+<<<<<<< HEAD
     this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
     this.forkWorker = options.forkWorker ?? forkLocalSpeechWorker;
+=======
+    this.forkWorker = options.forkWorker ?? (() => forkLocalSpeechWorker());
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
   }
 
   async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {

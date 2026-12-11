@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import { buildStatusGroups } from "@/hooks/sidebar-status-view-model";
+import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
 import {
   splitPinnedSidebarGroups,
   type PinnedSidebarGroups,
@@ -21,12 +22,24 @@ import {
 } from "@/utils/sidebar-shortcuts";
 import { UNNAMED_HOST } from "@/hosts/host-display-name";
 import { statusWorkspaceGroups, type SidebarWorkspaceGroup } from "./sidebar-labels";
+<<<<<<< HEAD
 import {
   OFFLINE_HOSTS_GROUP_KEY,
   offlineGroupLabel,
   sortOfflineRows,
   type OfflineHostSummary,
 } from "./sidebar-offline-hosts";
+=======
+import { resolveUngroupedSortForHosts, type SidebarSort } from "./sidebar-sort";
+
+const UNGROUPED_GROUP_KEY = "all";
+const EMPTY_WORKSPACE_GROUPS: SidebarWorkspaceGroup[] = [];
+
+export interface SidebarStructuralProjection {
+  pinnedGroups: PinnedSidebarGroups;
+  projectIconTargets: SidebarProjectIconTarget[];
+}
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 
 export interface SidebarProjection {
   pinnedGroups: PinnedSidebarGroups;
@@ -54,18 +67,44 @@ export interface SidebarProjectionInput {
   /** Display names of saved hosts, for per-host counts on group headers. */
   hostNames?: ReadonlyMap<string, string>;
   groupMode: SidebarGroupMode;
+  workspaceSort: SidebarSort;
+  /** False when a host predates the Created and Last prompt times. */
+  workspaceSortSupported: boolean;
   pinnedCollapsed: boolean;
+  /** The Workspaces section is folded to its header, so none of its rows are reachable. */
+  workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
   t: TFunction;
 }
 
-export function buildSidebarProjection(input: SidebarProjectionInput): SidebarProjection {
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+export function buildSidebarStructuralProjection(input: {
+  projects: SidebarProjectEntry[];
+  pinnedKeys: PinnedSidebarKeys;
+  pinnedWorkspaceOrder: string[];
+}): SidebarStructuralProjection {
+  return {
+    pinnedGroups: splitPinnedSidebarGroups({
+      projects: input.projects,
+      keys: input.pinnedKeys,
+      pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+    }),
+    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
+  };
+}
+
+export function buildSidebarWorkspaceGroups(input: {
+  groupMode: SidebarGroupMode;
+  pinnedKeys: PinnedSidebarKeys;
+  workspaceEntriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>;
+  projectNamesByViewKey: Map<string, string>;
+  workspaceSort: SidebarSort;
+  workspaceSortSupported: boolean;
+  t: TFunction;
+}): SidebarWorkspaceGroup[] {
+  if (input.groupMode === "project") {
+    return EMPTY_WORKSPACE_GROUPS;
+  }
   const pinnedWorkspaceKeys = new Set(input.pinnedKeys.pinnedWorkspaceKeys);
   const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
     (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
@@ -73,46 +112,116 @@ export function buildSidebarProjection(input: SidebarProjectionInput): SidebarPr
   // One switch decides both what the list groups by and what the keyboard shortcuts walk, so the
   // two cannot disagree and a new grouping mode is a compile error here rather than a silent
   // fall-through to the project rows.
-  const workspaceGroups = buildWorkspaceGroups(input, unpinnedWorkspaces);
+  return buildWorkspaceGroups(input, unpinnedWorkspaces);
+}
 
+export function buildSidebarShortcutModel(input: {
+  groupMode: SidebarGroupMode;
+  pinnedGroups: PinnedSidebarGroups;
+  workspaceGroups: SidebarWorkspaceGroup[];
+  pinnedCollapsed: boolean;
+  workspacesCollapsed: boolean;
+  collapsedProjectKeys: ReadonlySet<string>;
+  collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+}): SidebarShortcutModel {
   const sections: SidebarShortcutSection[] = [];
   if (!input.pinnedCollapsed) {
-    sections.push({ workspaces: pinnedGroups.pinnedChats });
+    sections.push({ workspaces: input.pinnedGroups.pinnedChats });
   }
-  if (input.groupMode === "project") {
-    sections.push(
-      ...pinnedGroups.unpinnedProjects.map((project) => ({
-        workspaces: project.workspaces,
-        collapsed: input.collapsedProjectKeys.has(project.viewKey),
-      })),
-    );
-  } else {
-    sections.push(
-      ...workspaceGroups.map((group) => ({
-        workspaces: group.rows,
-        collapsed: input.collapsedWorkspaceGroupKeys.has(group.key),
-      })),
-    );
+  // Nothing under a folded Workspaces header is on screen to walk to.
+  if (!input.workspacesCollapsed) {
+    sections.push(...workspaceSections(input, input.pinnedGroups, input.workspaceGroups));
   }
+  return buildSidebarShortcutSections({ sections });
+}
+
+export function buildSidebarProjection(input: SidebarProjectionInput): SidebarProjection {
+  const structural = buildSidebarStructuralProjection({
+    projects: input.projects,
+    pinnedKeys: input.pinnedKeys,
+    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+  });
+  const workspaceGroups = buildSidebarWorkspaceGroups(input);
+  const shortcutModel = buildSidebarShortcutModel({
+    groupMode: input.groupMode,
+    pinnedGroups: structural.pinnedGroups,
+    workspaceGroups,
+    pinnedCollapsed: input.pinnedCollapsed,
+    workspacesCollapsed: input.workspacesCollapsed,
+    collapsedProjectKeys: input.collapsedProjectKeys,
+    collapsedWorkspaceGroupKeys: input.collapsedWorkspaceGroupKeys,
+  });
 
   return {
-    pinnedGroups,
+    pinnedGroups: structural.pinnedGroups,
     workspaceGroups,
-    projectIconTargets: resolveSidebarProjectIconTargets(input.projects),
-    shortcutModel: buildSidebarShortcutSections({ sections }),
+    projectIconTargets: structural.projectIconTargets,
+    shortcutModel,
   };
 }
 
-/** Project mode keeps its project headers and groups nothing; status mode groups the rows. */
+function workspaceSections(
+  input: {
+    groupMode: SidebarGroupMode;
+    collapsedProjectKeys: ReadonlySet<string>;
+    collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  },
+  pinnedGroups: PinnedSidebarGroups,
+  workspaceGroups: SidebarWorkspaceGroup[],
+): SidebarShortcutSection[] {
+  if (input.groupMode === "project") {
+    return pinnedGroups.unpinnedProjects.map((project) => ({
+      workspaces: project.workspaces,
+      collapsed: input.collapsedProjectKeys.has(project.viewKey),
+    }));
+  }
+  return workspaceGroups.map((group) => ({
+    workspaces: group.rows,
+    // A headerless group has no control to collapse it.
+    collapsed: group.leading !== null && input.collapsedWorkspaceGroupKeys.has(group.key),
+  }));
+}
+
+/**
+ * Project mode keeps its project headers and groups nothing; status mode groups the rows; no
+ * grouping puts every row in one group that has no header.
+ */
 function buildWorkspaceGroups(
-  input: SidebarProjectionInput,
+  input: {
+    groupMode: SidebarGroupMode;
+    projectNamesByViewKey: Map<string, string>;
+    workspaceSort: SidebarSort;
+    workspaceSortSupported: boolean;
+    t: TFunction;
+  },
   unpinnedWorkspaces: SidebarWorkspaceEntry[],
 ): SidebarWorkspaceGroup[] {
   switch (input.groupMode) {
     case "project":
-      return [];
+      return EMPTY_WORKSPACE_GROUPS;
     case "status":
+<<<<<<< HEAD
       return buildStatusModeGroups(input, unpinnedWorkspaces);
+=======
+      return statusWorkspaceGroups(
+        buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
+      );
+    case "none":
+      return unpinnedWorkspaces.length === 0
+        ? EMPTY_WORKSPACE_GROUPS
+        : [
+            {
+              key: UNGROUPED_GROUP_KEY,
+              label: "",
+              rows: sortUngroupedWorkspaces(
+                unpinnedWorkspaces,
+                resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
+                input.projectNamesByViewKey,
+              ),
+              leading: null,
+            },
+          ];
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
   }
 }
 
