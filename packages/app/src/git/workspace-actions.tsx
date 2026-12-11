@@ -7,10 +7,12 @@ import { useHostFeatureAvailability } from "@/runtime/host-features";
 
 interface WorkspaceActionsProps {
   serverId: string;
+  workspaceId: string;
   cwd: string;
   workspaceId: string;
 }
 
+<<<<<<< HEAD
 export function WorkspaceActions({ serverId, cwd, workspaceId }: WorkspaceActionsProps) {
   // Where the host can draft wording, Commit and Create PR show an editable draft first.
   const drafts = useHostFeatureAvailability(serverId, "gitAiDrafts") === true;
@@ -19,8 +21,12 @@ export function WorkspaceActions({ serverId, cwd, workspaceId }: WorkspaceAction
     (kind: GitAiStartKind) => setStart((prev) => ({ kind, nonce: (prev?.nonce ?? 0) + 1 })),
     [],
   );
+=======
+export function WorkspaceActions({ serverId, workspaceId, cwd }: WorkspaceActionsProps) {
+>>>>>>> refs/remotes/upstream/tags/v0.20.1
   const { gitActions } = useGitActions({
     serverId,
+    workspaceId,
     cwd,
     icons: GIT_ACTION_ICONS,
     reviewWording: drafts ? reviewWording : undefined,
