@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+<<<<<<< HEAD
   childModeClass,
   resolveAndValidateCreateAgentMode,
   resolveOwnDefaultCreateConfig,
+=======
+  checkModeCeiling,
+  classifyModePrivilege,
+  mergeAgentModeMetadata,
+  resolveAndValidateCreateAgentMode,
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 } from "./create-agent-mode.js";
 
 const CLAUDE_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"];
@@ -116,7 +123,7 @@ describe("resolveAndValidateCreateAgentMode", () => {
         availableModes: OPENCODE_MODES,
       }),
     ).toThrow(
-      "cannot inherit mode 'bypassPermissions' from caller (provider 'claude') for new agent (provider 'opencode'). Pass an explicit mode. Available modes for 'opencode': build, plan",
+      "cannot inherit mode 'bypassPermissions' from caller (provider 'claude') for new agent (provider 'opencode'). Pass an explicit mode in settings.modeId. Available modes for 'opencode': build, plan",
     );
   });
 
@@ -130,7 +137,7 @@ describe("resolveAndValidateCreateAgentMode", () => {
         availableModes: CODEX_MODES,
       }),
     ).toThrow(
-      "cannot inherit mode '<none>' from caller (provider 'opencode') for new agent (provider 'codex'). Pass an explicit mode. Available modes for 'codex': auto, full-access",
+      "cannot inherit mode '<none>' from caller (provider 'opencode') for new agent (provider 'codex'). Pass an explicit mode in settings.modeId. Available modes for 'codex': auto, full-access",
     );
   });
 
@@ -218,7 +225,7 @@ describe("resolveAndValidateCreateAgentMode", () => {
         targetUnattendedMode: "full-access",
       }),
     ).toThrow(
-      "cannot inherit mode 'default' from caller (provider 'claude') for new agent (provider 'codex'). Pass an explicit mode. Available modes for 'codex': auto, full-access",
+      "cannot inherit mode 'default' from caller (provider 'claude') for new agent (provider 'codex'). Pass an explicit mode in settings.modeId. Available modes for 'codex': auto, full-access",
     );
   });
 
@@ -233,7 +240,7 @@ describe("resolveAndValidateCreateAgentMode", () => {
         targetUnattendedMode: undefined,
       }),
     ).toThrow(
-      "cannot inherit mode 'bypassPermissions' from caller (provider 'claude') for new agent (provider 'zai-custom'). Pass an explicit mode. Available modes for 'zai-custom': unknown",
+      "cannot inherit mode 'bypassPermissions' from caller (provider 'claude') for new agent (provider 'zai-custom'). Pass an explicit mode in settings.modeId. Available modes for 'zai-custom': unknown",
     );
   });
 
@@ -250,6 +257,7 @@ describe("resolveAndValidateCreateAgentMode", () => {
   });
 });
 
+<<<<<<< HEAD
 // Update-7 W3 (e69ed191's gate dry run): a Codex lead's create_agent for a Claude worker was refused ("cannot inherit
 // mode 'auto-review' from caller"). For Claude and Codex a new session that names no mode takes ITS OWN provider's
 // default, decided downstream (a host plugin's default, else the provider's persisted default) -- never the caller's.
@@ -424,5 +432,174 @@ describe("resolveOwnDefaultCreateConfig (Claude, Codex)", () => {
     expect(codex.resolveCreateConfig).toBe(resolveOwnDefaultCreateConfig);
     expect(codex.persistsDefaultModeOnCreate).toBe(true);
     expect(claude.persistsDefaultModeOnCreate).toBe(true);
+=======
+describe("mergeAgentModeMetadata", () => {
+  it("preserves a runtime hex colorTier while inheriting permissionTier from static definitions", () => {
+    const merged = mergeAgentModeMetadata(
+      [
+        { id: "plan", label: "Plan", icon: "Bot", colorTier: "#ff6b6b" },
+        { id: "build", label: "Build", icon: "Bot", colorTier: "#4ecdc4" },
+        { id: "review", label: "Review", icon: "Bot", colorTier: "#ffd166" },
+      ],
+      [
+        {
+          id: "build",
+          label: "Build",
+          icon: "Shield",
+          colorTier: "moderate",
+          permissionTier: "moderate",
+        },
+        {
+          id: "plan",
+          label: "Plan",
+          icon: "ShieldEllipsis",
+          colorTier: "planning",
+          permissionTier: "planning",
+        },
+      ],
+    );
+
+    expect(merged).toEqual([
+      {
+        id: "plan",
+        label: "Plan",
+        icon: "Bot",
+        colorTier: "#ff6b6b",
+        permissionTier: "planning",
+      },
+      {
+        id: "build",
+        label: "Build",
+        icon: "Bot",
+        colorTier: "#4ecdc4",
+        permissionTier: "moderate",
+      },
+      {
+        id: "review",
+        label: "Review",
+        icon: "Bot",
+        colorTier: "#ffd166",
+      },
+    ]);
+  });
+
+  it("merges explicit permissionTier independently from colorTier and isUnattended", () => {
+    const merged = mergeAgentModeMetadata(
+      [{ id: "auto", label: "Auto", colorTier: "moderate", permissionTier: "dangerous" }],
+      [
+        {
+          id: "auto",
+          label: "Auto",
+          icon: "Shield",
+          colorTier: "safe",
+          permissionTier: "safe",
+          isUnattended: false,
+        },
+      ],
+    );
+
+    expect(merged).toEqual([
+      {
+        id: "auto",
+        label: "Auto",
+        icon: "Shield",
+        colorTier: "moderate",
+        permissionTier: "dangerous",
+        isUnattended: false,
+      },
+    ]);
+  });
+});
+
+describe("classifyModePrivilege", () => {
+  it("ranks modes by explicit permissionTier independently of colorTier and isUnattended", () => {
+    const modes = [
+      { id: "plan", label: "Plan", colorTier: "#ff6b6b", permissionTier: "planning" as const },
+      { id: "ask", label: "Ask", colorTier: "#38bdf8", permissionTier: "safe" as const },
+      { id: "build", label: "Build", colorTier: "#4ecdc4", permissionTier: "moderate" as const },
+      {
+        id: "auto",
+        label: "Auto",
+        colorTier: "moderate",
+        permissionTier: "dangerous" as const,
+        isUnattended: false,
+      },
+      { id: "custom", label: "Custom", colorTier: "#ffd166" },
+    ];
+
+    expect(
+      classifyModePrivilege({
+        provider: "test",
+        modeId: "plan",
+        isUnattended: false,
+        availableModes: modes,
+      }).rank,
+    ).toBe(1);
+    expect(
+      classifyModePrivilege({
+        provider: "test",
+        modeId: "ask",
+        isUnattended: false,
+        availableModes: modes,
+      }).rank,
+    ).toBe(2);
+    expect(
+      classifyModePrivilege({
+        provider: "test",
+        modeId: "build",
+        isUnattended: false,
+        availableModes: modes,
+      }).rank,
+    ).toBe(3);
+
+    const autoPrivilege = classifyModePrivilege({
+      provider: "test",
+      modeId: "auto",
+      isUnattended: false,
+      availableModes: modes,
+    });
+    expect(autoPrivilege).toMatchObject({ rank: 4, isUnattended: false });
+
+    const buildPrivilege = classifyModePrivilege({
+      provider: "test",
+      modeId: "build",
+      isUnattended: false,
+      availableModes: modes,
+    });
+    expect(checkModeCeiling(buildPrivilege, autoPrivilege)).toMatchObject({
+      allowed: false,
+      reason: expect.stringContaining("cannot set more permissive mode 'auto'"),
+    });
+
+    expect(
+      classifyModePrivilege({
+        provider: "test",
+        modeId: "custom",
+        isUnattended: false,
+        availableModes: modes,
+      }).rank,
+    ).toBeNull();
+  });
+
+  it("falls back to ranked colorTier for unmigrated external plugins without permissionTier", () => {
+    const externalModes = [
+      { id: "plan", label: "Plan", colorTier: "planning" },
+      { id: "ask", label: "Ask", colorTier: "safe" },
+      { id: "edit", label: "Edit", colorTier: "moderate" },
+      { id: "yolo", label: "Yolo", colorTier: "dangerous" },
+    ];
+
+    expect(
+      externalModes.map(
+        (mode) =>
+          classifyModePrivilege({
+            provider: "external-plugin",
+            modeId: mode.id,
+            isUnattended: false,
+            availableModes: externalModes,
+          }).rank,
+      ),
+    ).toEqual([1, 2, 3, 4]);
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   });
 });

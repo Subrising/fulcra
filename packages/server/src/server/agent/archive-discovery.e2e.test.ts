@@ -6,11 +6,10 @@ import { expect, test } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
-import {
-  AgentListItemPayloadSchema,
-  AgentSnapshotPayloadSchema,
-} from "@getpaseo/protocol/messages";
+import { AgentSnapshotPayloadSchema } from "@getpaseo/protocol/messages";
+import { AgentDiscoveryItemSchema } from "./discovery-projections.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { readLocalCredential } from "../local-credential.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
@@ -19,7 +18,7 @@ import { ClaudeAgentClient } from "./providers/claude/agent.js";
 // Opt in to the same workflow with the installed providers instead of test clients.
 const real = process.env.PASEO_ARCHIVE_REAL === "1";
 const StatusSchema = z.object({ snapshot: AgentSnapshotPayloadSchema });
-const ListSchema = z.object({ agents: z.array(AgentListItemPayloadSchema) });
+const ListSchema = z.object({ agents: z.array(AgentDiscoveryItemSchema) });
 
 test.each(["codex", "claude"] as const)(
   "archived %s history remains archived across MCP discovery",
@@ -52,8 +51,11 @@ test.each(["codex", "claude"] as const)(
       StatusSchema.parse(await call("get_agent_status", { agentId, fullResult: true })).snapshot;
     try {
       await client.connect();
+      const localToken = readLocalCredential(daemon.paseoHome);
       await mcp.connect(
-        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`)),
+        new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${daemon.port}/mcp/agents`), {
+          requestInit: { headers: { Authorization: `Bearer ${localToken!}` } },
+        }),
       );
       const realModel = provider === "codex" ? "gpt-5.6-sol" : "haiku";
       const agent = await client.createAgent({
@@ -68,18 +70,18 @@ test.each(["codex", "claude"] as const)(
         agent.id,
         "Reply with ARCHIVE_OK. Do not use tools.",
       );
-      expect((await list(false)).map((item) => item.id)).toContain(agent.id);
+      expect((await list(false)).map((item) => item.agentId)).toContain(agent.id);
       await call("archive_agent", { agentId: agent.id });
       const archivedAt = (await status(agent.id)).archivedAt;
       expect(archivedAt).toEqual(expect.any(String));
-      expect((await list(false)).map((item) => item.id)).not.toContain(agent.id);
+      expect((await list(false)).map((item) => item.agentId)).not.toContain(agent.id);
 
       const timeline = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 });
       expect(timeline.entries.length).toBeGreaterThan(0);
       expect.soft((await status(agent.id)).archivedAt).toBe(archivedAt);
-      expect.soft((await list(false)).map((item) => item.id)).not.toContain(agent.id);
+      expect.soft((await list(false)).map((item) => item.agentId)).not.toContain(agent.id);
       expect
-        .soft((await list(true)).find((item) => item.id === agent.id)?.archivedAt)
+        .soft((await list(true)).find((item) => item.agentId === agent.id)?.archivedAt)
         .toBe(archivedAt);
       const ordinary = await client.fetchAgents({ filter: { includeArchived: false } });
       expect.soft(ordinary.entries.map((entry) => entry.agent.id)).not.toContain(agent.id);
@@ -88,11 +90,17 @@ test.each(["codex", "claude"] as const)(
         .soft(inclusive.entries.find((entry) => entry.agent.id === agent.id)?.agent.archivedAt)
         .toBe(archivedAt);
 
+<<<<<<< HEAD
       // FU-657: Fulcra refuses refresh for an archived agent (restore is `fulcra agent reload`
       // or Unarchive in the app), so the agent stays archived.
       await expect(client.refreshAgent(agent.id)).rejects.toThrow("Agent is archived");
       expect((await status(agent.id)).archivedAt).toBe(archivedAt);
       expect((await list(false)).map((item) => item.id)).not.toContain(agent.id);
+=======
+      await client.refreshAgent(agent.id);
+      expect((await status(agent.id)).archivedAt).toBeNull();
+      expect((await list(false)).map((item) => item.agentId)).toContain(agent.id);
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
     } finally {
       await mcp.close();
       await client.close();

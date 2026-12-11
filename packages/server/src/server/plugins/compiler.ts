@@ -51,11 +51,17 @@ interface CompilerProcess {
 // Reuse the process during a build batch, then release TypeScript's heap.
 // esbuild starts a native child. Terminating a worker thread closes its libuv
 // loop before it can reap that child, leaving a zombie under the daemon PID.
+<<<<<<< HEAD
 class PluginCompiler {
+=======
+export class PluginCompiler {
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   private readonly queue = pLimit(1);
   private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly forkWorker: typeof fork = fork) {}
 
   run<T extends CompilerTask>(
     task: T,
@@ -84,10 +90,18 @@ class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
+<<<<<<< HEAD
     const child = fork(workerUrl, [], {
       execArgv: workerExecArgv,
       serialization: "advanced",
       stdio: ["ignore", "inherit", "inherit", "ipc"],
+=======
+    const child = this.forkWorker(workerUrl, [], {
+      execArgv: workerExecArgv,
+      serialization: "advanced",
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
     });
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());
@@ -138,9 +152,12 @@ class PluginCompiler {
             Object.assign(error, reply.properties);
             if (reply.errors) Object.assign(error, { errors: reply.errors });
             if (reply.warnings) Object.assign(error, { warnings: reply.warnings });
+<<<<<<< HEAD
             // Promise.all can reject while the other target is still compiling.
             // Retire the compiler before another request can enter it.
             this.stopWorker(worker);
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
             reject(error);
           }
         };

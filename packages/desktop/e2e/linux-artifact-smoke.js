@@ -35,11 +35,15 @@ async function main() {
   const portableSandbox = process.argv[3] === "enabled";
   const artifactRoot = process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR;
   const installedOnly = process.argv.includes("--installed-only");
+<<<<<<< HEAD
   const productName = builderName("productName");
   const executableName = builderName("executableName");
   // deb and rpm both install under /opt/<productName>; see scripts/linux-sandbox/after-install.tpl,
   // which electron-builder expands with the same value.
   const installRoot = path.join("/opt", productName);
+=======
+  const portableOnly = process.argv.includes("--portable-only");
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   const extracted = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-linux-artifacts-"));
   const findArtifact = (suffix) => {
     const matches = fs.readdirSync(release).filter((file) => file.endsWith(suffix));
@@ -47,6 +51,7 @@ async function main() {
     return path.join(release, matches[0]);
   };
   try {
+<<<<<<< HEAD
     process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "installed");
     const helper = fs.statSync(path.join(installRoot, "chrome-sandbox"));
     if (helper.uid !== 0 || (helper.mode & 0o7777) !== 0o4755) {
@@ -54,6 +59,24 @@ async function main() {
     }
     await smokePackagedDesktopApp({ appPath: installRoot, executableName, expectedSandbox: true });
     if (installedOnly) return;
+=======
+    if (installedOnly) {
+      const rpmFiles = execFileSync("rpm", ["-qpl", findArtifact(".rpm")], { encoding: "utf8" });
+      if (/^\/usr\/lib\/\.build-id\//m.test(rpmFiles)) {
+        throw new Error("The Paseo RPM claims build-ID paths shared by other Electron packages");
+      }
+    }
+
+    if (!portableOnly) {
+      process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "installed");
+      const helper = fs.statSync("/opt/Paseo/chrome-sandbox");
+      if (helper.uid !== 0 || (helper.mode & 0o7777) !== 0o4755) {
+        throw new Error("Installed native package did not provide a root-owned 4755 helper");
+      }
+      await smokePackagedDesktopApp({ appPath: "/opt/Paseo", expectedSandbox: true });
+      if (installedOnly) return;
+    }
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
     const appImage = findArtifact(".AppImage");
     fs.chmodSync(appImage, 0o755);

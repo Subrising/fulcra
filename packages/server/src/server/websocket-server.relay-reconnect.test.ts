@@ -295,6 +295,9 @@ function createServer(options?: {
     "srv_test",
     createStub<AgentManager>({
       subscribe: vi.fn(() => () => {}),
+      onStop: () => () => {},
+      setQueuedFollowUpHook: vi.fn(),
+      releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
       setNativeMessageReceipts: vi.fn(),
       getAgent: vi.fn(() => null),
@@ -348,7 +351,6 @@ function createServer(options?: {
       })),
       dispose: vi.fn(),
     }),
-    undefined,
     undefined,
     undefined,
     undefined,
@@ -929,6 +931,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(sessionMock.instances).toHaveLength(0);
     await server.close();
   });
+<<<<<<< HEAD
   test("revocation immediately detaches a live device socket", async () => {
     const server = createServer();
     const socket = new MockSocket();
@@ -961,6 +964,75 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
+=======
+
+  test("admits matching localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
+    const protectedServer = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+        localCredential: () => "local-token",
+      },
+    });
+    const passwordlessServer = createServer({
+      auth: {
+        password: "",
+        localCredential: () => "local-token",
+      },
+    });
+    try {
+      const nonLoopbackRequest = {
+        headers: {
+          host: "192.168.1.50:6767",
+          origin: "http://192.168.1.50:6767",
+          "user-agent": "vitest",
+        },
+        socket: { remoteAddress: "192.168.1.50" },
+        url: "/ws",
+      };
+      const protectedSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(protectedServer).attachSocket(
+        protectedSocket,
+        nonLoopbackRequest,
+      );
+      protectedSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("nonloopback-local-cred"),
+          auth: { kind: "localCredential", token: "local-token" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(1));
+      expect(
+        parseServerInfoStatusPayload(sentServerInfoEnvelopes(protectedSocket)[0]?.message?.payload)
+          ?.localCredentialAuth,
+      ).toBe(true);
+
+      const passwordlessStaleSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(passwordlessServer).attachSocket(
+        passwordlessStaleSocket,
+        nonLoopbackRequest,
+      );
+      passwordlessStaleSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("passwordless-stale-local-cred"),
+          auth: { kind: "localCredential", token: "stale-token" },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentServerInfoEnvelopes(passwordlessStaleSocket)).toHaveLength(1),
+      );
+      expect(
+        parseServerInfoStatusPayload(
+          sentServerInfoEnvelopes(passwordlessStaleSocket)[0]?.message?.payload,
+        )?.localCredentialAuth,
+      ).toBe(false);
+    } finally {
+      await protectedServer.close();
+      await passwordlessServer.close();
+    }
+  });
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   beforeEach(() => {
     sessionMock.instances.length = 0;
     vi.useFakeTimers();
@@ -1651,12 +1723,17 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.stableProjectIdentity).toBe(true);
     expect(serverInfo.features?.canonicalSubmittedPrompts).toBe(true);
     expect(serverInfo.features?.providersSnapshotCwd).toBe(true);
+    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
     expect(serverInfo.features?.hopliteProvider).toBe(false);
+    expect(serverInfo.features?.fxProvider).toBe(false);
     expect(serverInfo.features?.pluginLogs).toBe(true);
+    expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
     expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
     expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
     expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
+    expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
+    expect(serverInfo.features?.agentMessageQueue).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
     expect(serverInfo.permissions).toEqual(RELAY_DEVICE_DEFAULT_PERMISSIONS);
     await server.close();

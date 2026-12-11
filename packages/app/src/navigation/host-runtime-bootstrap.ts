@@ -13,7 +13,7 @@ import { buildPluginSurfaceRoute } from "@/plugins/routes";
 import {
   buildHostRootRoute,
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
 
 export const ORCA_ORGANIZATION_PLUGIN_ID = LEGACY_CONTROLLER_PLUGIN_ID;
@@ -73,9 +73,15 @@ export interface StartHostRuntimeBootstrapInput {
   shouldStartDaemon: DaemonStartCondition;
 }
 
-export function startHostRuntimeBootstrap(input: StartHostRuntimeBootstrapInput): void {
+/**
+ * Starts every source that can add a host at launch: the registry boot with its connection probes,
+ * and the managed daemon. Settles once none of them can still add one.
+ */
+export async function startHostRuntimeBootstrap(
+  input: StartHostRuntimeBootstrapInput,
+): Promise<void> {
   const registryReady = input.store.boot();
-  void input.daemonStartService.startIfEnabled({
+  const daemonStart = input.daemonStartService.startIfEnabled({
     shouldStart: async () => {
       await registryReady;
       return typeof input.shouldStartDaemon === "boolean"
@@ -83,6 +89,7 @@ export function startHostRuntimeBootstrap(input: StartHostRuntimeBootstrapInput)
         : input.shouldStartDaemon();
     },
   });
+  await Promise.allSettled([registryReady, daemonStart]);
 }
 
 const WELCOME_ROUTE: Href = "/welcome";
@@ -123,20 +130,6 @@ export function resolveStartupNavigationReady(input: { startupBlocker: StartupBl
   return input.startupBlocker.kind !== "managed-daemon-starting";
 }
 
-export function shouldRunStartupGiveUpTimer(input: {
-  startupBlocker: StartupBlocker;
-  anyOnlineHostServerId: string | null;
-  hasGivenUpWaitingForHost: boolean;
-}): boolean {
-  if (input.anyOnlineHostServerId) {
-    return false;
-  }
-  if (input.hasGivenUpWaitingForHost) {
-    return false;
-  }
-  return input.startupBlocker.kind === "none";
-}
-
 export type StartupRegistryStatus = "loading" | "ready";
 
 export interface IndexStartupRouteTarget {
@@ -163,7 +156,10 @@ export interface ResolveIndexStartupRouteInput extends ResolveStartupRouteBaseIn
   workspaceSelection: ActiveWorkspaceSelection | null;
   workspaceSelectionStatus: WorkspaceSelectionStatus;
   isWorkspaceSelectionLoaded: boolean;
-  hasGivenUpWaitingForHost: boolean;
+  /** A startup host source can still add a host; see `startHostRuntimeBootstrap`. */
+  isWaitingForHost: boolean;
+  /** Setup may still open over the empty home; see `useIsSetupDecisionPending`. */
+  isWaitingForSetup: boolean;
 }
 
 export interface ResolveHostStartupRouteInput extends ResolveStartupRouteBaseInput {
@@ -213,6 +209,7 @@ export function resolveHostIndexRoute(input: {
   ) {
     return buildHostWorkspaceRoute(input.serverId, input.workspaceSelection.workspaceId);
   }
+<<<<<<< HEAD
   // Orca home is a plugin surface, and a host that does not have that plugin installed has
   // nowhere to render it: the surface screen shows "This plugin surface is unavailable" with
   // no shell chrome, so there is no menu and no way back to settings. Sending a fresh install
@@ -230,6 +227,9 @@ export function resolveHostIndexRoute(input: {
       id: ORCA_ORGANIZATION_SIDEBAR_ID,
     },
   );
+=======
+  return buildNewWorkspaceRoute({ serverId: input.serverId });
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 }
 
 function isIndexPathname(pathname: string) {
@@ -264,6 +264,12 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
     };
   }
 
+  // Without a workspace to restore, startup lands on the empty home. A new user's setup opens
+  // over it, so hold the splash until that is known instead of flashing the home first.
+  if (input.isWaitingForSetup) {
+    return { kind: "splash" };
+  }
+
   if (input.anyOnlineHostServerId) {
     return { kind: "redirect", href: buildHostRootRoute(input.anyOnlineHostServerId) };
   }
@@ -273,11 +279,11 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
     return { kind: "redirect", href: buildHostRootRoute(savedHostServerId) };
   }
 
-  if (input.hasGivenUpWaitingForHost) {
-    return { kind: "redirect", href: WELCOME_ROUTE };
+  if (input.isWaitingForHost) {
+    return { kind: "splash" };
   }
 
-  return { kind: "splash" };
+  return { kind: "redirect", href: WELCOME_ROUTE };
 }
 
 function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): StartupRouteDecision {
@@ -287,7 +293,7 @@ function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): Star
 
   const fallbackServerId = input.hosts[0]?.serverId ?? null;
   if (fallbackServerId) {
-    return { kind: "redirect", href: buildOpenProjectRoute() };
+    return { kind: "redirect", href: buildNewWorkspaceRoute({ serverId: fallbackServerId }) };
   }
 
   return { kind: "redirect", href: WELCOME_ROUTE };

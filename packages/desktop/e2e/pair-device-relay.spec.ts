@@ -1,4 +1,4 @@
-import { expect, test } from "../../app/e2e/support/fixtures";
+import { test } from "../../app/e2e/support/fixtures";
 import {
   startIsolatedHostDaemon,
   type IsolatedHostDaemon,
@@ -15,7 +15,11 @@ import {
   expectRelayUpdateRequired,
   expectRelayConsent,
   openPairDeviceModal,
+<<<<<<< HEAD
   openPairDeviceFromHome,
+=======
+  openRelaySecurityDocs,
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   observePairingOfferRequests,
   prepareLocalPairingHost,
   reloadAndOpenPairDevice,
@@ -78,14 +82,6 @@ test.describe("local device relay pairing", () => {
     await expect(page.getByTestId("host-page-pair-device-card")).toContainText(
       "end-to-end encrypted",
     );
-  });
-
-  test("opens the same relay consent dialog from the home screen", async ({ page }) => {
-    await prepareLocalPairingHost(page, relayOffDaemon);
-    await openPairDeviceFromHome(page);
-    const modal = page.getByTestId("open-project-pair-device-modal");
-    await expect(modal.getByText("Enable relay?", { exact: true })).toBeVisible();
-    await expect(modal.getByRole("button", { name: "Enable relay", exact: true })).toBeVisible();
   });
 
   test("shows an actionable error when the daemon disconnects", async ({ page }) => {

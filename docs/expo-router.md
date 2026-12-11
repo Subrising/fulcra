@@ -17,8 +17,8 @@ Each layout owns only the routes directly inside its directory.
   `h/[serverId]/index`.
 - `packages/app/src/app/h/[serverId]/_layout.tsx` owns the host leaves with
   relative screen names: `index`, `workspace/[workspaceId]/index`,
-  `agent/[agentId]`, `sessions`, `open-project`, `settings`,
-  `plugin/[pluginId]/[surfaceId]`, and
+  `agent/[agentId]`, `sessions` (legacy redirect), `open-project` (legacy redirect),
+  `settings`, `plugin/[pluginId]/[surfaceId]`, and
   `plugin/[pluginId]/[contributionKind]/[contributionId]`.
 
 Expo Router warns with `[Layout children]: No route named ...` when a layout
@@ -34,6 +34,7 @@ leaf.
 - Good: `/` -> `/h/[serverId]`
 - Bad: `/` -> `/h/[serverId]/workspace/[workspaceId]`
 
+<<<<<<< HEAD
 `/h/[serverId]` restores a remembered workspace on that same host, waiting for
 saved selection hydration. With no remembered workspace, it opens Fulcra work home
 through the existing plugin surface runtime. This preserves an original Book
@@ -41,6 +42,12 @@ conversation after restart even when only Mini hosts the work overview. The
 controller providing home must have `orca-organization-next`; unavailable controllers
 retain the surface's normal loading/error state. Explicit conversation routes
 keep their saved host and session identity.
+=======
+`/h/[serverId]` is the host home route. The host index restores the last
+remembered workspace for that host after the remembered selection has hydrated
+and the workspace has not been proven missing. If there is no restorable
+workspace, it goes to `/new?serverId=[serverId]`.
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
 The root still selects the remembered host boundary. It must not jump straight
 to a plugin or workspace leaf, or silently choose another online host while the
@@ -54,7 +61,7 @@ to Fulcra home. Connecting a second host must not require opening a project firs
 ## Error Recovery
 
 The root error boundary lives above `ExpoRoot` in `src/root-app.tsx`. Reload
-remounts the router at `/open-project`, preserving saved workspace layouts and
+remounts the router at `/new`, preserving saved workspace layouts and
 the remembered selection. Do not move the boundary inside the root layout:
 catching a render error there unmounts the navigator, so the recovery button
 cannot reliably dispatch a navigation reset. Starting recovery at `/` would
@@ -62,11 +69,17 @@ restore the same workspace and could repeat the crash.
 
 ## App-Wide Route Hops
 
-When app-wide routes such as `/new`, `/settings`, or `/sessions` navigate back
+Keep Add host in `hosts/add-host`, opened through `useAddHost()`. It is an in-place
+flow; callers choose what happens after success. Settings opts into the new host’s
+Overview. Do not send callers to Settings with an `addHost` query parameter: a
+retained route replays that request when appearance changes remount its content.
+The flow provider and sheet host stay outside appearance keys so open drafts survive.
+
+When app-wide routes such as `/new`, `/settings`, or `/schedules` navigate back
 into a host workspace, use `navigateToWorkspace()`. Do not make the caller
 branch on its current route.
 
-Pass only `serverId` and `workspaceId` for normal attention-aware navigation.
+Pass only `serverId` and `workspaceId` to restore the workspace’s selected tab.
 When the action names a specific tab, pass it as `target`; that explicit choice
 is authoritative. Callers should not choose between separate route and tab
 navigation APIs.
@@ -87,14 +100,18 @@ against the wrong deck and disappear offscreen. Follow the
 [retained panel measurement rules](coding-standards.md#retained-panel-measurements)
 for components that intentionally remain mounted while hidden.
 
+Direct `window.history.replaceState` calls must pass `window.history.state`,
+because Expo Router keeps the entry id there.
+
 Hidden host routes may keep their local params while an app-wide route is
 foregrounded. Active-workspace observers must prefer the current pathname and
 only use local param fallback during cold mount (`/` or empty pathname), or a
 hidden workspace can overwrite the remembered workspace before Settings or
-History returns.
+Schedules returns.
 
 Plugin settings use the distinct `settings/hosts/[serverId]/plugins/[pluginId]/[screenId]` leaf;
-Back returns to that host's Plugins page.
+Back returns to that host's Plugins page. Its screen tabs change `screenId` with `router.setParams`,
+so switching tabs adds no stack entries.
 
 Settings detail routes are separate siblings on purpose. Keep
 `settings/[section]`, the host routes, the projects index, and project detail as
@@ -194,6 +211,7 @@ The pure policy tests should still enforce the boundary split:
 - root startup with a saved workspace returns `/h/[serverId]`;
 - host index with the same saved workspace returns
   `/h/[serverId]/workspace/[workspaceId]`;
+<<<<<<< HEAD
 - host index with no restorable workspace returns Fulcra home
   (`/h/[serverId]/plugin/orca-organization-next/sidebar/organization`) when that host contributes
   the surface, and `/open-project` when it does not. Fulcra home lives in a plugin, and the
@@ -201,6 +219,9 @@ The pure policy tests should still enforce the boundary split:
   host that supports plugins is still answering. Offline, unsupported and failed lookups
   resolve immediately — a permanent redirect to a surface that never loads strands the app on
   a screen with no menu.
+=======
+- host index with no restorable workspace returns `/new?serverId=[serverId]`.
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
 ## Checklist
 

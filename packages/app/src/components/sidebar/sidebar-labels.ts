@@ -7,9 +7,14 @@ export interface SidebarWorkspaceGroup {
   key: string;
   label: string;
   rows: SidebarWorkspaceEntry[];
+<<<<<<< HEAD
   leading: { kind: "status"; bucket: StatusBucket } | { kind: "offline" };
   /** Rows per host, by name, when the group spans more than one host (J15/MH4). */
   hostCounts?: ReadonlyArray<{ serverId: string; name: string; count: number }>;
+=======
+  /** The header's icon. Null is a group with no header, whose rows cannot be collapsed. */
+  leading: { kind: "status"; bucket: StatusBucket } | null;
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 }
 
 export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWorkspaceGroup[] {

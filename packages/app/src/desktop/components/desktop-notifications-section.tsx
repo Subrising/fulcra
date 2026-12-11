@@ -1,14 +1,15 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { RotateCw } from "lucide-react-native";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { DesktopPermissionRow } from "@/desktop/components/desktop-permission-row";
 import { useDesktopPermissions } from "@/desktop/permissions/use-desktop-permissions";
+<<<<<<< HEAD
 import {
   DIGEST_MINUTES,
   useDesktopSettings,
@@ -16,13 +17,16 @@ import {
 } from "@/desktop/settings/desktop-settings";
 import { SettingsSection } from "@/components/settings/headings/settings-section";
 import { settingsStyles } from "@/styles/settings";
+=======
+import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
 const ThemedRotateCw = withUnistyles(RotateCw, (theme) => ({
   size: theme.iconSize.md,
   color: theme.colors.foregroundMuted,
 }));
 
-export function DesktopNotificationsSection() {
+export function DesktopNotificationsSection({ title }: { title?: string } = {}) {
   const { t } = useTranslation();
   const { settings, isSaving, updateSettings } = useDesktopSettings();
   const {
@@ -94,7 +98,6 @@ export function DesktopNotificationsSection() {
     () => (
       <Button
         variant="ghost"
-        size="sm"
         leftIcon={refreshIcon}
         onPress={handleRefreshPress}
         disabled={isPermissionBusy}
@@ -121,8 +124,11 @@ export function DesktopNotificationsSection() {
   const notificationsGranted = snapshot?.notifications.state === "granted";
 
   return (
-    <SettingsSection title={t("settings.notifications.title")} trailing={refreshButton}>
-      <View style={settingsStyles.card}>
+    <SettingsSection
+      title={title ?? t("settings.notifications.desktop.title")}
+      trailing={refreshButton}
+    >
+      <SettingsCard>
         <DesktopPermissionRow
           title={t("settings.notifications.permission")}
           status={snapshot?.notifications ?? null}
@@ -130,11 +136,10 @@ export function DesktopNotificationsSection() {
           onRequest={handleRequestNotifications}
           labels={permissionLabels}
         />
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.notifications.playSound")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.notifications.playSoundHint")}</Text>
-          </View>
+        <SettingsRow
+          label={t("settings.notifications.playSound")}
+          hint={t("settings.notifications.playSoundHint")}
+        >
           <Switch
             value={settings.notifications.playSound}
             onValueChange={handlePlaySoundChange}
@@ -142,6 +147,7 @@ export function DesktopNotificationsSection() {
             accessibilityLabel={t("settings.notifications.playSound")}
             testID="desktop-notifications-play-sound-switch"
           />
+<<<<<<< HEAD
         </View>
         <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
           <View style={settingsStyles.rowContent}>
@@ -181,9 +187,19 @@ export function DesktopNotificationsSection() {
                 : t("settings.notifications.permissionRequired")}
             </Text>
           </View>
+=======
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.notifications.test")}
+          hint={
+            notificationsGranted
+              ? t("settings.notifications.testHint")
+              : t("settings.notifications.permissionRequired")
+          }
+        >
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
           <Button
             variant="outline"
-            size="sm"
             onPress={handleSendTestNotification}
             disabled={!notificationsGranted || isPermissionBusy || isSendingTestNotification}
           >
@@ -191,8 +207,8 @@ export function DesktopNotificationsSection() {
               ? t("settings.notifications.sending")
               : t("settings.notifications.send")}
           </Button>
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
       {testNotificationState.status === "success" ? (
         <Alert
           size="sm"
