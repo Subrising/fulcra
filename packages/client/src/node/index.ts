@@ -1,29 +1,17 @@
 export { createHostChannelTransport } from "../hosts/index.js";
-import { HostTransportBudget } from "./buffering.js";
 export { HostTransportBudget } from "./buffering.js";
-import { homedir } from "node:os";
-import type { Agent } from "node:http";
-import { WebSocket } from "ws";
-import { parseHostTarget, type HostTarget } from "@getpaseo/protocol/host-target";
-import { createSshTunnel, type SshTunnel } from "./ssh-tunnel.js";
-import { createWebSocketTransportFactory } from "../daemon-client-websocket-transport.js";
-import { createRelayE2eeTransportFactory } from "../daemon-client-relay-e2ee-transport.js";
-import type { SecurityMode } from "@getpaseo/relay/e2ee";
-import type {
-  DaemonTransport,
-  DaemonTransportFactory,
-  WebSocketLike,
-} from "../daemon-client-transport-types.js";
-import { DaemonClient, type DaemonClientConfig } from "../daemon-client.js";
-
-export { parseHostTarget };
+export { parseHostTarget } from "@getpaseo/protocol/host-target";
 export type { SshTunnel } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
+export { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+export { createLeanHostClient } from "./lean.js";
 
-export interface HostTransportOptions {
-  webSocketAgent?: (url: string) => Agent | undefined;
-}
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
+import { DaemonClient, type DaemonClientConfig } from "../daemon-client.js";
+import { HostTransportBudget } from "./buffering.js";
+import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
 
+<<<<<<< HEAD
 /** A factory owns one attempt, including a fresh SSH process and its teardown. */
 export function createHostTransportFactory(
   connection: string,
@@ -205,17 +193,20 @@ export function createHostTransportFactory(
     };
   };
 }
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.18.2
 export function createHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url" | "transportFactory"> & HostTransportOptions,
+  config: Omit<DaemonClientConfig, "url"> & HostTransportOptions,
   budget?: HostTransportBudget,
 ): DaemonClient {
   const target = parseHostTarget(connection);
-  const { webSocketAgent, ...clientConfig } = config;
+  const { webSocketAgent, transportFactory, ...clientConfig } = config;
   return new DaemonClient({
     ...clientConfig,
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
-    transportFactory: createHostTransportFactory(connection, budget, { webSocketAgent }),
+    transportFactory:
+      transportFactory ?? createHostTransportFactory(connection, budget, { webSocketAgent }),
   });
 }
