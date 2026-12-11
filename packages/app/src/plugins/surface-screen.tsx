@@ -5,6 +5,7 @@ import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpase
 import type { PluginTheme } from "@getpaseo/plugin";
 import { X } from "lucide-react-native";
 import { useCallback, useMemo, type ComponentType } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
@@ -14,21 +15,37 @@ import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { CompactHeader } from "@/components/headers/compact-header";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
+import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { HostFilter } from "@/components/hosts/host-filter";
 import type { HostPickerHost } from "@/components/hosts/host-picker";
+import { Button } from "@/components/ui/button";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+<<<<<<< HEAD
 import { useHostRuntimeClient, useHosts, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+=======
+import {
+  useHostRuntimeClient,
+  useHostRuntimeConnectionStatus,
+  useHosts,
+} from "@/runtime/host-runtime";
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { usePluginHostNavigation } from "./host-navigation";
 import { PluginIconView } from "./icons";
 import { toPluginTheme } from "./theme";
+<<<<<<< HEAD
 import {
   pluginRegistry,
   usePluginEvaluationError,
   useInstalledPlugin,
   usePluginInstallations,
 } from "./registry";
+=======
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "./execution-approval";
+import { useInstalledPlugin, usePluginCatalogStatus, usePluginInstallations } from "./registry";
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
 import { buildPluginSurfaceRoute, pluginScreenParamsFromRoute } from "./routes";
 import {
   legacySidebarItemHostKey,
@@ -46,7 +63,9 @@ import {
   resolvePluginScreenTitle,
   surfaceIdTitle,
   resolvePluginSurfaceContribution,
+  resolvePluginSurfacePlaceholder,
   type PluginSurfaceContributionIdentity,
+  type PluginSurfacePlaceholderStatus,
 } from "./surface-contribution";
 import { resolvePluginPlatform } from "./platform";
 
@@ -56,6 +75,49 @@ const pluginThemeMapping = (theme: Theme) => ({
   theme: toPluginTheme(theme),
 });
 const ThemedX = withUnistyles(X);
+const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const SURFACE_ERRORS = {
+  offline: "Plugin host is offline.",
+  error: "Could not load plugins. Reconnect to try again.",
+  unavailable: "This plugin surface is unavailable.",
+} as const;
+
+function PluginSurfacePlaceholder({
+  status,
+  blocked,
+  onAllow,
+}: {
+  status: PluginSurfacePlaceholderStatus;
+  blocked: boolean;
+  onAllow(): void;
+}) {
+  const { t } = useTranslation();
+  if (status === "loading") {
+    return (
+      <View
+        testID="plugin-surface-loading"
+        accessibilityRole="progressbar"
+        accessibilityLabel="Loading plugin"
+        style={styles.loading}
+      >
+        <ThemedLoadingSpinner size="large" uniProps={mutedColorMapping} />
+      </View>
+    );
+  }
+  if (blocked && status === "unavailable") {
+    return (
+      <View style={styles.blockedState}>
+        <Text style={styles.blockedText}>
+          {t("settings.plugins.clientExecution.surfaceBlocked")}
+        </Text>
+        <Button variant="outline" onPress={onAllow}>
+          {t("settings.plugins.clientExecution.allowAction")}
+        </Button>
+      </View>
+    );
+  }
+  return <Text style={styles.errorText}>{SURFACE_ERRORS[status]}</Text>;
+}
 
 function routeParam(value: string | string[] | undefined): string {
   return typeof value === "string" ? value : "";
@@ -167,8 +229,20 @@ export function PluginSurfaceScreen() {
   const installations = usePluginInstallations(pluginId);
   const hosts = useHosts();
   const client = useHostRuntimeClient(serverId);
+<<<<<<< HEAD
   const connectionError = pluginConnectionRefusal(useHostRuntimeSnapshot(serverId));
   const retryConnection = useCallback(() => client?.ensureConnected(), [client]);
+=======
+  const connectionStatus = useHostRuntimeConnectionStatus(serverId);
+  const catalogStatus = usePluginCatalogStatus(serverId);
+  const clientDecision = usePluginExecutionDecision(serverId, pluginId);
+  const placeholderStatus = resolvePluginSurfacePlaceholder({ connectionStatus, catalogStatus });
+  const allowPlugin = useCallback(() => {
+    if (serverId && pluginId) {
+      pluginExecutionApprovals.setDecision(serverId, pluginId, "approved");
+    }
+  }, [pluginId, serverId]);
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
   const compact = useIsCompactFormFactor();
   const { sidebarItem, surface } = useMemo(
     () => resolvePluginSurfaceContribution(plugin, identity),
@@ -204,7 +278,10 @@ export function PluginSurfaceScreen() {
   const headerLeft = useMemo(
     () => (
       <>
+<<<<<<< HEAD
         {/* FU-62: the host home is this screen; like a workspace it needs the menu to reach the sidebar. */}
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
         <SidebarMenuToggle />
         {icon ? (
           <HeaderIconBadge>
@@ -288,9 +365,17 @@ export function PluginSurfaceScreen() {
             />
           </SurfaceErrorBoundary>
         ) : (
+<<<<<<< HEAD
           <Text style={styles.errorText}>
             {pluginSurfaceUnavailable(connectionError, !!evaluationError, !!(plugin && surface))}
           </Text>
+=======
+          <PluginSurfacePlaceholder
+            status={placeholderStatus}
+            blocked={clientDecision === "declined"}
+            onAllow={allowPlugin}
+          />
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
         )}
       </View>
     </View>
@@ -305,8 +390,22 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     flex: 1,
   },
+  loading: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   errorText: {
     color: theme.colors.statusDanger,
     padding: theme.spacing[4],
+  },
+  blockedState: {
+    padding: theme.spacing[6],
+    alignItems: "flex-start",
+    gap: theme.spacing[3],
+  },
+  blockedText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
   },
 }));
