@@ -43,7 +43,47 @@ describe("buildAgentAttentionNotificationPayload", () => {
     });
   });
 
+<<<<<<< HEAD
   it("summarises a permission by tool name, never by its command text", () => {
+=======
+  it("keeps underscores that sit inside a word", () => {
+    const body = (assistantMessage: string) =>
+      buildAgentAttentionNotificationPayload({
+        reason: "finished",
+        serverId: "srv-1",
+        workspaceId: "workspace-1",
+        agentId: "agent-1",
+        assistantMessage,
+      }).body;
+
+    expect(body("SECOND_REPLY_TOKEN")).toBe("SECOND_REPLY_TOKEN");
+    expect(body("Updated agent_manager.ts.")).toBe("Updated agent_manager.ts.");
+    expect(body("snake_case_name and other_identifiers")).toBe(
+      "snake_case_name and other_identifiers",
+    );
+    // Underscore emphasis outside a word is still stripped.
+    expect(body("see _italic_ here")).toBe("see italic here");
+  });
+
+  it.each([
+    ["Updated _snake_case_name_ today.", "Updated snake_case_name today."],
+    ["_Use agent_manager.ts here._", "Use agent_manager.ts here."],
+    ["Updated _test__agent_manager.py_.", "Updated test__agent_manager.py."],
+    ["[_README_](docs/README.md)を確認しました。", "READMEを確認しました。"],
+  ])("removes outer emphasis from %s", (assistantMessage, expected) => {
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "finished",
+      serverId: "srv-1",
+      workspaceId: "workspace-1",
+      agentId: "agent-1",
+      assistantMessage,
+    });
+
+    expect(payload.body).toBe(expected);
+  });
+
+  it("builds permission notifications from request details", () => {
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
     const payload = buildAgentAttentionNotificationPayload({
       reason: "permission",
       serverId: "srv-2",
@@ -71,6 +111,7 @@ describe("buildAgentAttentionNotificationPayload", () => {
     });
   });
 
+<<<<<<< HEAD
   it("keeps a question's text, redacted, since it is the assistant's own prose", () => {
     const payload = buildAgentAttentionNotificationPayload({
       reason: "permission",
@@ -374,6 +415,25 @@ describe("buildAgentAttentionNotificationPayload", () => {
     });
     expect(everything(finished)).not.toContain(sentinel);
     expect(everything(finished)).not.toMatch(/sk-abcdef|ghp_abcdef|a1B2c3D4a1B2/);
+=======
+  it("includes the tool input when a permission has a reason but no title", () => {
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "permission",
+      serverId: "srv-1",
+      workspaceId: "workspace-1",
+      agentId: "agent-1",
+      permissionRequest: {
+        id: "perm-1",
+        provider: "claude",
+        name: "Bash",
+        kind: "tool",
+        input: { command: "echo hello" },
+        description: "Hook requires approval",
+      },
+    });
+
+    expect(payload.body).toBe('{"command":"echo hello"} - Hook requires approval');
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
   });
 
   it("uses error-specific defaults when reason is error", () => {
