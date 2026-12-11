@@ -1,9 +1,16 @@
 import { preparePluginCatalog } from "./bundle-trust";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import { useEffect } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+<<<<<<< HEAD
 import { useHostFeatureAvailability } from "@/runtime/host-features";
+=======
+import { useHostFeature, useHostFeatureAvailability } from "@/runtime/host-features";
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { pluginExecutionApprovals } from "./execution-approval";
+import { pluginListQueryKey } from "./plugin-list";
 import { pluginRegistry } from "./registry";
 import { sha256Hex } from "./catalog-hash";
 import { pluginSettingsKey, pluginSettingsPrefix } from "./settings/query";
@@ -24,6 +31,7 @@ export function PluginCatalogSync({
   const audio = useVoiceAudioEngineOptional();
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeatureAvailability(serverId, "plugins");
+<<<<<<< HEAD
   const paging = useHostFeatureAvailability(serverId, "pluginCatalogPaging");
 
   useEffect(() => {
@@ -170,7 +178,46 @@ export function PluginCatalogSync({
         .catch((error) => console.warn("[Plugins] Failed to release catalog", error));
     };
   }, [audio, client, connected, serverId, supported, paging]);
+=======
+  const supportsProviderSnapshots = useHostFeature(serverId, "providersSnapshot");
+  const pluginManagementSupported = useHostFeature(serverId, "pluginManagement");
+  const queryClient = useQueryClient();
 
-  useEffect(() => () => pluginRegistry.removeHost(serverId), [serverId]);
+  useEffect(
+    () =>
+      syncPluginCatalog({
+        serverId,
+        client,
+        audio,
+        connected,
+        supported,
+        supportsProviderSnapshots,
+        pluginManagementSupported,
+        registry: pluginRegistry,
+        approvals: pluginExecutionApprovals,
+        onCatalogChanged: () => {
+          void queryClient.invalidateQueries({ queryKey: pluginListQueryKey(serverId) });
+        },
+      }),
+    [
+      audio,
+      client,
+      connected,
+      pluginManagementSupported,
+      queryClient,
+      serverId,
+      supported,
+      supportsProviderSnapshots,
+    ],
+  );
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
+
+  useEffect(
+    () => () => {
+      pluginExecutionApprovals.clearHostPending(serverId);
+      pluginRegistry.removeHost(serverId);
+    },
+    [serverId],
+  );
   return null;
 }

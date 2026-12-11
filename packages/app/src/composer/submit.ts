@@ -1,7 +1,45 @@
+<<<<<<< HEAD
 import { UnconfirmedMessageSendError } from "./submission/model";
+=======
+import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
 import { i18n } from "@/i18n/i18next";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
+
+function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] {
+  const ids: string[] = [];
+  for (const attachment of attachments) {
+    if (typeof attachment !== "object" || attachment === null || !("kind" in attachment)) {
+      continue;
+    }
+    if (
+      attachment.kind === "image" &&
+      "metadata" in attachment &&
+      typeof attachment.metadata === "object" &&
+      attachment.metadata !== null &&
+      "id" in attachment.metadata &&
+      typeof attachment.metadata.id === "string"
+    ) {
+      ids.push(attachment.metadata.id);
+      continue;
+    }
+    if (
+      attachment.kind === "browser_element" &&
+      "attachment" in attachment &&
+      typeof attachment.attachment === "object" &&
+      attachment.attachment !== null &&
+      "screenshot" in attachment.attachment &&
+      typeof attachment.attachment.screenshot === "object" &&
+      attachment.attachment.screenshot !== null &&
+      "id" in attachment.attachment.screenshot &&
+      typeof attachment.attachment.screenshot.id === "string"
+    ) {
+      ids.push(attachment.attachment.screenshot.id);
+    }
+  }
+  return ids;
+}
 
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
@@ -12,11 +50,13 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   forceSend?: boolean;
   isAgentRunning: boolean;
   canSubmit: boolean;
-  queueMessage: (input: { message: string; attachments: TAttachment[] }) => void;
+  /** Resolves once the host has the message in its queue. */
+  queueMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
+  getDraftRevision: () => number;
   setSendError: (message: string | null) => void;
   setIsProcessing: (isProcessing: boolean) => void;
   retainUnconfirmedSend?: (clientMessageId: string) => void;
@@ -44,15 +84,26 @@ export async function submitAgentInput<TAttachment>(
     return "noop";
   }
 
-  if (input.isAgentRunning && !input.forceSend) {
-    input.queueMessage({ message: trimmedMessage, attachments });
+  const shouldQueue = input.isAgentRunning && !input.forceSend;
+
+  // Retain local attachment files before clearing the draft so scheduled GC cannot
+  // delete them while delivery is in flight (especially queued sends that add no
+  // timeline row) or before a failed send restores them to the composer.
+  const releaseAttachments = collectManagedAttachmentIds(attachments).map((id) =>
+    retainAttachmentForGarbageCollection(id),
+  );
+
+  try {
+    // Clear immediately so the submitted timeline row and composer state stay in sync.
     if (shouldClearOnSubmit) {
       input.setUserInput("");
       input.setAttachments([]);
     }
-    return "queued";
-  }
+    const submittedRevision = shouldClearOnSubmit ? input.getDraftRevision() : null;
+    input.setSendError(null);
+    input.setIsProcessing(true);
 
+<<<<<<< HEAD
   // Clear immediately so the submitted timeline row and composer state stay in sync.
   if (shouldClearOnSubmit) {
     input.setUserInput("");
@@ -87,5 +138,33 @@ export async function submitAgentInput<TAttachment>(
 
     input.setIsProcessing(false);
     return "failed";
+=======
+    try {
+      const deliver = shouldQueue ? input.queueMessage : input.submitMessage;
+      await deliver({ message: trimmedMessage, attachments });
+      if (!shouldClearOnSubmit || input.getDraftRevision() === submittedRevision) {
+        input.clearDraft("sent");
+      }
+      input.setIsProcessing(false);
+      return shouldQueue ? "queued" : "submitted";
+    } catch (error) {
+      input.onSubmitError?.(error);
+      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
+        input.setUserInput(trimmedMessage);
+        input.setAttachments(attachments);
+      }
+      input.setSendError(
+        error instanceof Error
+          ? error.message
+          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+      );
+      input.setIsProcessing(false);
+      return "failed";
+    }
+  } finally {
+    for (const release of releaseAttachments) {
+      release();
+    }
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
   }
 }

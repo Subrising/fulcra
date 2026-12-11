@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import {
   requireTerminalKeepCapability,
+<<<<<<< HEAD
   type DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
 import {
@@ -8,6 +9,11 @@ import {
   stopDaemonInstance,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
+=======
+  type DaemonClientCore as DaemonClient,
+} from "@getpaseo/client/internal/daemon-client-core";
+import { stopDaemonInstance, type DaemonInstance } from "@getpaseo/server/daemon-control";
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
 import { connectToDaemon, type ConnectOptions } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
