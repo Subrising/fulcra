@@ -1,3 +1,5 @@
+import { Session } from "node:inspector/promises";
+import { getPluginClientApi } from "./client-state/api";
 import { filePanelTitle } from "@/file-panels/choice/presentation";
 import { i18n } from "@/i18n/i18next";
 import { createPluginHosts } from "./hosts";
@@ -39,6 +41,7 @@ function registry(
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
+    isExecutionApproved: null,
     createRuntime: (installation) => {
       setupClients.set(installation.id, installation.paseo);
       return {
@@ -51,7 +54,7 @@ function registry(
           },
           installation.lifetime.signal,
         ),
-        paseo: installation.paseo,
+        paseo: getPluginClientApi(installation).paseo,
         i18n: installation.i18n,
         device: undefined,
         rpc: async () => {
@@ -59,11 +62,18 @@ function registry(
         },
         openScreen: () => {},
         openSurface: () => {},
+        composers: () => [],
         openSettings: () => {},
         playAudio: async () => {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel: () => {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
+        subscribe: () => {
+          throw new Error("Subscriptions are not used here");
+        },
       };
     },
   });
@@ -231,6 +241,7 @@ test("locale snapshots preserve installation state and observations, then releas
   await expect.poll(() => h.open.size).toBe(0);
 });
 
+<<<<<<< HEAD
 test("reconnect disposes the old API scope while restoring only opted-in view state", async () => {
   const h = registry();
   const entry = catalog("retained-view", "return function() {};");
@@ -257,4 +268,28 @@ test("reconnect disposes the old API scope while restoring only opted-in view st
   h.plugins.removeHost("host");
   await expect.poll(() => h.open.size).toBe(0);
   expect(h.plugins.getSnapshot()).toEqual([]);
+=======
+test("reloading a plugin releases the previous installation", async () => {
+  const h = registry();
+  const options = { client: h.client, audio };
+  const entry = catalog("reloaded");
+  h.plugins.installCatalog("host", [entry], options);
+  // The published snapshot is a copy. Its lifetime belongs to the installation itself.
+  const previous = new WeakRef(h.plugins.getSnapshot()[0]!.lifetime);
+
+  h.plugins.installCatalog("host", [entry], { ...options, replacePluginId: entry.id });
+  expect(h.plugins.getSnapshot()[0]?.lifetime).not.toBe(previous.deref());
+
+  const inspector = new Session();
+  inspector.connect();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await inspector.post("HeapProfiler.collectGarbage");
+    expect(previous.deref() === undefined).toBe(true);
+    expect(h.plugins.getSnapshot()).toHaveLength(1);
+  } finally {
+    inspector.disconnect();
+    h.plugins.removeHost("host");
+  }
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
 });

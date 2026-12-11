@@ -5,7 +5,6 @@ import type { AgentManager, ManagedAgent } from "./agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import {
   buildConfigOverrides,
-  buildSessionConfig,
   extractAttention,
   extractTimestamps,
   isStoredAgentProviderAvailable,
@@ -19,12 +18,7 @@ export class AgentNotFoundError extends Error {
   }
 }
 
-interface PendingAgentInitialization {
-  promise: Promise<ManagedAgent>;
-  options: { broadcastTimeline: boolean };
-}
-
-const pendingAgentInitializations = new Map<string, PendingAgentInitialization>();
+const pendingAgentInitializations = new Map<string, Promise<ManagedAgent>>();
 
 /** Registration can finish while history hydration is still pending. */
 export function agentLoadInProgress(agentId: string): boolean {
@@ -33,23 +27,64 @@ export function agentLoadInProgress(agentId: string): boolean {
 
 export type AgentLoaderManager = Pick<
   AgentManager,
-  | "createAgent"
-  | "getAgent"
-  | "getRegisteredProviderIds"
-  | "hydrateTimelineFromProvider"
-  | "resumeAgentFromPersistence"
+  "createAgentFromRecord" | "getAgent" | "getRegisteredProviderIds" | "resumeAgentFromPersistence"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose">>;
+  Partial<Pick<AgentManager, "waitForAgentClose" | "reconcilePendingProviderSwitch">>;
 
 export interface EnsureAgentLoadedDeps {
   configOverrides?: Partial<import("./agent-sdk-types.js").AgentSessionConfig>;
   agentManager: AgentLoaderManager;
   agentStorage: AgentStorage;
   validProviders?: Iterable<AgentProvider>;
-  broadcastTimeline?: boolean;
+  purpose?: "history" | "interactive";
   logger: Logger;
   /** Refusal-only freshness check for a delayed automatic message. */
   requireRecord?: (record: StoredAgentRecord | null) => void;
+}
+
+/** The agent's history to read: from its runtime, or stored, with no provider session opened. */
+export type AgentHistorySource =
+  | { kind: "live"; agent: ManagedAgent }
+  | { kind: "stored"; record: StoredAgentRecord };
+
+export interface LoadAgentHistoryDeps extends EnsureAgentLoadedDeps {
+  agentManager: AgentLoaderManager & Pick<AgentManager, "hasStoredHistory">;
+}
+
+/**
+ * Resolves an agent for reading its history. A loaded agent is read live. A stored agent whose
+ * history the timeline holds is read without resuming its provider, so it reads even when its
+ * provider is no longer available. Otherwise the provider is resumed, which imports its history
+ * and requires the provider.
+ */
+export async function loadAgentHistory(
+  agentId: string,
+  deps: LoadAgentHistoryDeps,
+): Promise<AgentHistorySource> {
+  const live = deps.agentManager.getAgent(agentId);
+  if (live) return { kind: "live", agent: live };
+  await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
+  const record = await deps.agentStorage.get(agentId);
+  if (!record) throw new AgentNotFoundError(agentId);
+  if (await deps.agentManager.hasStoredHistory(agentId)) {
+    return { kind: "stored", record };
+  }
+  return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
+}
+
+async function requireLoadableRecord(
+  agentId: string,
+  deps: EnsureAgentLoadedDeps,
+): Promise<StoredAgentRecord> {
+  const record = await deps.agentStorage.get(agentId);
+  if (!record) {
+    throw new AgentNotFoundError(agentId);
+  }
+  const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
+  if (!isStoredAgentProviderAvailable(record, validProviders)) {
+    throw new Error(`Agent ${agentId} references unavailable provider '${record.provider}'`);
+  }
+  return record;
 }
 
 export async function ensureUnarchivedAgentLoaded(
@@ -83,8 +118,7 @@ export async function ensureAgentLoaded(
 
   const inflight = pendingAgentInitializations.get(agentId);
   if (inflight) {
-    inflight.options.broadcastTimeline ||= deps.broadcastTimeline === true;
-    return inflight.promise;
+    return inflight;
   }
 
   const existing = deps.agentManager.getAgent(agentId);
@@ -99,25 +133,22 @@ export async function ensureAgentLoaded(
 
   const laterInflight = pendingAgentInitializations.get(agentId);
   if (laterInflight) {
-    laterInflight.options.broadcastTimeline ||= deps.broadcastTimeline === true;
-    return laterInflight.promise;
+    return laterInflight;
   }
 
-  const pendingOptions = {
-    broadcastTimeline: deps.broadcastTimeline === true,
-  };
   const initPromise = (async () => {
+<<<<<<< HEAD
     const record = await deps.agentStorage.get(agentId);
     deps.requireRecord?.(record);
     if (!record) {
       throw new AgentNotFoundError(agentId);
     }
 
+=======
+    await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
+    const record = await requireLoadableRecord(agentId, deps);
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
     const validProviders = deps.validProviders ?? deps.agentManager.getRegisteredProviderIds();
-    if (!isStoredAgentProviderAvailable(record, validProviders)) {
-      throw new Error(`Agent ${agentId} references unavailable provider '${record.provider}'`);
-    }
-
     const handle = toAgentPersistenceHandle(validProviders, record.persistence);
     if (!handle && deps.requireRecord)
       throw Object.assign(new Error("The receiver has no saved provider session"), {
@@ -130,14 +161,24 @@ export async function ensureAgentLoaded(
         handle,
         { ...buildConfigOverrides(record), ...deps.configOverrides },
         agentId,
+<<<<<<< HEAD
         { ...extractTimestamps(record), attention: extractAttention(record) },
         record.archivedAt ? { purpose: "history" } : undefined,
         ...(deps.requireRecord ? ([deps.requireRecord] as const) : ([] as const)),
+=======
+        {
+          ...extractTimestamps(record),
+          attention: extractAttention(record),
+          approveProjectResources: !record.archivedAt,
+        },
+        deps.purpose ? { purpose: deps.purpose } : undefined,
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
       );
       deps.logger.info({ agentId, provider: record.provider }, "Agent resumed from persistence");
     } else {
       // No provider handle to resume: this starts the agent's first session rather than
       // bringing one back, so it stamps activity and carries no stored attention. Records
+<<<<<<< HEAD
       // without a handle never got far enough to accumulate either.
       const config = buildSessionConfig(record, {
         validProviders,
@@ -153,23 +194,24 @@ export async function ensureAgentLoaded(
         fromStoredRecord: true,
         env: record.launchEnv,
       });
+=======
+      // without a handle never got far enough to accumulate either. The manager rereads the
+      // record inside the agent's lane, so a write that lands after this read is not lost.
+      snapshot = await deps.agentManager.createAgentFromRecord(agentId);
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
       deps.logger.info({ agentId, provider: record.provider }, "Agent created from stored config");
     }
 
-    await deps.agentManager.hydrateTimelineFromProvider(agentId, {
-      broadcast: () => pendingOptions.broadcastTimeline,
-    });
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   })();
 
-  const pending: PendingAgentInitialization = { promise: initPromise, options: pendingOptions };
-  pendingAgentInitializations.set(agentId, pending);
+  pendingAgentInitializations.set(agentId, initPromise);
 
   try {
     return await initPromise;
   } finally {
     const current = pendingAgentInitializations.get(agentId);
-    if (current === pending) {
+    if (current === initPromise) {
       pendingAgentInitializations.delete(agentId);
     }
   }

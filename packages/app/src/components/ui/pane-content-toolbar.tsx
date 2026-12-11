@@ -19,6 +19,7 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
   smallIconButtonChromeFrameSize,
+  type IconButtonChromeSize,
 } from "@/components/ui/icon-button-chrome";
 import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
 
@@ -64,6 +65,8 @@ interface ToolbarButtonCommonProps extends Omit<
   tooltip?: ReactNode;
   selected?: boolean;
   compact?: boolean;
+  /** `large` for a button beside full-size rows; pane toolbars keep the default. */
+  size?: IconButtonChromeSize;
   /** A circular highlight, for buttons inside a pill-shaped container. */
   round?: boolean;
   shortcut?: ShortcutKey[][] | null;
@@ -87,6 +90,7 @@ export function ToolbarButton({
   tooltip: tooltipBody,
   selected = false,
   compact = false,
+  size = "small",
   round = false,
   shortcut,
   tooltipSide = "bottom",
@@ -104,7 +108,7 @@ export function ToolbarButton({
     [style, touch],
   );
   const buttonStyle = useIconButtonChromeStyle({
-    size: "small",
+    size,
     compact,
     active: selected,
     disabled: Boolean(disabled),

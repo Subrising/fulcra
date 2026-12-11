@@ -9,8 +9,12 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
+<<<<<<< HEAD
 import { SEAT_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentProviderNotice } from "./agent-sdk-types.js";
+=======
+import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
@@ -25,6 +29,7 @@ export interface LifecycleAgentManager {
   ): T;
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
+<<<<<<< HEAD
   cancelAgentRun(
     agentId: string,
     handle?: TrustedOperationHandle,
@@ -39,6 +44,11 @@ export interface LifecycleAgentManager {
   ): Promise<StoredAgentRecord>;
   closeAgent(agentId: string, handle?: TrustedOperationHandle): Promise<void>;
   assertWorkCloseAllowed?(agentId: string): Promise<void>;
+=======
+  cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }>;
+  closeAgent(agentId: string): Promise<void>;
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -46,7 +56,11 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null>;
+  setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
     updates: {
@@ -194,6 +208,7 @@ export async function archiveAgentCommand(
   agentId: string,
   handle?: TrustedOperationHandle,
 ): Promise<ArchiveAgentResult> {
+<<<<<<< HEAD
   return dependencies.agentManager.withInput(
     agentId,
     "archive",
@@ -230,6 +245,11 @@ export async function archiveAgentCommand(
     commandPayload("archive"),
     handle,
   );
+=======
+  const { archivedAt } = await dependencies.agentManager.archiveAgentForClient(agentId);
+  const record = await dependencies.agentStorage.get(agentId);
+  return { agentId, archivedAt, record };
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
 }
 
 export async function closeAgentCommand(
@@ -306,11 +326,17 @@ export async function setAgentModeCommand(
   input: {
     agentId: string;
     modeId: string;
+    expectedProvider?: AgentProvider;
   },
 ): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.setAgentMode(input.agentId, input.modeId);
+  const notice = await dependencies.agentManager.setAgentMode(
+    input.agentId,
+    input.modeId,
+    input.expectedProvider ? { expectedProvider: input.expectedProvider } : undefined,
+  );
   return { modeId: input.modeId, notice };
 }
+<<<<<<< HEAD
 
 async function archiveStoredAgent(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
@@ -329,3 +355,5 @@ async function archiveStoredAgent(
   const archivedAt = new Date().toISOString();
   return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, operationHandle);
 }
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
