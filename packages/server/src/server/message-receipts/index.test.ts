@@ -2,8 +2,13 @@ import { mkdtemp, rm, readFile, writeFile, readdir, utimes, chmod } from "node:f
 import { promises as fsPromises, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+<<<<<<< HEAD
 import { afterEach, expect, test, vi } from "vitest";
 import { MessageReceipts } from "./index.js";
+=======
+import { afterEach, expect, test } from "vitest";
+import { fingerprintRequest, MessageReceipts } from "./index.js";
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
 
 // Native admission requires directory-entry durability. The Windows refusal is asserted below.
 const posixTest = test.runIf(process.platform !== "win32");
@@ -28,7 +33,8 @@ test("message retries survive reconstruction without submitting twice", async ()
     agentId: "agent",
     messageId: "arrival",
     request: { text: "hello" },
-    send: async () => {
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
       deliveries++;
     },
   };
@@ -83,7 +89,8 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
     agentId: "agent",
     messageId: "arrival",
     request: {},
-    send: async () => {
+    send: async (beforeDispatch: () => Promise<void>) => {
+      await beforeDispatch();
       deliveries++;
       throw new Error("connection lost");
     },
@@ -95,7 +102,7 @@ test("ambiguous provider delivery is never blindly replayed after restart", asyn
   expect(deliveries).toBe(1);
 });
 
-test("failed local message preparation does not leave an ambiguous receipt", async () => {
+test("a send that fails before beforeDispatch can be retried with the same message", async () => {
   const { requests, directory } = await fixture();
   let available = false;
   let sends = 0;
@@ -103,14 +110,13 @@ test("failed local message preparation does not leave an ambiguous receipt", asy
     agentId: "agent",
     messageId: "message",
     request: {},
-    prepare: async () => {
-      if (!available) throw new Error("load failed");
-    },
-    send: async () => {
+    send: async (beforeDispatch: () => Promise<void>) => {
+      if (!available) throw new Error("mode change failed");
+      await beforeDispatch();
       sends++;
     },
   };
-  await expect(requests.send(input)).rejects.toThrow("load failed");
+  await expect(requests.send(input)).rejects.toThrow("mode change failed");
   available = true;
   await new MessageReceipts(directory).send(input);
   available = false;
@@ -118,6 +124,7 @@ test("failed local message preparation does not leave an ambiguous receipt", asy
   expect(sends).toBe(1);
 });
 
+<<<<<<< HEAD
 function queued(authorize = () => {}) {
   return {
     agentId: "target",
@@ -1224,4 +1231,32 @@ test("custom retention keeps terminal receipts beyond the default retention", as
   const restored = new MessageReceipts(directory, Date.now, undefined, { retentionMs: 3 * DAY });
   expect(await restored.maintenance(() => {})).toMatchObject({ recordedIds: 1, prunedCount: 0 });
   restored.stop();
+=======
+test("a send that defers to the queue does not write a completed receipt until complete is called", async () => {
+  const { requests, directory } = await fixture();
+  let attempts = 0;
+  const request = { prompt: "edit" };
+  const input = {
+    agentId: "agent",
+    messageId: "deferred",
+    request,
+    send: async () => {
+      attempts++;
+      return "queued" as const;
+    },
+  };
+  await requests.send(input);
+  // Retrying before delivery completes is not suppressed by a premature completed receipt.
+  await new MessageReceipts(directory).send(input);
+  expect(attempts).toBe(2);
+
+  // Once the queue completes delivery, retries observe the completed receipt.
+  await requests.complete({
+    agentId: "agent",
+    messageId: "deferred",
+    fingerprint: fingerprintRequest(request),
+  });
+  await new MessageReceipts(directory).send(input);
+  expect(attempts).toBe(2);
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
 });

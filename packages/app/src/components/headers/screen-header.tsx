@@ -12,8 +12,12 @@ import {
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
+<<<<<<< HEAD
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
 import { TOUCH_TARGET, useTouchTargets } from "@/hooks/use-touch-targets";
+=======
+import { TitlebarDragSurface } from "@/components/desktop/titlebar-drag-surface";
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
 
 interface ScreenHeaderProps {
   left?: ReactNode;
@@ -66,16 +70,17 @@ export function ScreenHeader({
   return (
     <ComposerDockBackground style={styles.header} testID="composer-dock-header">
       <View style={innerStyle}>
-        <WindowChromeSafeArea
-          placement="inline"
-          horizontalPadding={baseHorizontalPadding}
-          onLayout={onRowLayout}
-          style={rowStyle}
-        >
-          <TitlebarDragRegion />
-          <View style={leftCombinedStyle}>{left}</View>
-          <View style={rightCombinedStyle}>{right}</View>
-        </WindowChromeSafeArea>
+        <TitlebarDragSurface style={styles.dragSurface}>
+          <WindowChromeSafeArea
+            placement="inline"
+            horizontalPadding={baseHorizontalPadding}
+            onLayout={onRowLayout}
+            style={rowStyle}
+          >
+            <View style={leftCombinedStyle}>{left}</View>
+            <View style={rightCombinedStyle}>{right}</View>
+          </WindowChromeSafeArea>
+        </TitlebarDragSurface>
       </View>
     </ComposerDockBackground>
   );
@@ -86,6 +91,9 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   inner: {},
+  dragSurface: {
+    position: "relative",
+  },
   row: {
     minHeight: 48,
     position: "relative",
