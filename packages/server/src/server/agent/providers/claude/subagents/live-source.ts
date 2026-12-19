@@ -49,9 +49,9 @@ interface TaskStartedMessage {
 }
 
 /** Task-tool subagents. Backgrounded shell commands announce as `local_bash`. */
-const CLAUDE_SUBAGENT_TASK_TYPE = "local_agent";
+export const CLAUDE_SUBAGENT_TASK_TYPE = "local_agent";
 /** Workflow executions use the same announced task lifecycle as Task-tool subagents. */
-const CLAUDE_WORKFLOW_TASK_TYPE = "local_workflow";
+export const CLAUDE_WORKFLOW_TASK_TYPE = "local_workflow";
 
 /**
  * Not every announced task belongs in the subagents track. Verified on the wire:
@@ -319,9 +319,16 @@ export class ClaudeTaskProtocolSource {
     return observations;
   }
 
+<<<<<<< HEAD
   /** True while any declared task is still running; idle sleep must not end its process. */
   hasRunningTasks(): boolean {
     for (const id of this.declaredIds) if (this.lastStatusById.get(id) === "running") return true;
+=======
+  hasRunningTasks(): boolean {
+    for (const id of this.declaredIds) {
+      if (this.lastStatusById.get(id) === "running") return true;
+    }
+>>>>>>> refs/remotes/upstream/tags/v0.18.2
     return false;
   }
 
