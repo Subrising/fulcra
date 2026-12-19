@@ -5,6 +5,7 @@ import { fetchAllAgents } from "../../utils/agent-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 import { collectMultiple } from "../../utils/command-options.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
+import { resolveDisplayModel } from "./display-model.js";
 
 type FetchAgentsOptions = NonNullable<
   Parameters<Awaited<ReturnType<typeof connectToDaemon>>["fetchAgents"]>[0]
@@ -15,7 +16,7 @@ export function addLsOptions(cmd: Command): Command {
     .description("List agents. By default excludes archived agents.")
     .option("-a, --all", "Include archived and background agents")
     .option("-g, --global", "List agents across all directories")
-    .option("--background", "Include background workspace agents")
+    .option("--background", "Include background agents and agents in background workspaces")
     .option(
       "--label <key=value>",
       "Filter by label (can be used multiple times)",
@@ -25,8 +26,11 @@ export function addLsOptions(cmd: Command): Command {
     .option("--thinking <id>", "Filter by thinking option ID");
 }
 
-/** Agent list item for display */
-export interface AgentListItem {
+/** Agent list item for structured output and table display. */
+export interface AgentListItem extends Pick<
+  AgentSnapshotPayload,
+  "createdAt" | "updatedAt" | "lastUserMessageAt" | "archivedAt" | "backgroundWork"
+> {
   id: string;
   shortId: string;
   name: string;
@@ -37,6 +41,9 @@ export interface AgentListItem {
   note: string;
   cwd: string;
   created: string;
+  background: boolean;
+  labels: Record<string, string>;
+  workspaceId: string | null;
 }
 
 /** Helper to get relative time string */
@@ -58,13 +65,6 @@ function shortenPath(path: string): string {
     return "~" + path.slice(home.length);
   }
   return path;
-}
-
-function normalizeModelId(modelId: string | null | undefined): string | null {
-  if (typeof modelId !== "string") return null;
-  const normalized = modelId.trim();
-  if (!normalized || normalized.toLowerCase() === "default") return null;
-  return normalized;
 }
 
 /** Schema for agent ls output */
@@ -92,7 +92,17 @@ export const agentLsSchema: OutputSchema<AgentListItem> = {
   ],
 };
 
+/** Inclusive listings mark background agents so they read apart from visible ones. */
+const agentLsInclusiveSchema: OutputSchema<AgentListItem> = {
+  ...agentLsSchema,
+  columns: [
+    ...agentLsSchema.columns,
+    { header: "BACKGROUND", field: (item) => (item.background ? "yes" : "-"), width: 10 },
+  ],
+};
+
 /** Transform agent snapshot to AgentListItem */
+<<<<<<< HEAD
 export function toListItem(agent: AgentSnapshotPayload): AgentListItem {
   const model = normalizeModelId(agent.runtimeInfo?.model) ?? normalizeModelId(agent.model);
   // A stored record has native lifecycle "closed" whenever no provider process is loaded for it, also after a restart
@@ -102,6 +112,10 @@ export function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     !agent.archivedAt &&
     (agent.status === "idle" || agent.status === "running");
   const status = unloaded ? agent.status : (agent.nativeLifecycle ?? agent.status);
+=======
+function toListItem(agent: AgentSnapshotPayload): AgentListItem {
+  const model = resolveDisplayModel(agent);
+>>>>>>> refs/remotes/upstream/tags/v0.19.1
   return {
     id: agent.id,
     shortId: agent.id.slice(0, 7),
@@ -112,6 +126,14 @@ export function toListItem(agent: AgentSnapshotPayload): AgentListItem {
     note: unloaded ? "not loaded" : "",
     cwd: shortenPath(agent.cwd),
     created: relativeTime(agent.createdAt),
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
+    archivedAt: agent.archivedAt,
+    backgroundWork: agent.backgroundWork,
+    background: agent.background === true,
+    labels: agent.labels,
+    workspaceId: agent.workspaceId ?? null,
   };
 }
 
@@ -135,16 +157,20 @@ export interface AgentLsOptions extends CommandOptions {
 }
 
 function parseLabelFilters(labels: string[] | undefined): Record<string, string> {
-  const labelFilters: Record<string, string> = {};
-  for (const labelStr of labels ?? []) {
-    const eqIndex = labelStr.indexOf("=");
-    if (eqIndex !== -1) {
-      const key = labelStr.slice(0, eqIndex);
-      const value = labelStr.slice(eqIndex + 1);
-      labelFilters[key] = value;
-    }
-  }
-  return labelFilters;
+  return Object.fromEntries(
+    (labels ?? []).map((label) => {
+      const separator = label.indexOf("=");
+      const key = label.slice(0, separator);
+      if (separator === -1 || !key.trim()) {
+        throw {
+          code: "INVALID_LABEL",
+          message: `Invalid label format: ${label}`,
+          details: "Labels must include a non-empty key in key=value format",
+        } satisfies CommandError;
+      }
+      return [key, label.slice(separator + 1)];
+    }),
+  );
 }
 
 export function buildAgentLsFetchOptions(
@@ -205,6 +231,7 @@ export async function listAgents(
     options: Parameters<typeof connectToDaemon>[0],
   ) => Promise<AgentLsClient> = connectToDaemon,
 ): Promise<AgentLsResult> {
+  const fetchOptions = buildAgentLsFetchOptions(options);
   const client = await connect({ target: options.daemonTarget });
 
   try {
@@ -217,8 +244,6 @@ export async function listAgents(
       throw error;
     }
 
-    const labelFilters = parseLabelFilters(options.label);
-    const fetchOptions = buildAgentLsFetchOptions(options);
     let agents = await fetchAllAgents(client, fetchOptions);
 
     // By default, exclude archived agents. `-a` includes them.
@@ -237,7 +262,8 @@ export async function listAgents(
     }
 
     // Apply label filtering only when explicitly requested.
-    if (Object.keys(labelFilters).length > 0) {
+    const labelFilters = fetchOptions.filter?.labels;
+    if (labelFilters) {
       agents = agents.filter((a) => {
         const agentLabels = a.labels;
         for (const [key, value] of Object.entries(labelFilters)) {
@@ -270,7 +296,7 @@ export async function listAgents(
     return {
       type: "list",
       data: items,
-      schema: agentLsSchema,
+      schema: options.all || options.background ? agentLsInclusiveSchema : agentLsSchema,
     };
   } catch (err) {
     await client.close().catch(() => {});
