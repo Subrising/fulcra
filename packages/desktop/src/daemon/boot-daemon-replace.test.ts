@@ -72,7 +72,7 @@ describe("busy counts", () => {
     );
     expect(countLiveTerminals([])).toBe(0);
   });
-  it("FU-782 an idle shell tab does not count; agent activity counts while working or recent", () => {
+  it("blocks replacement when a shell has no activity report or an agent was active recently", () => {
     const now = Date.parse("2026-11-12T10:00:00Z");
     const minutesAgo = (minutes: number) => now - minutes * 60_000;
     const terminal = (name: string, activity: unknown) => ({ id: name, name, activity });
@@ -90,7 +90,7 @@ describe("busy counts", () => {
         ],
         now,
       ),
-    ).toBe(0);
+    ).toBe(2);
     expect(
       countLiveTerminals(
         [

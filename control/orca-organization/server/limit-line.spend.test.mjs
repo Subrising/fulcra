@@ -42,7 +42,7 @@ test("without timezone text the fallback zone is used", () => {
 test("plain forms: no kind word, no raise-it part", () => {
   assert.equal(
     parseLimitLine("You've hit your limit · resets 3pm (Australia/Brisbane)", AT).kind,
-    "usage",
+    "session",
   );
   assert.equal(
     parseLimitLine("You’ve hit your session limit · resets 3pm (Australia/Brisbane)", AT).kind,

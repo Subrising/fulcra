@@ -19,6 +19,7 @@ import {
   assign,
   readAccounts,
   accountOf,
+  accountLimit,
   setAccount,
   setRotateOnLimit,
   markAccountLimited,
@@ -201,6 +202,15 @@ test("FU-834: a monthly-spend first-turn stop marks the account limited until th
   assert.equal(stop.state, "waiting", "not finished as completed");
   assert.match(stop.outcome, /moving to account "Personal"/);
   assert.deepEqual(w.rotated, [{ session: id, from: "Work", to: "Personal" }]); // one report to the owner
+  const marked = readAccounts(w.root).accounts.find((x) => x.id === a.id);
+  const updated = {
+    ...marked,
+    usageUnderLimit: true,
+    usageObservedAt: new Date(w.clock.now + 1000).toISOString(),
+  };
+  assert.equal(accountLimit(updated, w.clock.now + 1000)?.until, marked.limitedUntil);
+  assert.equal(accountLimit(updated, Date.parse(marked.limitedUntil)), null);
+  assert.equal(accountLimit({ ...updated, limitNote: null }, w.clock.now + 1000), null);
   assert.equal(accountOf(readAccounts(w.root), id).id, b.id);
   assert.equal(
     readAccounts(w.root).accounts.find((x) => x.id === a.id).limitedUntil,
@@ -257,6 +267,29 @@ const firstTurnTail = (text = SPEND) => {
   ];
   return t;
 };
+test("a short tail starting after earlier work is not a first turn", () => {
+  const truncated = firstTurnTail();
+  truncated.entries[0].seqStart = 8;
+  truncated.entries[0].seqEnd = 8;
+  truncated.entries[1].seqStart = 9;
+  truncated.entries[1].seqEnd = 9;
+  truncated.maxSeq = 9;
+  assert.equal(detectStop(truncated).firstTurn, false);
+});
+
+test("a plain limit line passes live confirmation and yields a shareable mark", async (t) => {
+  const w = world(t);
+  const a = await addAccount(w.root, { provider: "claude", name: "Work" }, w.clock.now);
+  const b = await addAccount(w.root, { provider: "claude", name: "Personal" }, w.clock.now + 1);
+  const id = await w.enrol();
+  w.tails.set(id, firstTurnTail("You've hit your limit · resets 3am (Australia/Brisbane)"));
+  await assign(w.root, id, "claude", w.clock.now - 60_000);
+  await w.control.usageLimits.onAgent({ id, provider: "claude", status: "idle", updatedAt: "u1" });
+  const state = readAccounts(w.root);
+  assert.equal(accountOf(state, id).id, b.id);
+  assert.equal(state.accounts.find((x) => x.id === a.id).limitKind, "session");
+});
+
 test("FU-834: a first-turn death moves NOW to the next account with rotateOnLimit OFF, restarts it in place and tells the parent once", async (t) => {
   const w = world(t);
   const a = await addAccount(w.root, { provider: "claude", name: "Work" }, w.clock.now),

@@ -1328,9 +1328,12 @@ describe("owned startup and Settings recovery", () => {
       expect(manager.keepsBootReplacementRunningOnQuitSync()).toBe(true);
       expect(logged("app quit keeps the daemon that replaced the boot daemon running")).toBe(true);
     });
-    it("FU-782 is replaced at once while only an idle shell tab is open", async () => {
+    it("FU-782 waits for a shell with no activity report to close", async () => {
       terminals = [{ id: "t1", name: "Terminal 1", workspaceId: "w", cwd: "/w", activity: null }];
       await manager.createDaemonCommandHandlers().start_desktop_daemon();
+      expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
+      terminals = [];
+      await untilCalled(mocks.startDaemonInstance);
       expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
       launchedWithCommandCentre();
     });

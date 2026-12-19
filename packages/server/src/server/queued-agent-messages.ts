@@ -116,7 +116,8 @@ export const LATE_MESSAGE_MS = 24 * 60 * 60_000;
  * refused with a reason. Another message keeps its text and gets one "late, from <date>" line.
  */
 export function expireStale(record: Record, now: number): void {
-  if (!["queued", "uncertain"].includes(record.state)) return;
+  // Drain reconciles uncertain sends first. Only an absent receipt can put one back in the queue.
+  if (record.state !== "queued") return;
   record.createdAt ??= now;
   const age = now - record.createdAt;
   const from = new Date(record.createdAt).toISOString();

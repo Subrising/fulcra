@@ -123,6 +123,8 @@ test.describe("History search", () => {
   test.describe.configure({ timeout: 300_000 });
 
   test.beforeAll(async () => {
+    // FU-864: the first idle agent waits for OpenCode catalog discovery.
+    test.setTimeout(180_000);
     tempRepo = await createTempGitRepo("main-sessions-search-");
     client = await connectSeedClient();
     const created = await client.createWorkspace({

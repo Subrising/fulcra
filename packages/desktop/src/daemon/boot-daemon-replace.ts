@@ -88,20 +88,15 @@ export function countBusySessions(items: unknown): number {
 
 /** A terminal whose agent activity changed this recently counts as busy. */
 export const BOOT_DAEMON_TERMINAL_RECENT_MS = 10 * 60_000;
-/** The daemon names a plain shell tab "Terminal N"; workspace scripts and named terminals get another name. */
-const DEFAULT_TERMINAL_NAME = /^Terminal \d+$/;
 
 /**
- * FU-782: terminals that keep the daemon busy. The daemon reports no foreground process and no output time. It
- * reports `activity` only for an agent that sends hook reports (state, changedAt). So a terminal is busy when:
- * its agent is working or waits for input; its activity changed within the recent window; or it reports no
- * activity and is not a plain shell tab (a workspace script, a named terminal: their process is unknown, so they are
- * kept). An idle "Terminal N" shell tab does not block the replace.
+ * A shell name cannot prove that the terminal is idle. Without an activity
+ * report, a build or editor can be running even in a default shell tab.
  */
 export function countLiveTerminals(items: unknown, nowMs = Date.now()): number {
   return listItems(items, "Terminal").filter((item) => {
     if (typeof item !== "object" || item === null) return true;
-    const { name, activity } = item as { name?: unknown; activity?: unknown };
+    const { activity } = item as { activity?: unknown };
     if (typeof activity === "object" && activity !== null) {
       const { state, attentionReason, changedAt } = activity as {
         state?: unknown;
@@ -112,7 +107,7 @@ export function countLiveTerminals(items: unknown, nowMs = Date.now()): number {
       if (typeof changedAt !== "number" || !Number.isFinite(changedAt)) return true;
       return nowMs - changedAt < BOOT_DAEMON_TERMINAL_RECENT_MS;
     }
-    return !(typeof name === "string" && DEFAULT_TERMINAL_NAME.test(name));
+    return true;
   }).length;
 }
 

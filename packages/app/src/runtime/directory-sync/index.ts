@@ -560,8 +560,15 @@ export class DirectorySync {
     loadDirectoryCache: boolean,
   ): Promise<void> {
     if (loadDirectoryCache) {
-      this.primeWorkspaceTransactionForCacheLoad();
-      await this.loadCachedDirectory();
+      const primed = this.primeWorkspaceTransactionForCacheLoad();
+      try {
+        await this.loadCachedDirectory();
+      } catch (error) {
+        const deltas = primed && this.workspaceTransactions.fail(primed);
+        if (deltas) for (const delta of deltas) this.applyWorkspaceDelta(delta);
+        this.cacheLoad = null;
+        throw error;
+      }
     }
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
@@ -794,10 +801,10 @@ export class DirectorySync {
 
   // Updates that arrive before a refresh completes have no trusted baseline to advance from.
   // Holding them keeps their cursor out of the cache until the refresh they are applied over.
-  private primeWorkspaceTransactionForCacheLoad(): void {
+  private primeWorkspaceTransactionForCacheLoad() {
     const connection = this.getOnlineConnection();
     if (!connection) return;
-    this.workspaceTransactions.begin(connection.source, () =>
+    return this.workspaceTransactions.begin(connection.source, () =>
       this.createWorkspaceRefreshSnapshot(),
     );
   }

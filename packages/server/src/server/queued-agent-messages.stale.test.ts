@@ -38,14 +38,14 @@ describe("expireStale", () => {
     expect(r.reason).toContain("too old");
   });
 
-  test("an uncertain pause notice past its life is refused too", () => {
+  test("an uncertain notice waits for reconciliation before expiry", () => {
     const r = record({
       state: "uncertain",
       createdAt: NOW - PAUSE_NOTICE_LIFE_MS - 1,
       request: { text: "x", pauseNotice: true },
     });
     expireStale(r, NOW);
-    expect(r.state).toBe("refused");
+    expect(r.state).toBe("uncertain");
   });
 
   test("a fresh pause notice stays queued", () => {
@@ -150,7 +150,7 @@ describe("restart replay", () => {
       },
     ]);
     const state = Object.fromEntries(records.map((r) => [r.id, r.state]));
-    expect(state).toEqual({ notice: "refused", "stale-uncertain": "refused", real: "queued" });
+    expect(state).toEqual({ notice: "refused", "stale-uncertain": "uncertain", real: "queued" });
     expect(records.find((r) => r.id === "real")!.request.text).toBe("please review PR 12");
   });
 });

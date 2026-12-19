@@ -5,7 +5,7 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DaemonClient,
   WorkspaceLabelListPayload,
@@ -939,6 +939,55 @@ describe("DirectorySync session readiness", () => {
     });
     expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(true);
     directory.dispose();
+  });
+
+  it("releases buffered workspace deltas when reading the cache fails", async () => {
+    const serverId = "failed-directory-cache";
+    serverIds.add(serverId);
+    const client = new FakeDirectoryClient();
+    const commit = vi.fn();
+    const directory = new DirectorySync(
+      serverId,
+      {
+        onAgentStoppedRunning: () => undefined,
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      {
+        readAgent: async () => undefined,
+        readWorkspace: async () => undefined,
+        readDirectory: async () => {
+          throw new Error("cache failed");
+        },
+        commitDirectoryMutations: commit,
+      },
+    );
+    directory.connectionChanged({
+      client: client as unknown as DaemonClient,
+      status: "online",
+      source: { clientGeneration: 1, connectionEpoch: 1 },
+    });
+    try {
+      const refresh = directory.refreshWorkspaces();
+      const apply = vi.spyOn(directory, "applyWorkspaceDelta" as never);
+      directory["receiveWorkspaceDelta"](
+        { clientGeneration: 1, connectionEpoch: 1 },
+        { kind: "remove", id: "held" },
+      );
+      expect(apply).not.toHaveBeenCalled();
+      await expect(refresh).rejects.toThrow("cache failed");
+      expect(apply).toHaveBeenCalledWith({ kind: "remove", id: "held" });
+      expect(commit).toHaveBeenCalledWith(serverId, expect.any(Array));
+      expect(
+        directory["workspaceTransactions"].record(
+          { clientGeneration: 1, connectionEpoch: 1 },
+          { kind: "remove", id: "deleted-live" },
+        ),
+      ).toBe(false);
+    } finally {
+      directory.dispose();
+    }
   });
 
   it("does not use a cached checkpoint when the corresponding cache read loses its race", async () => {

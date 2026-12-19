@@ -37,6 +37,7 @@ test("holds the runtime when a turn that called a cron tool ends without a Stop 
 
   // The turn schedules a cron and is interrupted, so no Stop hook reports it.
   callTool("CronCreate");
+  runtime.observeStop(undefined);
   expect(runtime.canStopRuntime()).toBe(false);
 
   runtime.observeStop([{ id: "99eb0b69", schedule: "0 */6 * * *", recurring: true, prompt: "hi" }]);

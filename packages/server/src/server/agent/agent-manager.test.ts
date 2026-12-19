@@ -18862,3 +18862,23 @@ test("idle cleanup gives a newly restored runtime a fresh idle window while keep
   expect((await h.sweep({ now: h.later(61) })).collected).toHaveLength(1);
   expect(h.closes).toBe(closesBeforeRestore + 1);
 });
+
+test("an idle provider exit settles a deferred steer notice only once", async () => {
+  const manager = new AgentManager({ clients: {}, logger });
+  const agent = { id: "child" };
+  manager["timelineStore"].initialize(agent.id);
+  const recordFinishNotice = vi.fn(async () => undefined);
+  Reflect.set(manager, "registry", {
+    getCached: () => ({ finishNotice: { status: "armed", messageId: "notice" } }),
+    recordFinishNotice,
+  });
+  const pending = vi.spyOn(manager, "hasPendingSteer").mockReturnValue(true);
+  const finish = manager["recordOwnedFinish"].bind(manager);
+  await finish(agent as never, "first", "finished", true);
+  expect(recordFinishNotice).not.toHaveBeenCalled();
+  pending.mockReturnValue(false);
+  await finish(agent as never, undefined, "errored", false);
+  await finish(agent as never, undefined, "errored", false);
+  expect(recordFinishNotice).toHaveBeenCalledTimes(1);
+  expect(recordFinishNotice.mock.calls[0]?.slice(0, 3)).toEqual(["child", "first", "errored"]);
+});

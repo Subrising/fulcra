@@ -34,8 +34,9 @@ export class ClaudeRuntimeSafety {
 
   /** Called with the session crons of each main-thread Stop hook. Older CLIs omit them. */
   observeStop(sessionCrons: readonly SessionCronSummary[] | undefined): void {
+    if (!sessionCrons) return;
     this.sessionCronsUnknown = false;
-    if (sessionCrons) this.sessionCrons = sessionCrons.length;
+    this.sessionCrons = sessionCrons.length;
   }
 
   observe(message: SDKMessage): void {
