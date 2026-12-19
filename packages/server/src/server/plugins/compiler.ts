@@ -1,6 +1,7 @@
-import { type ChildProcess, fork } from "node:child_process";
+import { type ChildProcess, type ForkOptions, fork } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { terminateWithTreeKill } from "../../utils/tree-kill.js";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
@@ -84,11 +85,13 @@ class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
-    const child = fork(workerUrl, [], {
+    const options: ForkOptions & { windowsHide: boolean } = {
       execArgv: workerExecArgv,
       serialization: "advanced",
+      windowsHide: true,
       stdio: ["ignore", "inherit", "inherit", "ipc"],
-    });
+    };
+    const child = fork(workerUrl, [], options);
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());
       child.on("error", () => {
@@ -107,10 +110,28 @@ class PluginCompiler {
     this.worker = null;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    this.stopping = worker.exited;
+    this.stopping = this.retire(worker);
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
     if (worker.child.connected) worker.child.disconnect();
+  }
+
+  private async retire(worker: CompilerProcess): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const grace = new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), 5000);
+        timer.unref();
+      });
+      if (await Promise.race([worker.exited.then(() => true), grace])) return;
+      await terminateWithTreeKill(worker.child, { gracefulTimeoutMs: 1000, forceTimeoutMs: 1000 });
+    } catch {
+      // A failed tree lookup must not leave every subsequent compilation waiting.
+      if (worker.child.exitCode === null && worker.child.signalCode === null)
+        worker.child.kill("SIGKILL");
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async request<T extends CompilerTask>(

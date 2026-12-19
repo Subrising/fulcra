@@ -52,6 +52,7 @@ function isFirstTurnStop(tail, last) {
   return (
     tail.entries.length < TAIL_LIMIT &&
     before.length === 1 &&
+    before[0].seqStart === 1 &&
     before[0].item?.type === "user_message"
   );
 }

@@ -3046,7 +3046,14 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
 
+    const betweenTurns =
+      !this.activeForegroundTurnId && !this.autonomousTurn && this.hasPendingSteer();
     const interrupt = this.interruptActiveTurn();
+    // Withdrawal clears the queued messages synchronously. Report the cancellation
+    // before another turn can start and take ownership of this event.
+    if (betweenTurns && !this.hasPendingSteer()) {
+      this.notifySubscribers({ type: "turn_canceled", provider: "claude", reason: "Interrupted" });
+    }
     if (this.autonomousTurn) {
       this.flushPendingToolCalls();
       this.completeAutonomousTurn();
@@ -4741,7 +4748,7 @@ class ClaudeAgentSession implements AgentSession {
       this.finishForegroundTurn(failure);
       return;
     }
-    if (this.autonomousTurn) {
+    if (this.autonomousTurn || this.hasPendingSteer()) {
       this.dispatchEvents([failure]);
     }
   }

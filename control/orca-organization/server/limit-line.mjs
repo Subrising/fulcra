@@ -14,7 +14,7 @@ const LEGACY = /^Claude AI usage limit reached\|(\d{10})$/;
 // The "monthly spend" line carries the 5-hour window's reset ("your 5-hour limit resets 3am"), so it is a "session" stop.
 // Downstream (rotate's live confirmation, the host-link schema) accepts only "session" and "weekly" kinds.
 const limitKindOf = (kind) =>
-  /\bspend\b/i.test(kind ?? "") ? "session" : (kind ?? "usage").toLowerCase();
+  /\bspend\b/i.test(kind ?? "") ? "session" : (kind ?? "session").toLowerCase();
 const WHEN = /^(?:([A-Z][a-z]{2}) (\d{1,2})(?:,| at) )?(\d{1,2})(?::(\d{2}))?(am|pm)$/;
 
 function zoneOffset(zone, instant) {

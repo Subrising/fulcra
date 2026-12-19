@@ -1647,6 +1647,84 @@ describe("ClaudeAgentSession features", () => {
     await session.close();
   });
 
+  test("a Claude stream failure before a queued steer starts settles its original notice", async () => {
+    const { queryFactory } = createQueryMock();
+
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory: queryFactory as unknown as NonNullable<
+        ConstructorParameters<typeof ClaudeAgentClient>[0]
+      >["queryFactory"],
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const { AgentManager } = await import("../../agent-manager.js");
+    const manager = new AgentManager({ clients: {}, logger });
+    const agent = { id: "child", session };
+    manager["timelineStore"].initialize(agent.id);
+    manager["agents"].set(agent.id, agent as never);
+    const recordFinishNotice = vi.fn(async () => undefined);
+    Reflect.set(manager, "registry", {
+      getCached: () => ({ finishNotice: { status: "armed", messageId: "notice" } }),
+      recordFinishNotice,
+    });
+    const finish = manager["recordOwnedFinish"].bind(manager);
+    let result: Promise<void> | null = null;
+    const unsubscribe = session.subscribe((event) => {
+      if (event.type === "turn_failed")
+        result = finish(agent as never, undefined, "errored", false);
+    });
+    try {
+      const { turnId } = await session.startTurn("first");
+      await session.steerActiveTurn?.("next", { expectedTurnId: turnId });
+      const internal = session as unknown as {
+        finishForegroundTurn(event: AgentStreamEvent): void;
+        failActiveTurns(message: string): void;
+      };
+      internal.finishForegroundTurn({ type: "turn_completed", provider: "claude" });
+      expect(session.hasPendingSteer?.()).toBe(true);
+      await finish(agent as never, turnId, "finished", true);
+      expect(recordFinishNotice).not.toHaveBeenCalled();
+      internal.failActiveTurns("stream ended");
+      await result;
+      expect(recordFinishNotice).toHaveBeenCalledTimes(1);
+      expect(recordFinishNotice.mock.calls[0]?.slice(0, 3)).toEqual(["child", turnId, "errored"]);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
+  test("withdrawal between Claude turns reports the canceled steer", async () => {
+    const { queryFactory, queryMock } = createQueryMock();
+    Object.assign(queryMock, { interrupt: async () => {}, cancelAsyncMessage: async () => true });
+    const client = new ClaudeAgentClient({
+      logger,
+      queryFactory: queryFactory as unknown as NonNullable<
+        ConstructorParameters<typeof ClaudeAgentClient>[0]
+      >["queryFactory"],
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+    const events: AgentStreamEvent[] = [];
+    const unsubscribe = session.subscribe((event) => events.push(event));
+    try {
+      const { turnId } = await session.startTurn("first");
+      await session.steerActiveTurn?.("next", { expectedTurnId: turnId });
+      const internal = session as unknown as {
+        finishForegroundTurn(event: AgentStreamEvent): void;
+      };
+      internal.finishForegroundTurn({ type: "turn_completed", provider: "claude" });
+      expect(session.hasPendingSteer?.()).toBe(true);
+      await session.interrupt();
+      expect(session.hasPendingSteer?.()).toBe(false);
+      expect(events.filter((e) => e.type === "turn_canceled")).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      await session.close();
+    }
+  });
+
   test("pushes a steer into the exact active Claude query without starting another turn", async () => {
     const { queryFactory } = createQueryMock();
     const client = new ClaudeAgentClient({

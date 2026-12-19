@@ -9993,7 +9993,10 @@ export class AgentManager {
   }
 
   // Claude can run an accepted steer as a separate autonomous turn.
-  private readonly deferredSteerFinishes = new WeakMap<ActiveManagedAgent, string>();
+  private readonly deferredSteerFinishes = new WeakMap<
+    ActiveManagedAgent,
+    { messageId: string; turnId: string }
+  >();
 
   private recordOwnedFinish(
     agent: ActiveManagedAgent,
@@ -10001,9 +10004,13 @@ export class AgentManager {
     reason: "finished" | "errored" | "stopped",
     foreground: boolean,
   ): Promise<void> | null {
-    if (!turnId || !this.registry || (!foreground && !this.deferredSteerFinishes.has(agent)))
-      return null;
-    const deferredId = this.deferredSteerFinishes.get(agent);
+    const deferred = this.deferredSteerFinishes.get(agent);
+    // A provider can exit between turns, before the queued steer gets a turn ID.
+    if (!turnId && reason !== "finished" && deferred) {
+      turnId = deferred.turnId;
+      foreground = false;
+    }
+    if (!turnId || !this.registry || (!foreground && !deferred)) return null;
     this.deferredSteerFinishes.delete(agent);
     let notice;
     try {
@@ -10012,9 +10019,9 @@ export class AgentManager {
       return null;
     }
     if (!notice || notice.status !== "armed") return null;
-    if (!foreground && deferredId !== notice.messageId) return null;
+    if (!foreground && deferred?.messageId !== notice.messageId) return null;
     if (reason === "finished" && this.hasPendingSteer(agent.id)) {
-      this.deferredSteerFinishes.set(agent, notice.messageId);
+      this.deferredSteerFinishes.set(agent, { messageId: notice.messageId, turnId });
       return null;
     }
     return this.registry

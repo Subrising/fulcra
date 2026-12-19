@@ -267,6 +267,29 @@ const firstTurnTail = (text = SPEND) => {
   ];
   return t;
 };
+test("a short tail starting after earlier work is not a first turn", () => {
+  const truncated = firstTurnTail();
+  truncated.entries[0].seqStart = 8;
+  truncated.entries[0].seqEnd = 8;
+  truncated.entries[1].seqStart = 9;
+  truncated.entries[1].seqEnd = 9;
+  truncated.maxSeq = 9;
+  assert.equal(detectStop(truncated).firstTurn, false);
+});
+
+test("a plain limit line passes live confirmation and yields a shareable mark", async (t) => {
+  const w = world(t);
+  const a = await addAccount(w.root, { provider: "claude", name: "Work" }, w.clock.now);
+  const b = await addAccount(w.root, { provider: "claude", name: "Personal" }, w.clock.now + 1);
+  const id = await w.enrol();
+  w.tails.set(id, firstTurnTail("You've hit your limit · resets 3am (Australia/Brisbane)"));
+  await assign(w.root, id, "claude", w.clock.now - 60_000);
+  await w.control.usageLimits.onAgent({ id, provider: "claude", status: "idle", updatedAt: "u1" });
+  const state = readAccounts(w.root);
+  assert.equal(accountOf(state, id).id, b.id);
+  assert.equal(state.accounts.find((x) => x.id === a.id).limitKind, "session");
+});
+
 test("FU-834: a first-turn death moves NOW to the next account with rotateOnLimit OFF, restarts it in place and tells the parent once", async (t) => {
   const w = world(t);
   const a = await addAccount(w.root, { provider: "claude", name: "Work" }, w.clock.now),
