@@ -111,7 +111,36 @@ export function useImageAttachmentPicker(): UseImageAttachmentPickerResult {
     [ensurePermission, t],
   );
 
+<<<<<<< HEAD
   const pickImages = useCallback(() => pick("library"), [pick]);
   const takePhoto = useCallback(() => pick("camera"), [pick]);
   return { pickImages, takePhoto };
+=======
+      const pendingResult = await ImagePicker.getPendingResultAsync();
+      if (pendingResult && "canceled" in pendingResult && !pendingResult.canceled) {
+        return await normalizePickedImageAssets(pendingResult.assets);
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"] as ImagePicker.MediaType[],
+        allowsMultipleSelection: true,
+        quality: 1,
+      });
+
+      if (result.canceled) {
+        return null;
+      }
+
+      return await normalizePickedImageAssets(result.assets);
+    } catch (error) {
+      console.error("[ImageAttachmentPicker] Failed to pick image:", error);
+      Alert.alert(t("imageAttachmentPicker.errorTitle"), t("imageAttachmentPicker.failedToSelect"));
+      return null;
+    } finally {
+      isPickingRef.current = false;
+    }
+  }, [ensurePermission, t]);
+
+  return { pickImages };
+>>>>>>> refs/remotes/upstream/tags/v0.19.0
 }
