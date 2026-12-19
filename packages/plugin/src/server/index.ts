@@ -18,6 +18,7 @@ export type {
   PluginServerContribution,
   PluginSettings,
   PluginSettingsState,
+  PluginSubscriptionContext,
 } from "./contracts.js";
 export type {
   PluginHooks,
@@ -29,7 +30,11 @@ export type {
   PluginHookWorkspace,
   PluginHookWorktree,
   PluginWorktreeCreateRequest,
+  PluginLaunchWrap,
+  PluginTerminalCreateRequest,
+  PluginCommandRunRequest,
   PluginHookAgent,
+  PluginSessionOpenCapabilities,
   PluginSessionOpenRequest,
   PluginTurnOutcome,
   PluginLifecycleEvents,
@@ -39,6 +44,33 @@ export type {
 
 export type * from "./management.js";
 export { spawnProcess, execCommand, terminateProcess } from "./process.js";
+export type { SpawnProcessOptions } from "./process.js";
 
 export { defineAgentTool } from "./agent-tools.js";
 export type { AgentToolDefinition, AgentToolResult, AgentToolContext } from "./agent-tools.js";
+export type {
+  PluginNotifications,
+  PluginNotificationSendInput,
+  PluginNotificationSendResult,
+  PluginNotificationOpenTarget,
+} from "./notifications.js";
+export type {
+  TunnelEvent,
+  TunnelOpenContext,
+  TunnelProviderRegistration,
+  TunnelProviderStatus,
+  TunnelStability,
+  TunnelStatusContext,
+  TunnelTarget,
+} from "./tunnel.js";
+export type {
+  PluginWorktreeContext,
+  PluginWorktreeCreateInput,
+  PluginWorktreeCreateResult,
+  PluginWorktreeRemoveRequest,
+  PluginWorktreeRemoveResult,
+  PluginWorktreeRestoreTarget,
+  PluginWorktreeRestoreRequest,
+  PluginWorktreeRestoreResult,
+  WorktreeManagerRegistration,
+} from "./worktree.js";
