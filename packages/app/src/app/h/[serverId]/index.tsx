@@ -63,6 +63,7 @@ export default function HostIndexRoute() {
     return <StartupSplashScreen />;
   }
 
+<<<<<<< HEAD
   const href = resolveHostIndexRoute({
     serverId,
     workspaceSelection,
@@ -81,4 +82,22 @@ export default function HostIndexRoute() {
   }
 
   return <Redirect href={href} />;
+=======
+  // The loading screen stays up until the target route paints; a redirect alone renders nothing.
+  return (
+    <>
+      <StartupSplashScreen />
+      <Redirect
+        href={resolveHostIndexRoute({
+          serverId,
+          workspaceSelection,
+          workspaceSelectionStatus: resolveWorkspaceSelectionStatus({
+            hasHydratedWorkspaces,
+            workspaceExists: workspaceSelectionExists,
+          }),
+        })}
+      />
+    </>
+  );
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
 }
