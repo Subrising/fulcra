@@ -1,6 +1,7 @@
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
+<<<<<<< HEAD
 import type { StatusBucket, StatusGroup } from "@/hooks/sidebar-status-view-model";
 
 export interface SidebarWorkspaceGroup {
@@ -20,6 +21,8 @@ export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWo
     leading: { kind: "status", bucket: group.bucket },
   }));
 }
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
 
 /**
  * Applies the Labels page's selection to the sidebar.

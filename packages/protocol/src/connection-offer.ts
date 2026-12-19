@@ -1,12 +1,30 @@
 import { z } from "zod";
+<<<<<<< HEAD
 import { relayUsesTls } from "./daemon-endpoints.js";
+=======
+import { RELAY_ROUTE_ID_PATTERN } from "./connection-offer-wire.js";
+export {
+  buildConnectionOffer,
+  decodeOfferFragmentPayload,
+  encodeConnectionOffer,
+  isRelayPreimageRouteId,
+  isReservedRelayRouteId,
+  parseConnectionOffer,
+  parseConnectionOfferFromUrl,
+  RELAY_ROUTE_ID_PATTERN,
+  type ConnectionOffer,
+  type ConnectionOfferV2,
+  type ConnectionOfferV3,
+} from "./connection-offer-wire.js";
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
 
 /**
- * Relay-only pairing offer.
+ * Relay-only pairing offer (v2).
  *
  * `serverId` is a stable daemon identifier scoped to `PASEO_HOME`, and is also
  * used as the relay session identifier.
  */
+<<<<<<< HEAD
 export const ConnectionOfferV3Schema = z
   .object({
     v: z.literal(3, { error: "Update Fulcra to pair" }),
@@ -91,3 +109,37 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
     throw new Error("This relay isn't using a secure connection");
   throw new Error("Invalid pairing offer");
 }
+=======
+export const ConnectionOfferV2Schema = z.object({
+  v: z.literal(2),
+  serverId: z.string().min(1),
+  daemonPublicKeyB64: z.string().min(1),
+  relay: z.object({
+    endpoint: z.string().min(1),
+    useTls: z.boolean().optional(),
+  }),
+  // COMPAT(relayProtectedSecurity): added in v0.13.0. Present when the daemon requires
+  // protected endpoint security; clients pin it before their first handshake.
+  minimumSecurityMode: z.literal("protected").optional(),
+});
+
+/**
+ * Relay-only pairing offer (v3) carrying a rotatable self-proving `rt-*` route.
+ */
+export const ConnectionOfferV3Schema = z.object({
+  v: z.literal(3),
+  serverId: z.string().min(1),
+  daemonPublicKeyB64: z.string().min(1),
+  relay: z.object({
+    endpoint: z.string().min(1),
+    useTls: z.boolean().optional(),
+    routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN),
+  }),
+  minimumSecurityMode: z.literal("protected").optional(),
+});
+
+export const ConnectionOfferSchema = z.discriminatedUnion("v", [
+  ConnectionOfferV2Schema,
+  ConnectionOfferV3Schema,
+]);
+>>>>>>> refs/remotes/upstream/tags/v0.22.0

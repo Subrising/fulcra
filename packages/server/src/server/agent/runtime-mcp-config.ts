@@ -2,7 +2,12 @@ import { agentMcpToken } from "./agent-mcp-token.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
 
 export const PASEO_MCP_SERVER_NAME = "paseo";
-const PASEO_MCP_PATHNAME = "/mcp/agents";
+const PASEO_MCP_PATHNAMES = new Set(["/_internal/mcp/agents", "/mcp/agents"]);
+
+export function hasInternalPaseoMcpServer(config: AgentSessionConfig): boolean {
+  const paseoServer = config.mcpServers?.[PASEO_MCP_SERVER_NAME];
+  return paseoServer !== undefined && isInternalPaseoMcpServer(paseoServer);
+}
 
 export function stripInternalPaseoMcpServer<T extends object>(config: T): T {
   if (!("mcpServers" in config)) return config;
@@ -30,12 +35,10 @@ export function stripInternalPaseoMcpServer<T extends object>(config: T): T {
 
 export function withRuntimePaseoMcpServer(params: {
   config: AgentSessionConfig;
-  agentId: string;
   mcpBaseUrl: string | null;
   /**
-   * Capability token authenticating the injected connection to the daemon's
-   * Agent MCP endpoint. The daemon password is gated off this route, so without
-   * this header the agent's MCP requests are rejected when a password is set.
+   * Per-agent capability token authenticating the injected connection to the
+   * daemon's `/_internal/mcp/agents` endpoint and binding the caller identity server-side.
    */
   mcpAuthToken: string | null;
   /** Host-issued particular-launch witness; confers no ordinary action authority. Never persisted. */
@@ -51,6 +54,7 @@ export function withRuntimePaseoMcpServer(params: {
     mcpServers: {
       [PASEO_MCP_SERVER_NAME]: {
         type: "http",
+<<<<<<< HEAD
         url: `${params.mcpBaseUrl}?callerAgentId=${params.agentId}`,
         ...(params.mcpAuthToken || params.nativeReportWitness
           ? {
@@ -65,6 +69,11 @@ export function withRuntimePaseoMcpServer(params: {
                   : {}),
               },
             }
+=======
+        url: params.mcpBaseUrl,
+        ...(params.mcpAuthToken
+          ? { headers: { Authorization: `Bearer ${params.mcpAuthToken}` } }
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
           : {}),
       },
       ...storedConfig.mcpServers,
@@ -85,7 +94,7 @@ function isInternalPaseoMcpServer(config: unknown): boolean {
   }
 
   try {
-    return new URL(config.url).pathname === PASEO_MCP_PATHNAME;
+    return PASEO_MCP_PATHNAMES.has(new URL(config.url).pathname);
   } catch {
     return false;
   }
