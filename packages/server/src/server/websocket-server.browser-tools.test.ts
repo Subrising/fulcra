@@ -284,6 +284,9 @@ function createVoiceAssistantWebSocketServer(params: {
   const agentManager = withTrustedSurface({
     setAgentAttentionCallback() {},
     subscribe: () => () => {},
+    onStop: () => () => {},
+    setQueuedFollowUpHook() {},
+    releasePendingTurnClaim() {},
     getMetricsSnapshot: () => ({
       total: 0,
       byLifecycle: {},
@@ -300,8 +303,13 @@ function createVoiceAssistantWebSocketServer(params: {
     httpServer,
     createStub<pino.Logger>(createLogger()),
     "srv-test",
+<<<<<<< HEAD
     createStub<AgentManager>({ ...agentManager, setNativeMessageReceipts: vi.fn() }),
     createStub<AgentStorage>({}),
+=======
+    createStub<AgentManager>(agentManager),
+    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
+>>>>>>> refs/remotes/upstream/tags/v0.21.4
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-browser-tools-websocket-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
@@ -337,9 +345,7 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    undefined,
     createProviderSnapshotManagerStub().manager,
-    undefined,
     undefined,
     broker,
   );
