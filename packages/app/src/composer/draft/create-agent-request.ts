@@ -1,17 +1,22 @@
 import type { AgentSessionConfig } from "@getpaseo/protocol/agent-types";
 import type { AgentSnapshotPayload, CreateAgentRequestMessage } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+<<<<<<< HEAD
 import { encodeImages } from "@/utils/encode-images";
 import type { UserMessageImageAttachment } from "@/types/stream";
 import type { SessionRole } from "@getpaseo/protocol/session-roles";
 import { roleLabelOption } from "@/provider-selection/role-defaults";
+=======
+import { prepareImageAttachmentsForSend } from "@/attachments/service";
+import type { AttachmentMetadata } from "@/attachments/types";
+>>>>>>> refs/remotes/upstream/tags/v0.20.1
 
 export interface WorkspaceDraftAgentRequest {
   workspaceId: string;
   config: AgentSessionConfig;
   text: string;
   clientMessageId: string;
-  images?: UserMessageImageAttachment[];
+  images?: AttachmentMetadata[];
   attachments?: CreateAgentRequestMessage["attachments"];
   /** What the session is for; absent sends no label, exactly as before roles existed. */
   role?: SessionRole | null;
@@ -25,16 +30,15 @@ export async function requestWorkspaceDraftAgent(
   client: DaemonClient,
   request: WorkspaceDraftAgentRequest,
 ): Promise<AgentSnapshotPayload> {
-  const images = await encodeImages(request.images);
+  const imagePayload = await prepareImageAttachmentsForSend({ client, images: request.images });
+  const mergedAttachments = [...(request.attachments ?? []), ...(imagePayload.attachments ?? [])];
   return await client.createAgent({
     config: request.config,
     workspaceId: request.workspaceId,
     clientMessageId: request.clientMessageId,
     ...roleLabelOption(request.role),
     ...(request.text ? { initialPrompt: request.text } : {}),
-    ...(images && images.length > 0 ? { images } : {}),
-    ...(request.attachments && request.attachments.length > 0
-      ? { attachments: request.attachments }
-      : {}),
+    ...(imagePayload.images ? { images: imagePayload.images } : {}),
+    ...(mergedAttachments.length > 0 ? { attachments: mergedAttachments } : {}),
   });
 }
