@@ -66,7 +66,7 @@ describe("createTestPaseoDaemon", () => {
       createTestPaseoDaemon({
         listenPort: takenPort,
         paseoHomeRoot,
-        staticDir: path.join(paseoHomeRoot, "static"),
+        workDir: path.join(paseoHomeRoot, "static"),
         cleanup: false,
         mcpEnabled: false,
       }),
