@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "./websocket-message-limit.js";
 
 type Frame = string | Uint8Array;
@@ -220,3 +221,10 @@ function frameByteLength(frame: Frame): number {
   }
   return bytes;
 }
+=======
+// COMPAT(frameCodecs): added in v0.20.0, remove alias after 2027-06-05 once callers import @getpaseo/protocol/frame-transport.
+export {
+  FrameTransport as ChunkedTransport,
+  FrameTransportProtocolError as ChunkedTransportProtocolError,
+} from "./frame-transport.js";
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
