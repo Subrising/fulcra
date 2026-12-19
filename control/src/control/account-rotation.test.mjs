@@ -19,6 +19,7 @@ import {
   assign,
   readAccounts,
   accountOf,
+  accountLimit,
   setAccount,
   setRotateOnLimit,
   markAccountLimited,
@@ -201,6 +202,15 @@ test("FU-834: a monthly-spend first-turn stop marks the account limited until th
   assert.equal(stop.state, "waiting", "not finished as completed");
   assert.match(stop.outcome, /moving to account "Personal"/);
   assert.deepEqual(w.rotated, [{ session: id, from: "Work", to: "Personal" }]); // one report to the owner
+  const marked = readAccounts(w.root).accounts.find((x) => x.id === a.id);
+  const updated = {
+    ...marked,
+    usageUnderLimit: true,
+    usageObservedAt: new Date(w.clock.now + 1000).toISOString(),
+  };
+  assert.equal(accountLimit(updated, w.clock.now + 1000)?.until, marked.limitedUntil);
+  assert.equal(accountLimit(updated, Date.parse(marked.limitedUntil)), null);
+  assert.equal(accountLimit({ ...updated, limitNote: null }, w.clock.now + 1000), null);
   assert.equal(accountOf(readAccounts(w.root), id).id, b.id);
   assert.equal(
     readAccounts(w.root).accounts.find((x) => x.id === a.id).limitedUntil,

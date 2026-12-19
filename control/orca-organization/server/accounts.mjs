@@ -252,6 +252,7 @@ export function isApiAccount(a) {
 export function credentialKind(token) {
   return /^sk-ant-api/i.test(String(token)) ? "api-key" : "subscription";
 }
+const monthlySpendStop = /^You['’]ve hit your monthly spend limit\b/i;
 export function accountLimit(a, now = Date.now()) {
   if (isApiAccount(a)) return null;
   const localTime = Math.max(
@@ -260,7 +261,9 @@ export function accountLimit(a, now = Date.now()) {
   );
   // FU-798: a usage read taken after the local mark that shows the account under its limits cancels the mark.
   const markTime = Date.parse(a.limitObservedAt ?? "");
+  // Usage windows do not measure the monthly spend cap. Keep its stated reset.
   const markCleared =
+    !monthlySpendStop.test(a.limitNote ?? "") &&
     a.usageUnderLimit === true &&
     Number.isFinite(markTime) &&
     Date.parse(a.usageObservedAt) > markTime;
@@ -862,7 +865,9 @@ export async function rotate(
     if (!confirmed) return null;
     resetAt = confirmation.resetAt;
     kind = confirmation.kind;
-    note = "A pinned live ask confirmed this account's subscription limit.";
+    note = monthlySpendStop.test(note ?? "")
+      ? "You've hit your monthly spend limit."
+      : "A pinned live ask confirmed this account's subscription limit.";
   }
   return update(root, (s) => {
     // A stop belongs to one launch. Reconnection must never apply it to a new account.
