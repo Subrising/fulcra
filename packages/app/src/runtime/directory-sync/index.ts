@@ -4,6 +4,7 @@ import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
@@ -496,6 +497,26 @@ export class DirectorySync {
     return page;
   }
 
+  /**
+   * Captures these chats' lifecycle before a subscribe. The returned function keeps the agent rows
+   * its answer carries, which is what a timeline fetch would have delivered for each of them.
+   */
+  captureSubscribedAgents(
+    agentIds: string[],
+  ): (agents: Record<string, AgentSnapshotPayload>) => void {
+    const tokens = new Map(agentIds.map((id) => [id, this.agents.captureTimeline(id)]));
+    return (agents) => {
+      let accepted = false;
+      for (const [agentId, agent] of Object.entries(agents)) {
+        const token = tokens.get(agentId);
+        if (token && this.agents.submitTimelineAgent(token, agent)) accepted = true;
+      }
+      if (!accepted) return;
+      this.revision += 1;
+      this.persistCheckpoint();
+    };
+  }
+
   async refreshAgents(
     input: RefreshAgentDirectoryInput = {},
   ): Promise<RefreshAgentDirectoryResult> {
@@ -560,6 +581,7 @@ export class DirectorySync {
     loadDirectoryCache: boolean,
   ): Promise<void> {
     if (loadDirectoryCache) {
+<<<<<<< HEAD
       const primed = this.primeWorkspaceTransactionForCacheLoad();
       try {
         await this.loadCachedDirectory();
@@ -569,6 +591,10 @@ export class DirectorySync {
         this.cacheLoad = null;
         throw error;
       }
+=======
+      this.primeWorkspaceTransactionForCacheLoad();
+      await this.loadCachedDirectory();
+>>>>>>> refs/remotes/upstream/tags/v0.17.1
     }
     const onlineConnection = this.getOnlineConnection();
     if (!onlineConnection) return;
@@ -801,10 +827,17 @@ export class DirectorySync {
 
   // Updates that arrive before a refresh completes have no trusted baseline to advance from.
   // Holding them keeps their cursor out of the cache until the refresh they are applied over.
+<<<<<<< HEAD
   private primeWorkspaceTransactionForCacheLoad() {
     const connection = this.getOnlineConnection();
     if (!connection) return;
     return this.workspaceTransactions.begin(connection.source, () =>
+=======
+  private primeWorkspaceTransactionForCacheLoad(): void {
+    const connection = this.getOnlineConnection();
+    if (!connection) return;
+    this.workspaceTransactions.begin(connection.source, () =>
+>>>>>>> refs/remotes/upstream/tags/v0.17.1
       this.createWorkspaceRefreshSnapshot(),
     );
   }
