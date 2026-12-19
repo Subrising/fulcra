@@ -25,12 +25,7 @@ import assert from "node:assert";
 import { connectToDaemon } from "../src/utils/client.ts";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import {
-  createE2ETestContext,
-  createTempDirs,
-  runPaseoCli,
-  startTestDaemon,
-} from "./helpers/test-daemon.ts";
+import { createTempDirs, runPaseoCli, startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Provider Commands ===\n");
 
@@ -55,7 +50,15 @@ interface ProviderDiagnostic {
 let claudeModelIdsFromJson: string[] = [];
 let claudeModelsFromJson: ProviderModel[] = [];
 
-const ctx = await createE2ETestContext({ timeout: 120000 });
+// FU-864: keep the real CLI, daemon and SDK. Only the remote catalog is a fixture.
+const dirs = await createTempDirs();
+const command = [process.execPath, join(import.meta.dirname, "helpers", "opencode-catalog.mjs")];
+await writeFile(
+  join(dirs.paseoHome, "config.json"),
+  JSON.stringify({ version: 1, agents: { providers: { opencode: { command } } } }),
+);
+const daemon = await startTestDaemon({ ...dirs, timeout: 120000 });
+const ctx = { ...daemon, paseo: (args: string[]) => runPaseoCli(daemon, args) };
 
 async function runProviderModelsJson(provider: string): Promise<ProviderModel[]> {
   const transientNeedles = ["transport closed", "timed out", "timeout", "socket", "econn"];
@@ -185,6 +188,7 @@ try {
           version: 1,
           agents: {
             providers: {
+              opencode: { command },
               claude: {
                 enabled: false,
               },
@@ -273,16 +277,8 @@ try {
   {
     console.log("Test 8: provider models opencode returns namespaced model IDs");
     const data = await runProviderModelsJson("opencode");
-    assert(data.length >= 1, "opencode model list should not be empty");
-    const ids = data.map((m) => m.id);
-    assert(
-      data.every((m) => m.id.includes("/")),
-      "opencode model IDs should be provider-namespaced",
-    );
-    assert(
-      ids.some((id) => id.startsWith("opencode/")),
-      "opencode output should include at least one first-party opencode model",
-    );
+    // A shared model name must stay distinct across provider namespaces.
+    assert.deepStrictEqual(data.map((m) => m.id).sort(), ["local/shared", "opencode/shared"]);
     assert(
       data.every((m) => m.model && m.id && m.description !== undefined),
       "every opencode model should have model, id, and description fields",
