@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 // Warmup compiles the web bundle before the first test navigates. A cold CI runner builds the
 // whole graph here, so the bound is a startup allowance, not a per-test timeout: a shard that
 // aborts mid-compile reports no failing test and no compiler error, only a bare TimeoutError.
@@ -92,6 +93,18 @@ export async function warmMetro(port, options = {}) {
   };
 
   const documentResponse = await fetchWithAllowance(origin, "document warmup");
+=======
+// A cold CI runner transforms the whole web bundle (≈ 6,200 modules) on this request: 70–120 s
+// on GitHub's runners. The limit only catches a Metro that stopped making progress.
+const COLD_BUNDLE_TIMEOUT_MS = 300_000;
+
+/** @param {number} port */
+export async function warmMetro(port) {
+  const origin = `http://127.0.0.1:${port}`;
+  const documentResponse = await fetch(origin, {
+    signal: AbortSignal.timeout(COLD_BUNDLE_TIMEOUT_MS),
+  });
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
   if (!documentResponse.ok) {
     throw new Error(`Metro document warmup failed with HTTP ${documentResponse.status}`);
   }
@@ -105,7 +118,13 @@ export async function warmMetro(port, options = {}) {
   for (const source of scriptSources) {
     const scriptUrl = new URL(source, origin);
     if (scriptUrl.origin !== origin) continue;
+<<<<<<< HEAD
     const response = await fetchWithAllowance(scriptUrl, `bundle warmup for ${scriptUrl.pathname}`);
+=======
+    const response = await fetch(scriptUrl, {
+      signal: AbortSignal.timeout(COLD_BUNDLE_TIMEOUT_MS),
+    });
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
     if (!response.ok) {
       throw new Error(
         `Metro bundle warmup failed for ${scriptUrl.pathname}: HTTP ${response.status}`,

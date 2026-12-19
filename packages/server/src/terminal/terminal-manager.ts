@@ -15,6 +15,7 @@ import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { resolve, sep } from "node:path";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
+import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { deriveTerminalActivityStatusBucket } from "@getpaseo/protocol/terminal-activity";
 
@@ -55,6 +56,16 @@ export type TerminalWorkspaceContributionChangedListener = (
   event: TerminalWorkspaceContributionChangedEvent,
 ) => void;
 
+/**
+ * Who asked for a terminal: an agent's Paseo tool, a `paseo.json` script or service, or a
+ * `paseo.json` worktree terminal; anything else is a client. `input` is the command Paseo types
+ * into the shell once it starts.
+ */
+export interface TerminalOrigin {
+  source: "client" | "agent" | "script" | "worktree";
+  input?: string;
+}
+
 export interface TerminalManager {
   /**
    * Set when this host's terminals cannot be served at all (a worker from a newer Paseo holds
@@ -63,12 +74,15 @@ export interface TerminalManager {
   getUnavailableError?(): Error | null;
   getTerminals(cwd: string, options?: { workspaceId?: string }): Promise<TerminalSession[]>;
   createTerminal(options: {
+    /** Where the terminal comes from, for plugins' `terminal.create.before` hooks. */
+    origin?: TerminalOrigin;
     id?: string;
     cwd: string;
     workspaceId: string;
     name?: string;
     title?: string;
     env?: Record<string, string>;
+    defaultColors?: TerminalDefaultColors;
     command?: string;
     args?: string[];
     rows?: number;
@@ -339,6 +353,7 @@ export function createTerminalManager(
       name?: string;
       title?: string;
       env?: Record<string, string>;
+      defaultColors?: TerminalDefaultColors;
       command?: string;
       args?: string[];
       rows?: number;
@@ -352,6 +367,7 @@ export function createTerminalManager(
       return withWorktreeUse(options.cwd, async () => {
         assertAbsolutePath(options.cwd);
 
+<<<<<<< HEAD
         const terminals = terminalsByCwd.get(options.cwd) ?? [];
         const defaultName = `Terminal ${terminals.length + 1}`;
         const inheritedEnv = resolveDefaultEnvForCwd(options.cwd);
@@ -392,6 +408,49 @@ export function createTerminalManager(
           terminalActivityTokenById.delete(terminalId);
           throw error;
         }
+=======
+      const terminals = terminalsByCwd.get(options.cwd) ?? [];
+      const defaultName = `Terminal ${terminals.length + 1}`;
+      const inheritedEnv = resolveDefaultEnvForCwd(options.cwd);
+      const mergedEnv =
+        inheritedEnv || options.env ? { ...inheritedEnv, ...options.env } : undefined;
+      const terminalId = options.id ?? randomUUID();
+      const activityToken = options.activityToken ?? createActivityToken();
+      const terminalActivityUrl =
+        options.activityUrl === undefined
+          ? (managerOptions.getTerminalActivityUrl?.() ?? null)
+          : options.activityUrl;
+      const activityEnv = {
+        PASEO_TERMINAL_ID: terminalId,
+        PASEO_ACTIVITY_TOKEN: activityToken,
+        ...(terminalActivityUrl ? { PASEO_TERMINAL_ACTIVITY_URL: terminalActivityUrl } : {}),
+      };
+      terminalActivityTokenById.set(terminalId, activityToken);
+      let session: LocalTerminalSession;
+      try {
+        session = registerSession(
+          await createTerminal({
+            id: terminalId,
+            cwd: options.cwd,
+            workspaceId: options.workspaceId,
+            defaultColors: options.defaultColors,
+            name: options.name ?? defaultName,
+            ...(options.title ? { title: options.title } : {}),
+            ...(options.command ? { command: options.command } : {}),
+            ...(options.args ? { args: options.args } : {}),
+            ...(options.rows !== undefined ? { rows: options.rows } : {}),
+            ...(options.cols !== undefined ? { cols: options.cols } : {}),
+            ...(mergedEnv ? { env: mergedEnv } : {}),
+            ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}),
+            ...(options.paseoCliPath === undefined ? {} : { paseoCliPath: options.paseoCliPath }),
+            activityEnv,
+          }),
+        );
+      } catch (error) {
+        terminalActivityTokenById.delete(terminalId);
+        throw error;
+      }
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
 
         terminals.push(session);
         terminalsByCwd.set(options.cwd, terminals);
