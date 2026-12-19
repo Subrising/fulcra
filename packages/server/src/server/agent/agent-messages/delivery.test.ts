@@ -1,3 +1,4 @@
+import { AgentTurnChangedError } from "../agent-turn-changed-error.js";
 import { expect, test } from "vitest";
 import { createAgentMessageDelivery, parseAgentMessages } from "./index.js";
 import type { AgentPromptInput } from "../agent-sdk-types.js";
@@ -312,4 +313,32 @@ test("runtime safety sees queued messages until provider dispatch settles", asyn
   release();
   await delivery.close();
   expect(delivery.hasPending("parent")).toBe(false);
+});
+
+test("retries a changed turn with the same batch before later sends", async () => {
+  const batches: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    dispatch: async (batch) => {
+      batches.push([...batch.messageIds]);
+      if (batches.length === 1) throw new AgentTurnChangedError();
+      return "steered";
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  const receipts = ["first", "second"].map((messageId) =>
+    delivery.enqueue({
+      recipientId: "parent",
+      messageId,
+      prompt: messageId,
+      source: { kind: "agent-message", agentId: "child" },
+    }),
+  );
+  await delivery.close();
+  await Promise.all(receipts.map((receipt) => receipt.dispatched));
+  expect(batches).toEqual([
+    ["first", "second"],
+    ["first", "second"],
+  ]);
 });

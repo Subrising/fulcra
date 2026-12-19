@@ -2484,7 +2484,7 @@ class ClaudeAgentSession implements AgentSession {
    * dequeues one and resumes the turn we just stopped. SDK user UUIDs are provider-private; never
    * let them escape the adapter boundary.
    */
-  private readonly unstartedMessageUuids = new Set<string>();
+  private readonly unstartedMessages = new Map<string, "prompt" | "steer">();
   /** Human steers whose text has not reached Claude yet and therefore supersede blocking cards. */
   private readonly permissionClearingSteerUuids = new Set<string>();
   private claudeSessionId: string | null;
@@ -2810,7 +2810,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   private withdrawUnstartedMessage(uuid: string | null): void {
-    if (uuid) this.unstartedMessageUuids.delete(uuid);
+    if (uuid) this.unstartedMessages.delete(uuid);
   }
 
   private failClaudeStart(
@@ -2874,7 +2874,7 @@ class ClaudeAgentSession implements AgentSession {
     this.contextUsage.beginTurn();
     this.transitionTurnState("foreground", "foreground turn started");
     this.clearRecentStderr();
-    if (sdkUserMessageId) this.unstartedMessageUuids.add(sdkUserMessageId);
+    if (sdkUserMessageId) this.unstartedMessages.set(sdkUserMessageId, "prompt");
 
     let cancelIssued = false;
     const requestCancel = () => {
@@ -2889,7 +2889,7 @@ class ClaudeAgentSession implements AgentSession {
       // mainTurnInFlight after Claude started it, so the message's own lifecycle counts too.
       const claudeStartedTurn =
         this.mainTurnInFlight ||
-        (sdkUserMessageId !== null && !this.unstartedMessageUuids.has(sdkUserMessageId));
+        (sdkUserMessageId !== null && !this.unstartedMessages.has(sdkUserMessageId));
       this.rejectAllPendingPermissions(new Error("Permission request canceled"));
       this.finishForegroundTurn({
         type: "turn_canceled",
@@ -3013,7 +3013,7 @@ class ClaudeAgentSession implements AgentSession {
     finalCheck?: object,
   ): void {
     const uuid = message.uuid;
-    if (uuid) this.unstartedMessageUuids.add(uuid);
+    if (uuid) this.unstartedMessages.set(uuid, "steer");
     if (uuid && clearPendingPermissions) {
       this.permissionClearingSteerUuids.add(uuid);
     }
@@ -3026,7 +3026,7 @@ class ClaudeAgentSession implements AgentSession {
       }
     } catch (error) {
       if (uuid) {
-        this.unstartedMessageUuids.delete(uuid);
+        this.unstartedMessages.delete(uuid);
         this.permissionClearingSteerUuids.delete(uuid);
       }
       throw error;
@@ -3046,12 +3046,12 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
 
+    const interrupt = this.interruptActiveTurn();
     if (this.autonomousTurn) {
       this.flushPendingToolCalls();
       this.completeAutonomousTurn();
     }
-
-    await this.interruptActiveTurn();
+    await interrupt;
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -3367,12 +3367,25 @@ class ClaudeAgentSession implements AgentSession {
     return this.persistence;
   }
 
+  hasPendingSteer(): boolean {
+    return [...this.unstartedMessages.values()].includes("steer");
+  }
+
+  private detachQuery(): void {
+    this.query = null;
+    this.input = null;
+    for (const [uuid, kind] of this.unstartedMessages) {
+      if (kind === "steer") this.unstartedMessages.delete(uuid);
+    }
+    this.permissionClearingSteerUuids.clear();
+  }
+
   async canStopRuntime(): Promise<boolean> {
     return (
       !this.activeForegroundTurnId &&
       !this.autonomousTurn &&
       !this.mainTurnInFlight &&
-      this.unstartedMessageUuids.size === 0 &&
+      this.unstartedMessages.size === 0 &&
       this.pendingPermissions.size === 0 &&
       this.processingSdkMessages === 0 &&
       this.runtimeSafety.canStopRuntime()
@@ -3414,8 +3427,7 @@ class ClaudeAgentSession implements AgentSession {
     // close() already terminates the SDK query. Its control plane is no longer
     // available; waiting for interrupt/return here delays our process-tree cleanup
     // beyond the daemon's close deadline when the provider stops answering.
-    this.query = null;
-    this.input = null;
+    this.detachQuery();
     // Terminate the entire process tree (claude + MCP children) to prevent
     // orphan accumulation. The SDK's internal cleanup may only kill the
     // direct child process.
@@ -3545,8 +3557,7 @@ class ClaudeAgentSession implements AgentSession {
     for (const child of retiring) this.liveChildren.delete(child);
     // Detach first, as the restart path in ensureQuery does: the pump and the exit handler must see a
     // retired query, not a crash.
-    this.query = null;
-    this.input = null;
+    this.detachQuery();
     this.queryPumpPromise = null;
     this.childProcess = null;
     this.sleptAt = Date.now();
@@ -4019,8 +4030,7 @@ class ClaudeAgentSession implements AgentSession {
     const oldInput = this.input;
     // Null out query/input BEFORE awaiting the old iterator's return so the
     // old pump sees this.query !== activeQuery and skips failActiveTurns.
-    this.query = null;
-    this.input = null;
+    this.detachQuery();
     this.queryPumpPromise = null;
     this.queryRestartNeeded = false;
     // Ending the input retires the process on purpose. Detach first so its
@@ -4763,8 +4773,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     // Drop the dead handles so the next write spawns a fresh process instead of
     // failing against a dead transport forever.
-    this.query = null;
-    this.input = null;
+    this.detachQuery();
     this.dispatchEvents([
       this.buildTurnFailedEvent(
         `Claude stopped unexpectedly (${signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`}). Any background shells, monitors or other work it had running were terminated with it.`,
@@ -4897,8 +4906,7 @@ class ClaudeAgentSession implements AgentSession {
       }
     } finally {
       if (this.query === activeQuery) {
-        this.query = null;
-        this.input = null;
+        this.detachQuery();
       }
     }
   }
@@ -5118,8 +5126,7 @@ class ClaudeAgentSession implements AgentSession {
       });
     }
     if (this.query === activeQuery) {
-      this.query = null;
-      this.input = null;
+      this.detachQuery();
     }
     this.persistence = null;
     this.persistedHistory = [];
@@ -5183,8 +5190,8 @@ class ClaudeAgentSession implements AgentSession {
    * interrupt kills it. Returns whether Claude confirmed every message withdrawn.
    */
   private async withdrawUnstartedMessages(query: Query): Promise<boolean> {
-    const uuids = [...this.unstartedMessageUuids];
-    this.unstartedMessageUuids.clear();
+    const uuids = [...this.unstartedMessages.keys()];
+    this.unstartedMessages.clear();
     this.permissionClearingSteerUuids.clear();
     if (uuids.length === 0) return true;
     // The SDK runtime supports this, but its public Query type has not caught up. Keep the
@@ -5295,7 +5302,7 @@ class ClaudeAgentSession implements AgentSession {
   private forgetStartedMessage(message: unknown): void {
     const lifecycle = readClaudeCommandLifecycle(message);
     if (!lifecycle || lifecycle.state === "queued") return;
-    this.unstartedMessageUuids.delete(lifecycle.commandUuid);
+    this.unstartedMessages.delete(lifecycle.commandUuid);
     this.permissionClearingSteerUuids.delete(lifecycle.commandUuid);
   }
 

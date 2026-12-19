@@ -21,6 +21,7 @@ type OptionalAgentSessionMethodName = {
 }[keyof AgentSession];
 
 const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
+  "hasPendingSteer",
   "steerActiveTurn",
   "listCommands",
   "setModel",

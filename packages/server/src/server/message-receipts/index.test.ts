@@ -1225,3 +1225,30 @@ test("custom retention keeps terminal receipts beyond the default retention", as
   expect(await restored.maintenance(() => {})).toMatchObject({ recordedIds: 1, prunedCount: 0 });
   restored.stop();
 });
+
+test("a failure before dispatch starts leaves the same ID available", async () => {
+  const { requests, directory } = await fixture();
+  const input = { agentId: "agent", messageId: "mode", request: { text: "hello" } };
+  await expect(
+    requests.send({
+      ...input,
+      deferReceipt: true,
+      send: async () => {
+        throw new Error("mode failed");
+      },
+    }),
+  ).rejects.toThrow("mode failed");
+  expect(await readdir(directory)).toEqual([]);
+  let deliveries = 0;
+  const retry = () =>
+    requests.send({
+      ...input,
+      deferReceipt: true,
+      send: async (beforeDispatch) => {
+        await beforeDispatch();
+        deliveries++;
+      },
+    });
+  await Promise.all([retry(), retry()]);
+  expect(deliveries).toBe(1);
+});

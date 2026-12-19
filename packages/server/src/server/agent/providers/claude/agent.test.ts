@@ -1794,6 +1794,7 @@ describe("ClaudeAgentSession features", () => {
 
       const steer = await iterator.next();
       const steerUuid = steer.value?.uuid;
+      expect(session.hasPendingSteer?.()).toBe(true);
       expect(steerUuid).toEqual(expect.any(String));
 
       await expect(
@@ -1809,6 +1810,7 @@ describe("ClaudeAgentSession features", () => {
         command_uuid: steerUuid,
         state: "started",
       } as unknown as SDKMessage);
+      expect(session.hasPendingSteer?.()).toBe(false);
       const laterPermission = internal.handlePermissionRequest(
         "Write",
         { file_path: "LATER.md" },

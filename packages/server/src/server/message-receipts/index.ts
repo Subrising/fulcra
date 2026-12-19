@@ -172,7 +172,9 @@ interface SendMessageInput {
   agentId: string;
   messageId: string;
   request: unknown;
-  send: () => Promise<void>;
+  /** Direct sends finish setup inside send. Queue-only callers dispatch on entry. */
+  deferReceipt?: boolean;
+  send: (beforeDispatch: () => Promise<void>) => Promise<void>;
   prepare?: () => Promise<void>;
 }
 
@@ -1975,17 +1977,25 @@ export class MessageReceipts {
     // Receiver restore can take longer than a send deadline. It must not hold the host receipt lock.
     // The per-key pending chain still fences retries. Recheck the ledger after preparation yields.
     await input.prepare?.();
-    const shouldSend = await this.serial(async () => {
-      if (!(await checkExisting())) return false;
-      await writeJsonFileAtomic(file, { fingerprint, agentId: input.agentId, state: "pending" });
-      this.diskCount++;
-      this.warnCapacity();
-      return true;
-    });
-    if (!shouldSend) return;
+    let written = false;
+    const completed = new Error("Already delivered");
+    const beforeDispatch = async () => {
+      if (written) return;
+      await this.serial(async () => {
+        if (!(await checkExisting())) throw completed;
+        await writeJsonFileAtomic(file, { fingerprint, agentId: input.agentId, state: "pending" });
+        this.diskCount++;
+        this.warnCapacity();
+        written = true;
+      });
+    };
     try {
-      await input.send();
+      if (!input.deferReceipt) await beforeDispatch();
+      await input.send(beforeDispatch);
+      if (!written) throw new Error("Missing dispatch receipt");
     } catch (error) {
+      if (error === completed) return;
+      if (!written) throw error;
       // A refusal that is known to have sent nothing (the target's held queue is full, or a plugin message the busy
       // chat cannot take as a steer) leaves no "pending" receipt:
       // a retry with the same message ID is then tried again, not refused as "outcome unknown". Any other failure
