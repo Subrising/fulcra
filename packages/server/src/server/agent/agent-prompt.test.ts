@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import { LeadEventDispatcher, readLeadEvents, registerLeadEvents } from "../lead-events.js";
 import { assertFinalInputCheck, recordFinalInputHandoff } from "./final-input-check.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -11,6 +12,9 @@ import {
   prepareAgentMessage,
   projectAgentMessages,
 } from "./agent-messages/index.js";
+=======
+import { expect, test, vi } from "vitest";
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,6 +22,7 @@ import { join } from "node:path";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager } from "./agent-manager.js";
+<<<<<<< HEAD
 import { AgentStorage } from "./agent-storage.js";
 import {
   startAgentRun,
@@ -30,6 +35,10 @@ import {
   waitForAgentRunStartWithTimeout,
 } from "./agent-prompt.js";
 import type { AgentManagerEvent, ManagedAgent } from "./agent-manager.js";
+=======
+import { waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
+import { ForegroundPromptStart } from "./agent-run-state.js";
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 import type {
   AgentRunOptions,
   AgentClient,
@@ -356,6 +365,7 @@ function createFinishNotificationScenario(
   };
 }
 
+<<<<<<< HEAD
 test("isSystemInjectedEnvelope matches the envelope formatSystemNotificationPrompt produces", () => {
   expect(isSystemInjectedEnvelope(formatSystemNotificationPrompt("child finished"))).toBe(true);
   expect(isSystemInjectedEnvelope("hello world")).toBe(false);
@@ -673,9 +683,13 @@ it("does not notify archived callers", async () => {
 // guard: deriving the boundaries from AGENT_RUN_START_TIMEOUT_MS would keep the tests
 // green if that constant were shortened back under a provider's startup budget.
 const EXPECTED_RUN_START_BUDGET_MS = 60_000;
+=======
+// Independent of the production constant so shortening the budget breaks this test.
+const EXPECTED_RUN_START_BUDGET_MS = 120_000;
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 // The slowest provider startup budget the run-start wait has to sit outside of today
-// (OpenCode's OPENCODE_SERVER_STARTUP_TIMEOUT_MS).
-const SLOWEST_PROVIDER_STARTUP_BUDGET_MS = 30_000;
+// (Codex's TURN_START_TIMEOUT_MS).
+const SLOWEST_PROVIDER_STARTUP_BUDGET_MS = 90_000;
 
 const RUN_START_TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -805,7 +819,7 @@ class SlowStartAgentClient implements AgentClient {
 async function createRunStartScenario(startDelayMs: number | null): Promise<{
   agentManager: AgentManager;
   agentId: string;
-  startRun: () => Promise<void>;
+  startRun: () => Promise<{ started: Promise<void> }>;
   cleanup: () => Promise<void>;
 }> {
   const workdir = mkdtempSync(join(tmpdir(), "agent-run-start-budget-"));
@@ -822,14 +836,16 @@ async function createRunStartScenario(startDelayMs: number | null): Promise<{
   return {
     agentManager,
     agentId: snapshot.id,
-    // streamAgent registers the pending run synchronously, so the wait always observes it.
+    // Returns the sender's start, bound to the run streamAgent registers.
     startRun: async () => {
-      const run = agentManager.streamAgent(snapshot.id, "start the run");
+      const start = new ForegroundPromptStart(snapshot.id);
+      const run = agentManager.streamAgent(snapshot.id, "start the run", undefined, start);
       drained = (async () => {
         for await (const _event of run) {
           // Drain whatever the turn produces.
         }
       })().catch(() => undefined);
+      return { started: start.started };
     },
     cleanup: async () => {
       // Release any turn still held open, then close. The drain is deliberately not
@@ -851,8 +867,8 @@ test("waiting for a run start outlasts the slowest provider startup budget", asy
   vi.useFakeTimers();
 
   try {
-    await scenario.startRun();
-    const wait = waitForAgentRunStartWithTimeout(scenario.agentManager, scenario.agentId);
+    const { started } = await scenario.startRun();
+    const wait = waitForAgentRunStartWithTimeout(scenario.agentManager, scenario.agentId, started);
     let settled = false;
     const markSettled = () => {
       settled = true;
@@ -877,10 +893,10 @@ test("waiting for a run start still gives up at the run start budget", async () 
   vi.useFakeTimers();
 
   try {
-    await scenario.startRun();
-    const wait = waitForAgentRunStartWithTimeout(scenario.agentManager, scenario.agentId);
+    const { started } = await scenario.startRun();
+    const wait = waitForAgentRunStartWithTimeout(scenario.agentManager, scenario.agentId, started);
     const rejection = expect(wait).rejects.toThrow(
-      "codex run did not start within 60 seconds (phase: run start)",
+      "codex run did not start within 120 seconds (phase: run start)",
     );
     let settled = false;
     const markSettled = () => {
@@ -899,6 +915,7 @@ test("waiting for a run start still gives up at the run start budget", async () 
     await scenario.cleanup();
   }
 });
+<<<<<<< HEAD
 
 for (const deferred of [false, true]) {
   test(`stale reload carries the admitted operation (${deferred ? "iterator" : "immediate"})`, async () => {
@@ -1337,3 +1354,5 @@ test("a queued Claude steer gives the parent one notice after its own turn", asy
   await new Promise((resolve) => setImmediate(resolve));
   expect(scenario.parentPrompts()).toHaveLength(1);
 });
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.0

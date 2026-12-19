@@ -10,6 +10,7 @@ import {
   type WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../atomic-file.js";
+import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
 
 type Observer = (snapshot: CreationSnapshot) => void;
@@ -290,10 +291,7 @@ export class CreationService {
       const stage = record.inFlight ?? "agent";
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
-      const code =
-        error instanceof Error && "code" in error && typeof error.code === "string"
-          ? error.code
-          : undefined;
+      const { code, message } = toWireError(error);
       const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
       const unknown =
         code === "creation_timeout" ||
@@ -306,6 +304,7 @@ export class CreationService {
       // A failed provider startup with no registered resource can retry under the same ID.
       // A partially provisioned resource or an attempted prompt needs reconciliation.
       if (!unknown) record.inFlight = null;
+<<<<<<< HEAD
       try {
         await withinDeadline(this.options.receiptTimeoutMs ?? 10_000, () =>
           this.publish(identity, record, {
@@ -331,6 +330,15 @@ export class CreationService {
           outcomeUnknown: true,
         };
       }
+=======
+      await this.publish(identity, record, {
+        phase: "failed",
+        error: message,
+        errorCode: code,
+        failedStage: stage,
+        outcomeUnknown: unknown,
+      });
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
     }
     return record.snapshot;
   }

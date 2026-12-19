@@ -53,6 +53,7 @@ export function createRelayE2eeTransportFactory(
     );
 }
 
+<<<<<<< HEAD
 /**
  * Returns a user-facing message when this client closed the session itself
  * because endpoint security could not be established, so reconnecting cannot help.
@@ -78,6 +79,37 @@ export function createRelayUpgradeTransportFactory(
   baseFactory: DaemonTransportFactory,
 ): DaemonTransportFactory {
   return ({ url }) => baseFactory({ url });
+=======
+export {
+  createRelayUpgradeTransportFactory,
+  describeEndpointSecurityClose,
+} from "./daemon-client-relay-utils.js";
+
+const DAEMON_REQUIRES_PROTECTED_REASON = "daemon requires protected endpoint security";
+
+/**
+ * The first session message from the daemon is `server_info`. A daemon that can
+ * negotiate protected security advertises it there, so a legacy session with such
+ * a daemon was downgraded in transit and must not proceed to admission.
+ */
+function readServerInfoProtectedSupport(text: string): boolean | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed.type !== "session" || !isRecord(parsed.message)) return null;
+  const message = parsed.message;
+  if (message.type !== "status" || !isRecord(message.payload)) return null;
+  if (message.payload.status !== "server_info") return null;
+  const features = message.payload.features;
+  return isRecord(features) && features.relayProtectedSecurity === true;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 }
 
 export function createEncryptedTransport(

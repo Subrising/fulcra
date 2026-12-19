@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # The only npm `bin` target in this workspace (packages/cli/package.json).
 #
 # On Windows, Git for Windows defaults to core.autocrlf=true, so a checkout
@@ -16,3 +17,7 @@ packages/cli/bin/paseo text eol=lf
 
 # Bundled skill hashes cover exact source bytes on every platform.
 skills/** text eol=lf
+=======
+packages/app/gpui/package-lock.json linguist-generated
+packages/app/gpui/desktop/Cargo.lock linguist-generated
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
