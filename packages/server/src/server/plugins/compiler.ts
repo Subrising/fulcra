@@ -1,7 +1,11 @@
+<<<<<<< HEAD
 import { type ChildProcess, type ForkOptions, fork } from "node:child_process";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { terminateWithTreeKill } from "../../utils/tree-kill.js";
+=======
+import { type ChildProcess, fork } from "node:child_process";
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
 import pLimit from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
@@ -41,7 +45,21 @@ const workerUrl = new URL(
   import.meta.url,
 );
 const workerExecArgv = source
+<<<<<<< HEAD
   ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href]
+=======
+  ? [
+      "--experimental-strip-types",
+      "--import",
+      `data:text/javascript,${encodeURIComponent(
+        [
+          'import { register } from "node:module";',
+          'import { pathToFileURL } from "node:url";',
+          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
+        ].join(" "),
+      )}`,
+    ]
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
   : [];
 
 interface CompilerProcess {
@@ -52,11 +70,17 @@ interface CompilerProcess {
 // Reuse the process during a build batch, then release TypeScript's heap.
 // esbuild starts a native child. Terminating a worker thread closes its libuv
 // loop before it can reap that child, leaving a zombie under the daemon PID.
+<<<<<<< HEAD
 class PluginCompiler {
+=======
+export class PluginCompiler {
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
   private readonly queue = pLimit(1);
   private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly forkWorker: typeof fork = fork) {}
 
   run<T extends CompilerTask>(
     task: T,
@@ -85,6 +109,7 @@ class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
+<<<<<<< HEAD
     const options: ForkOptions & { windowsHide: boolean } = {
       execArgv: workerExecArgv,
       serialization: "advanced",
@@ -98,6 +123,20 @@ class PluginCompiler {
         if (child.pid === undefined) resolve();
       });
     });
+=======
+    const child = this.forkWorker(workerUrl, [], {
+      execArgv: workerExecArgv,
+      serialization: "advanced",
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+    });
+    const exited = new Promise<void>((resolve) => {
+      child.once("exit", () => resolve());
+      child.on("error", () => {
+        if (child.pid === undefined) resolve();
+      });
+    });
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
     const worker = { child, exited };
     this.worker = worker;
     child.once("disconnect", () => this.stopWorker(worker));
@@ -110,6 +149,7 @@ class PluginCompiler {
     this.worker = null;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
+<<<<<<< HEAD
     this.stopping = this.retire(worker);
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
@@ -132,6 +172,12 @@ class PluginCompiler {
     } finally {
       clearTimeout(timer);
     }
+=======
+    this.stopping = worker.exited;
+    // Close IPC so the compiler can finish any in-flight work and exit. Its
+    // pipes close with it, ending esbuild's service.
+    if (worker.child.connected) worker.child.disconnect();
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
   }
 
   private async request<T extends CompilerTask>(
@@ -159,9 +205,12 @@ class PluginCompiler {
             Object.assign(error, reply.properties);
             if (reply.errors) Object.assign(error, { errors: reply.errors });
             if (reply.warnings) Object.assign(error, { warnings: reply.warnings });
+<<<<<<< HEAD
             // Promise.all can reject while the other target is still compiling.
             // Retire the compiler before another request can enter it.
             this.stopWorker(worker);
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
             reject(error);
           }
         };

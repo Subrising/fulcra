@@ -1,5 +1,11 @@
 import { warmMetro } from "./metro-warmup.mjs";
+<<<<<<< HEAD
 export { lastMetroProgress, warmMetro, warmupTimeoutMs } from "./metro-warmup.mjs";
+=======
+export { warmMetro } from "./metro-warmup.mjs";
+import { startStaticWebServer } from "./static-web-server";
+export { startStaticWebServer } from "./static-web-server";
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./helpers/spawn-node";
 import { existsSync } from "node:fs";
@@ -181,16 +187,12 @@ async function loadHarnessEnvironment(repoRoot: string): Promise<void> {
   if (existsSync(envTestPath)) dotenv.config({ path: envTestPath });
 }
 
-export default async function globalSetup() {
-  if (process.env.PASEO_REPLICA_CACHE_MEASUREMENT === "1") {
-    if (!process.env.PASEO_REPLICA_CACHE_MEASUREMENT_URL) {
-      throw new Error("PASEO_REPLICA_CACHE_MEASUREMENT_URL must be set for live measurement");
-    }
-    return;
-  }
-  const repoRoot = path.resolve(__dirname, "../../../..");
-  await loadHarnessEnvironment(repoRoot);
+export interface MetroServerHandle {
+  port: number;
+  close(): Promise<void>;
+}
 
+<<<<<<< HEAD
   if (process.env.E2E_STATIC_WEB === "1") {
     const { startStaticWeb } = await import("../../../../.github/scripts/static-e2e-web.mjs");
     const web = await startStaticWeb(path.resolve(repoRoot, "packages/app/.e2e-web"));
@@ -199,6 +201,13 @@ export default async function globalSetup() {
     return web.close;
   }
 
+=======
+export async function startMetroServer(options?: {
+  warm?: boolean;
+  includeLazyChunks?: boolean;
+}): Promise<MetroServerHandle> {
+  const { warm = true, includeLazyChunks = true } = options ?? {};
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
   const metroPort = await getAvailableE2EPort();
   const metroOutput = createLineBuffer();
   let metroProcess: ChildProcess | null = null;
@@ -211,6 +220,7 @@ export default async function globalSetup() {
       childProcess: metroProcess,
       getRecentOutput: metroOutput.dump,
     });
+<<<<<<< HEAD
     await warmMetro(metroPort, { getRecentOutput: metroOutput.dump });
     process.env.E2E_METRO_PORT = String(metroPort);
     console.log(`[e2e] Metro warmed on port ${metroPort}`);
@@ -219,10 +229,52 @@ export default async function globalSetup() {
       if (metroProcess) expectedMetroExits.add(metroProcess);
       await killProcessTree(metroProcess);
       console.log("[e2e] Metro stopped");
+=======
+    if (warm) {
+      await warmMetro(metroPort, { includeLazyChunks });
+    }
+    return {
+      port: metroPort,
+      close: async () => {
+        await killProcessTree(metroProcess);
+      },
+>>>>>>> refs/remotes/upstream/tags/v0.21.3
     };
   } catch (error) {
     if (metroProcess) expectedMetroExits.add(metroProcess);
     await killProcessTree(metroProcess);
     throw error;
   }
+}
+
+export default async function globalSetup() {
+  if (process.env.PASEO_REPLICA_CACHE_MEASUREMENT === "1") {
+    if (!process.env.PASEO_REPLICA_CACHE_MEASUREMENT_URL) {
+      throw new Error("PASEO_REPLICA_CACHE_MEASUREMENT_URL must be set for live measurement");
+    }
+    return;
+  }
+  const repoRoot = path.resolve(__dirname, "../../../..");
+  await loadHarnessEnvironment(repoRoot);
+
+  const staticWebDir = process.env.E2E_WEB_DIST_DIR?.trim();
+  if (staticWebDir) {
+    const resolvedDir = path.resolve(repoRoot, staticWebDir);
+    const server = await startStaticWebServer(resolvedDir);
+    process.env.E2E_METRO_PORT = String(server.port);
+    console.log(`[e2e] Static web export ready on port ${server.port} (${resolvedDir})`);
+    return async () => {
+      await server.close();
+      console.log("[e2e] Static web server stopped");
+    };
+  }
+
+  const metro = await startMetroServer({ warm: true });
+  process.env.E2E_METRO_PORT = String(metro.port);
+  console.log(`[e2e] Metro warmed on port ${metro.port}`);
+
+  return async () => {
+    await metro.close();
+    console.log("[e2e] Metro stopped");
+  };
 }
