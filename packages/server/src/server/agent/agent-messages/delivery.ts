@@ -1,3 +1,4 @@
+import { AgentTurnChangedError } from "../agent-turn-changed-error.js";
 import type { PromptDispatchDisposition } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
 import type { AgentPromptInput, AgentPromptContentBlock } from "../agent-sdk-types.js";
@@ -97,8 +98,15 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       .catch(() => undefined)
       .then(async () => {
         try {
-          for (const message of messages) message.beforeDispatch?.();
-          const disposition = await dependencies.dispatch(request);
+          const attempt = async () => {
+            for (const message of messages) message.beforeDispatch?.();
+            return dependencies.dispatch(request);
+          };
+          // Stay ahead of later batches. Only a confirmed non-delivery permits another attempt.
+          const disposition = await attempt().catch((error) => {
+            if (!(error instanceof AgentTurnChangedError)) throw error;
+            return attempt();
+          });
           for (const message of messages) message.resolve(disposition);
           return undefined;
         } catch (error) {

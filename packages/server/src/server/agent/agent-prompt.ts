@@ -314,6 +314,7 @@ export {
 } from "./agent-messages/index.js";
 
 export interface SendPromptToAgentParams {
+  beforeDispatch?: () => Promise<void>;
   onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -492,6 +493,7 @@ export async function sendPreparedPromptToAgent(
 
       finishCheck?.();
       assertFinalInputCheck(params.runOptions?.[FINAL_INPUT_CHECK]);
+      await params.beforeDispatch?.();
       const startOptions: StartAgentRunOptions = {
         onDispatch: params.onDispatch,
         replaceRunning: !params.queuedOnly,
@@ -882,6 +884,7 @@ export function setupFinishNotification(params: SetupFinishNotificationParams): 
           return;
         }
         if (event.agent.lifecycle === "idle" && hasSeenRunning) {
+          if (agentManager.hasPendingSteer(childAgentId)) return;
           notifySafely("finished");
           return;
         }

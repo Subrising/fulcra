@@ -1852,11 +1852,22 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
       }
     })();
     await manager.waitForAgentRunStart(agent.id);
-    const send = startAgentRun(manager, agent.id, "hello", logger, {
-      replaceRunning: true,
-      activeTurnBehavior: "steer",
-      runOptions: { clientMessageId: "hello-client" },
-    });
+    const { MessageReceipts } = await import("../message-receipts/index.js");
+    const receipts = new MessageReceipts(join(workdir, "receipts"));
+    const retry = () =>
+      receipts.send({
+        agentId: agent.id,
+        messageId: "hello-client",
+        request: { text: "hello" },
+        send: async () => {
+          await startAgentRun(manager, agent.id, "hello", logger, {
+            replaceRunning: true,
+            activeTurnBehavior: "steer",
+            runOptions: { clientMessageId: "hello-client" },
+          });
+        },
+      });
+    const send = retry();
     const rejected = expect(send).rejects.toThrow(
       "Active turn changed before steering could be delivered",
     );
@@ -1879,6 +1890,10 @@ test("does not replace a newer foreground turn after unavailable steer fallback 
         .getTimeline(agent.id)
         .some((item) => item.type === "user_message" && item.clientMessageId === "hello-client"),
     ).toBe(false);
+    session.steerResult = "accepted";
+    await Promise.all([retry(), retry()]);
+    expect(session.steerCount).toBe(2);
+    expect(session.interruptCount).toBe(0);
   } finally {
     release.resolve();
     if (agentId) await manager.closeAgent(agentId).catch(() => undefined);

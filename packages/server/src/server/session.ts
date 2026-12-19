@@ -10234,6 +10234,7 @@ export class Session {
     deliveryNote: (note: string, state?: "held") => void,
     expectedSessionId?: string | null,
     deferToQueue = false,
+    beforeDispatch?: () => Promise<void>,
   ): () => Promise<void> {
     const checkSendActive = captureSendRequestCheck();
     // FULCRA(orchestration): The owner, 10 Oct: "human messages should steer". Nothing changes for an idle target.
@@ -10275,6 +10276,7 @@ export class Session {
       try {
         armed = await this.armAgentMessageNotice(msg, agentId);
         await sendPromptToAgentAndWaitForStart({
+          beforeDispatch,
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           agentId,
@@ -10300,6 +10302,7 @@ export class Session {
         if (this.pluginOriginId || msg.inputProvenance !== undefined)
           throw new ProvenanceRefusedError({ cause: error });
         if (msg.sender) throw new SteerUnavailableError(agentId);
+        await beforeDispatch?.();
         await queuedAgentMessagesFor({
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
@@ -10394,6 +10397,9 @@ export class Session {
             deliveryNote("accepted; delivered after the current turn");
           else deliveryNote("accepted; delivered now");
         }
+        const notifyOnFinish =
+          msg.notifyOnFinish !== false && (await this.parentSendNeedsNotice(sender, agentId));
+        await beforeDispatch?.();
         await senderQueue.enqueue(
           agentId,
           {
@@ -10402,8 +10408,7 @@ export class Session {
             attachments: msg.attachments,
             messageId: msg.messageId,
             sender,
-            notifyOnFinish:
-              msg.notifyOnFinish !== false && (await this.parentSendNeedsNotice(sender, agentId)),
+            notifyOnFinish,
           },
           this.localServerId,
           resumeAt,
@@ -10420,6 +10425,7 @@ export class Session {
           logger: this.sessionLogger,
         });
         const messageId = msg.messageId ?? randomUUID();
+        await beforeDispatch?.();
         await queue.enqueue(
           agentId,
           {
@@ -10453,6 +10459,7 @@ export class Session {
         // (0.2.13 review). It is refused instead, with the reason, and the sender sends it again when the chat is idle.
         if (this.pluginOriginId || msg.inputProvenance !== undefined)
           throw new ProvenanceRefusedError({ cause: error });
+        await beforeDispatch?.();
         holdOwnerMessage();
       }
     };
@@ -10631,7 +10638,7 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
     agentId: string,
     prompt: ReturnType<typeof buildAgentPrompt>,
-    send: () => Promise<void>,
+    send: (beforeDispatch?: () => Promise<void>) => Promise<void>,
     prepare: () => Promise<void>,
   ): Promise<void> {
     if (msg.messageId) {
@@ -10640,6 +10647,7 @@ export class Session {
         messageId: msg.messageId,
         request: this.agentMessageReceiptRequest(msg, prompt),
         prepare,
+        deferReceipt: true,
         send,
       });
     } else await send();
@@ -10929,7 +10937,7 @@ export class Session {
         (!this.agentManager.getAgent(agentId) || agentLoadInProgress(agentId)) &&
         (await this.queuedMessageSessionId(msg, agentId, true)) !== null;
       let queuedSessionId = await this.queuedMessageSessionId(msg, agentId, deferToQueue);
-      const send = () =>
+      const send = (beforeDispatch?: () => Promise<void>) =>
         this.agentMessageSender(
           msg,
           agentId,
@@ -10940,6 +10948,7 @@ export class Session {
           },
           queuedSessionId,
           deferToQueue,
+          beforeDispatch,
         )();
       await this.sendAgentMessageWithReceipt(msg, agentId, prompt, send, async () => {
         // Queue admission saves the receiver's durable session identity. History loads at dispatch.

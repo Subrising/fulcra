@@ -255,6 +255,7 @@ import {
   type PendingForegroundRun,
 } from "./agent-run-state.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
+import { AgentTurnChangedError } from "./agent-turn-changed-error.js";
 import { FINISH_NOTIFICATION_MESSAGE_PREFIX } from "./agent-prompt.js";
 import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -7568,7 +7569,7 @@ export class AgentManager {
         // An unavailable answer is only safe to fall back from while this admission
         // still owns the active turn. Never let an A admission replace a later B.
         if (result.status === "unavailable" && agent.activeTurnId !== expectedTurnId) {
-          throw new Error("Active turn changed before steering could be delivered");
+          throw new AgentTurnChangedError();
         }
         return result;
       },
@@ -7665,7 +7666,7 @@ export class AgentManager {
 
   private assertSteerAdmissionOwnsTurn(agent: ActiveManagedAgent, expectedTurnId: string): void {
     if (agent.activeTurnId !== expectedTurnId) {
-      throw new Error("Active turn changed before steering could be delivered");
+      throw new AgentTurnChangedError();
     }
   }
 
@@ -9987,13 +9988,23 @@ export class AgentManager {
     );
   }
 
+  hasPendingSteer(agentId: string): boolean {
+    return this.agents.get(agentId)?.session?.hasPendingSteer?.() ?? false;
+  }
+
+  // Claude can run an accepted steer as a separate autonomous turn.
+  private readonly deferredSteerFinishes = new WeakMap<ActiveManagedAgent, string>();
+
   private recordOwnedFinish(
     agent: ActiveManagedAgent,
     turnId: string | undefined,
     reason: "finished" | "errored" | "stopped",
     foreground: boolean,
   ): Promise<void> | null {
-    if (!foreground || !turnId || !this.registry) return null;
+    if (!turnId || !this.registry || (!foreground && !this.deferredSteerFinishes.has(agent)))
+      return null;
+    const deferredId = this.deferredSteerFinishes.get(agent);
+    this.deferredSteerFinishes.delete(agent);
     let notice;
     try {
       notice = this.registry.getCached(agent.id)?.finishNotice;
@@ -10001,6 +10012,11 @@ export class AgentManager {
       return null;
     }
     if (!notice || notice.status !== "armed") return null;
+    if (!foreground && deferredId !== notice.messageId) return null;
+    if (reason === "finished" && this.hasPendingSteer(agent.id)) {
+      this.deferredSteerFinishes.set(agent, notice.messageId);
+      return null;
+    }
     return this.registry
       .recordFinishNotice(
         agent.id,
@@ -10030,7 +10046,10 @@ export class AgentManager {
         terminalDisposition,
       });
     };
-    const persist = this.recordOwnedFinish(agent, eventTurnId, "finished", isForegroundEvent);
+    const persist =
+      terminalDisposition === "stale"
+        ? null
+        : this.recordOwnedFinish(agent, eventTurnId, "finished", isForegroundEvent);
     if (persist) return persist.then(finish);
     finish();
     return undefined;
@@ -10056,7 +10075,10 @@ export class AgentManager {
         options,
       });
     };
-    const persist = this.recordOwnedFinish(agent, eventTurnId, "errored", isForegroundEvent);
+    const persist =
+      terminalDisposition === "stale"
+        ? null
+        : this.recordOwnedFinish(agent, eventTurnId, "errored", isForegroundEvent);
     return persist ? persist.then(finish) : finish();
   }
 
@@ -10320,15 +10342,17 @@ export class AgentManager {
     terminalDisposition: ActiveTurnTerminalDisposition;
     options: HandleStreamEventOptions | undefined;
   }): Promise<void> | undefined {
-    const persist = this.recordOwnedFinish(
-      params.agent,
-      params.eventTurnId,
-      "stopped",
-      params.isForegroundEvent &&
-        params.terminalDisposition !== "stale" &&
-        !params.agent.pendingReplacement &&
-        params.event.reason !== "replace",
-    );
+    const persist =
+      params.terminalDisposition !== "stale" &&
+      !params.agent.pendingReplacement &&
+      params.event.reason !== "replace"
+        ? this.recordOwnedFinish(
+            params.agent,
+            params.eventTurnId,
+            "stopped",
+            params.isForegroundEvent,
+          )
+        : null;
     if (persist) return persist.then(() => this.onStreamTurnCanceled(params));
     this.onStreamTurnCanceled(params);
     return undefined;

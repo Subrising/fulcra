@@ -34,6 +34,7 @@ export class ProvenanceRefusedError extends Error {
 
 /** Refusals that are known to have sent nothing. A retry with the same message ID is tried again. */
 export const SENT_NOTHING_CODES: ReadonlySet<string> = new Set([
+  "AGENT_TURN_CHANGED",
   "HELD_QUEUE_FULL",
   "PROVENANCE_REFUSED",
   "QUEUED_RECEIVER_CLOSED",

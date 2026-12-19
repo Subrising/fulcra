@@ -77,6 +77,7 @@ interface FinishNotificationScenarioOptions {
   beforeStorageGet?: (agentId: string) => Promise<void>;
   beforeLastMessage?: () => Promise<void>;
   noticeIdentityCurrent?: () => boolean;
+  pendingSteer?: () => boolean;
   nativeReportLinked?: () => boolean;
 }
 
@@ -125,6 +126,7 @@ function createFinishNotificationScenario(
   Reflect.set(callerAgent, "config", { title: "Caller Agent" });
 
   const agentManager = new AgentManager({ clients: {}, logger: createTestLogger() });
+  Reflect.set(agentManager, "hasPendingSteer", () => options?.pendingSteer?.() ?? false);
   const dispatcher = options?.eventHome
     ? new LeadEventDispatcher({
         home: options.eventHome,
@@ -1320,4 +1322,18 @@ test.each([
   expect(call[2]).toBe("paseo-notify:report-up:1");
   const sent = JSON.stringify(call[4]());
   expect(sent.includes(JSON.stringify(notice).slice(1, -1))).toBe(!input.quoted);
+});
+
+test("a queued Claude steer gives the parent one notice after its own turn", async () => {
+  let pending = true;
+  const scenario = createFinishNotificationScenario({ pendingSteer: () => pending });
+  scenario.startWatchingChild();
+  scenario.finishChild();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(scenario.parentPrompts()).toHaveLength(0);
+  pending = false;
+  await scenario.finishChildAndReadParentPrompt();
+  scenario.finishChild();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(scenario.parentPrompts()).toHaveLength(1);
 });
