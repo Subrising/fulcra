@@ -87,6 +87,7 @@ packages/server/src/server/fixtures/dictation/dictation-debug-largest.wav
 packages/server/src/server/fixtures/dictation/dictation-debug-largest.transcript.txt
 packages/protocol/src/generated/validation/*.aot.ts
 packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts
+packages/protocol/src/generated/validation/message-defaults.ts
 packages/protocol/codegen/generated/
 
 /artifacts
@@ -116,4 +117,9 @@ app.json
 
 # Project-local Serena configuration and memories.
 .serena/
+<<<<<<< HEAD
 __pycache__/
+=======
+
+!packages/app/gpui/app.json
+>>>>>>> refs/remotes/upstream/tags/v0.21.1

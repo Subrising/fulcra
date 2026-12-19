@@ -52,7 +52,13 @@ type WorkerLifecycleMessage =
       keepTerminals: boolean;
     }
   | {
+<<<<<<< HEAD
       type: "paseo:worker-heartbeat";
+=======
+      type: "paseo:fatal";
+      reason?: string;
+      keepTerminals: boolean;
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
     };
 
 interface SupervisorHeartbeatMessage {
@@ -79,6 +85,8 @@ interface SupervisorOptions {
     args: string[];
     env?: NodeJS.ProcessEnv;
   } | null;
+  spawn?: typeof spawn;
+  fork?: typeof fork;
   onWorkerReady?: (message: { listen: string; serverId: string }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
@@ -152,6 +160,14 @@ function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
       type: "paseo:restart",
       ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
       keepTerminals: keepTerminals === true,
+    };
+  }
+  if (type === "paseo:fatal") {
+    const { reason } = msg as { reason?: unknown };
+    return {
+      type: "paseo:fatal",
+      ...(typeof reason === "string" && reason.trim().length > 0 ? { reason } : {}),
+      keepTerminals: false,
     };
   }
   return null;
@@ -238,6 +254,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const workerEnv = { ...(options.workerEnv ?? process.env), PASEO_SUPERVISED: "1" };
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
   const resolveWorkerSpawnSpec = options.resolveWorkerSpawnSpec;
+<<<<<<< HEAD
   const heartbeatIntervalMs = options.timings?.heartbeatIntervalMs ?? WORKER_HEARTBEAT_INTERVAL_MS;
   const terminationGraceMs = options.timings?.terminationGraceMs ?? WORKER_TERMINATION_GRACE_MS;
   const unresponsiveMs = options.timings?.unresponsiveMs ?? WORKER_UNRESPONSIVE_MS;
@@ -250,11 +267,16 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     ),
   );
   const readMemoryPressure = options.timings?.readMemoryPressure ?? readHostMemoryPressure;
+=======
+  const spawnProcess = options.spawn ?? spawn;
+  const forkProcess = options.fork ?? fork;
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
   let child: ChildProcess | null = null;
   let ownedDetachedPids = new Set<number>();
   let restarting = false;
   let shuttingDown = false;
+  let shutdownExitCode = 0;
   // The resolved terminal decision of the pending restart or stop. It survives the force-kill
   // path, so a hung kill restart still closes terminals before the respawn.
   let pendingKeepTerminals = false;
@@ -384,6 +406,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     const detached = process.platform !== "win32";
     writeLifecycleLog("Spawning worker", { workerEntry });
     if (spawnSpec) {
+<<<<<<< HEAD
       child = spawn(spawnSpec.command, spawnSpec.args, {
         detached,
         stdio: ["inherit", "pipe", "pipe", "ipc"],
@@ -393,8 +416,21 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       child = fork(workerEntry, workerArgs, {
         detached,
         stdio: ["inherit", "pipe", "pipe", "ipc"],
+=======
+      child = spawnProcess(spawnSpec.command, spawnSpec.args, {
+        detached,
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+        env: spawnSpec.env ?? workerEnv,
+        windowsHide: true,
+      });
+    } else {
+      child = forkProcess(workerEntry, workerArgs, {
+        detached,
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
         env: workerEnv,
         execArgv: workerExecArgv,
+        windowsHide: true,
       });
     }
 
@@ -540,6 +576,16 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         return;
       }
 
+      if (lifecycleMessage.type === "paseo:fatal") {
+        const reason = lifecycleMessage.reason ?? "worker_fatal_shutdown";
+        writeLifecycleLog("Worker reported fatal error; shutting down without restart", {
+          reason,
+          keepTerminals: false,
+        });
+        requestShutdown(reason, { keepTerminals: false, exitCode: 1 });
+        return;
+      }
+
       const reason = lifecycleMessage.reason ?? "worker_requested_restart";
       writeLifecycleLog("Worker requested restart", {
         reason,
@@ -576,7 +622,9 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
         if (shuttingDown) {
           log(`Worker exited (${exitDescriptor}). Supervisor shutting down.`);
-          exitSupervisor(0, { keepTerminals: pendingKeepTerminals });
+          exitSupervisor(lifecycleFailed ? 1 : shutdownExitCode, {
+            keepTerminals: pendingKeepTerminals,
+          });
           return;
         }
 
@@ -662,7 +710,13 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     scheduleForceKill(reason);
   };
 
-  const requestShutdown = (reason: string, shutdownOptions: { keepTerminals?: boolean } = {}) => {
+  const requestShutdown = (
+    reason: string,
+    shutdownOptions: { keepTerminals?: boolean; exitCode?: number } = {},
+  ) => {
+    if (shutdownOptions.exitCode !== undefined && shutdownOptions.exitCode !== 0) {
+      shutdownExitCode = shutdownOptions.exitCode;
+    }
     if (shuttingDown) {
       return;
     }
@@ -672,11 +726,14 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     writeLifecycleLog("Supervisor shutdown requested", {
       reason,
       keepTerminals: pendingKeepTerminals,
+      exitCode: shutdownExitCode,
     });
     log(`${reason}. Stopping worker...`);
     if (!child) {
       void publication.then(() => {
-        exitSupervisor(lifecycleFailed ? 1 : 0, { keepTerminals: pendingKeepTerminals });
+        exitSupervisor(lifecycleFailed ? 1 : shutdownExitCode, {
+          keepTerminals: pendingKeepTerminals,
+        });
         return;
       });
       return;

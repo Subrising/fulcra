@@ -1,3 +1,5 @@
+import { Session } from "node:inspector/promises";
+import { getPluginClientApi } from "./client-state/api";
 import { filePanelTitle } from "@/file-panels/choice/presentation";
 import { i18n } from "@/i18n/i18next";
 import { createPluginHosts } from "./hosts";
@@ -10,21 +12,30 @@ import { PluginRegistry } from "./registry";
 const audio = { play: async () => 0 };
 
 /** A host client that records open event observations by their first event name. */
-function observingClient() {
+function observingClient(name = "c1") {
   const open = new Set<string>();
   const client = {
     observeEvents(events: string[]) {
-      const [name] = events;
-      open.add(name);
+      const [eventName] = events;
+      open.add(eventName);
       return {
-        ready: Promise.resolve({ subscriptionId: name }),
+        subscriptionId: eventName,
+        ready: Promise.resolve({ subscriptionId: eventName }),
         subscribe: () => () => undefined,
         release: async () => {
-          open.delete(name);
+          open.delete(eventName);
         },
       };
     },
-    invokePluginRpc: async () => null,
+    invokePluginRpc: async (_pluginId: string, method: string, input: unknown) => ({
+      from: name,
+      method,
+      input,
+    }),
+    getDaemonConfig: async () => ({
+      requestId: `cfg-${name}`,
+      config: { pluginsEnabled: true },
+    }),
   } as unknown as DaemonClient;
   return { client, open };
 }
@@ -39,6 +50,7 @@ function registry(
   const plugins = new PluginRegistry({
     localeSource,
     version: "0.8.0",
+    isExecutionApproved: null,
     createRuntime: (installation) => {
       setupClients.set(installation.id, installation.paseo);
       return {
@@ -51,7 +63,7 @@ function registry(
           },
           installation.lifetime.signal,
         ),
-        paseo: installation.paseo,
+        paseo: getPluginClientApi(installation).paseo,
         i18n: installation.i18n,
         device: undefined,
         rpc: async () => {
@@ -59,11 +71,18 @@ function registry(
         },
         openScreen: () => {},
         openSurface: () => {},
+        composers: () => [],
         openSettings: () => {},
         playAudio: async () => {},
+        workspaceLayout: () => {
+          throw new Error("Layouts are not used here");
+        },
         openPanel: () => {},
         addComposerPill: () => ({ update() {}, remove() {} }),
         addHeaderButton: () => ({ update() {}, remove() {} }),
+        subscribe: () => {
+          throw new Error("Subscriptions are not used here");
+        },
       };
     },
   });
@@ -231,6 +250,7 @@ test("locale snapshots preserve installation state and observations, then releas
   await expect.poll(() => h.open.size).toBe(0);
 });
 
+<<<<<<< HEAD
 test("reconnect disposes the old API scope while restoring only opted-in view state", async () => {
   const h = registry();
   const entry = catalog("retained-view", "return function() {};");
@@ -257,4 +277,62 @@ test("reconnect disposes the old API scope while restoring only opted-in view st
   h.plugins.removeHost("host");
   await expect.poll(() => h.open.size).toBe(0);
   expect(h.plugins.getSnapshot()).toEqual([]);
+=======
+test("reloading a plugin releases the previous installation", async () => {
+  const h = registry();
+  const options = { client: h.client, audio };
+  const entry = catalog("reloaded");
+  h.plugins.installCatalog("host", [entry], options);
+  // The published snapshot is a copy. Its lifetime belongs to the installation itself.
+  const previous = new WeakRef(h.plugins.getSnapshot()[0]!.lifetime);
+
+  h.plugins.installCatalog("host", [entry], { ...options, replacePluginId: entry.id });
+  expect(h.plugins.getSnapshot()[0]?.lifetime).not.toBe(previous.deref());
+
+  const inspector = new Session();
+  inspector.connect();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await inspector.post("HeapProfiler.collectGarbage");
+    expect(previous.deref() === undefined).toBe(true);
+    expect(h.plugins.getSnapshot()).toHaveLength(1);
+  } finally {
+    inspector.disconnect();
+    h.plugins.removeHost("host");
+  }
+});
+
+test("preserves unchanged installations and QueryClient cache across client swaps and routes calls to the new client", async () => {
+  const h = registry();
+  const entry = catalog("deploys");
+  h.plugins.installCatalog("host", [entry], { client: h.client, audio });
+  const [first] = h.plugins.getSnapshot();
+  first!.queryClient.setQueryData(["counter"], 7);
+  expect(h.open).toEqual(new Set(["deploys"]));
+  await expect(first!.invoke("ping", { n: 1 })).resolves.toEqual({
+    from: "c1",
+    method: "ping",
+    input: { n: 1 },
+  });
+
+  const next = observingClient("c2");
+  h.plugins.installCatalog("host", [entry], { client: next.client, audio });
+
+  const [second] = h.plugins.getSnapshot();
+  expect(second).toBe(first);
+  expect(second!.lifetime.signal.aborted).toBe(false);
+  expect(second!.queryClient).toBe(first!.queryClient);
+  expect(second!.queryClient.getQueryData(["counter"])).toBe(7);
+  await expect.poll(() => h.open.size).toBe(0);
+  expect(next.open).toEqual(new Set(["deploys"]));
+  await expect(second!.invoke("ping", { n: 2 })).resolves.toEqual({
+    from: "c2",
+    method: "ping",
+    input: { n: 2 },
+  });
+  await expect(second!.paseo.config.get()).resolves.toMatchObject({ requestId: "cfg-c2" });
+
+  h.plugins.removeHost("host");
+  await expect.poll(() => next.open.size).toBe(0);
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 });

@@ -34,7 +34,11 @@ async function rememberModel(page: Page) {
 
 async function expectRecoveredModelInPicker(page: Page) {
   await openModelPicker(page);
+<<<<<<< HEAD
   await searchAllModels(page, LABEL);
+=======
+  await drillIntoProvider(page, PROVIDER);
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   await expect(
     page.getByTestId("combobox-desktop-container").getByText(LABEL, { exact: true }),
   ).toBeVisible();

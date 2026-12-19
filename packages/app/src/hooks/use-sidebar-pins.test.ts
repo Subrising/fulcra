@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 // @vitest-environment jsdom
 import React from "react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
@@ -29,11 +30,21 @@ vi.mock("@/runtime/host-runtime", () => ({
   }),
 }));
 
+=======
+/**
+ * @vitest-environment jsdom
+ */
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 import type {
   SidebarProjectEntry,
   SidebarWorkspacePlacement,
 } from "@/hooks/sidebar-workspaces-view-model";
-import { splitPinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
+import { splitPinnedSidebarGroups, usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
+import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { seedSessionWorkspaces } from "@/test/seed-session";
 
 function placement(workspaceKey: string): SidebarWorkspacePlacement {
   return {
@@ -142,6 +153,7 @@ describe("splitPinnedSidebarGroups", () => {
   });
 });
 
+<<<<<<< HEAD
 const queryClients: QueryClient[] = [];
 function controller() {
   const client = new QueryClient({
@@ -278,5 +290,66 @@ describe("host-qualified pin submission", () => {
         "Pin saved. Reconnect to this host to refresh its workspace list.",
       ),
     );
+=======
+function makeDescriptor(id: string, pinnedAt?: string): WorkspaceDescriptor {
+  return {
+    id,
+    projectId: "p1",
+    projectDisplayName: "Project 1",
+    projectRootPath: "/repo/p1",
+    workspaceDirectory: `/repo/p1/${id}`,
+    projectKind: "git",
+    workspaceKind: "worktree",
+    name: id,
+    status: "done",
+    statusEnteredAt: null,
+    archivingAt: null,
+    diffStat: null,
+    scripts: [],
+    createdAt: null,
+    lastUserMessageAt: null,
+    pinnedAt,
+  };
+}
+
+describe("usePinnedSidebarKeys", () => {
+  afterEach(() => {
+    act(() => {
+      useSessionStore.getState().clearSession("s1");
+    });
+  });
+
+  it("caches keys and avoids session-store re-renders while disabled", () => {
+    act(() => {
+      useSessionStore.getState().initializeSession("s1", null as unknown as DaemonClient);
+      seedSessionWorkspaces("s1", new Map([["w1", makeDescriptor("w1", "2026-01-01T00:00:00Z")]]));
+    });
+    const projects = [project("p1", [{ ...placement("s1:w1"), workspaceId: "w1" }])];
+    let renders = 0;
+
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) => {
+        renders += 1;
+        return usePinnedSidebarKeys(projects, { enabled });
+      },
+      { initialProps: { enabled: true } },
+    );
+
+    expect(result.current.pinnedWorkspaceKeys).toEqual(["s1:w1"]);
+    const cached = result.current;
+
+    rerender({ enabled: false });
+    expect(result.current).toBe(cached);
+
+    renders = 0;
+    act(() => {
+      seedSessionWorkspaces("s1", new Map([["w1", makeDescriptor("w1", undefined)]]));
+    });
+    expect(renders).toBe(0);
+    expect(result.current).toBe(cached);
+
+    rerender({ enabled: true });
+    expect(result.current.pinnedWorkspaceKeys).toEqual([]);
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   });
 });

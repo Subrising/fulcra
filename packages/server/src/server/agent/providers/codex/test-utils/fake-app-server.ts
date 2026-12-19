@@ -14,27 +14,33 @@ interface FakeSubAgentActivity {
   callId: string;
   threadId: string;
   agentPath: string;
-  kind: "started" | "interacted" | "interrupted";
+  kind: "started" | "interacted" | "interrupted" | "completed";
   parentThreadId?: string;
 }
-interface FakeLegacyCommand {
+interface FakeCommand {
   threadId: string;
   callId: string;
   command: string;
+}
+interface FakeLegacyCommand extends FakeCommand {
   output: string;
 }
+<<<<<<< HEAD
 interface FakeSilentCommand {
   turnId?: string;
   threadId: string;
   callId: string;
   command: string;
+=======
+interface FakeSilentCommand extends FakeCommand {
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   cwd: string;
 }
 interface FakeTerminalCommand {
   threadId: string;
   turnId: string;
   itemId: string;
-  processId: string;
+  processId?: string;
   command: string;
 }
 interface FakeTerminalInput {
@@ -43,6 +49,13 @@ interface FakeTerminalInput {
   itemId: string;
   processId: string;
   text: string;
+}
+interface FakeFileChange {
+  threadId: string;
+  turnId: string;
+  callId: string;
+  path: string;
+  diff: string;
 }
 interface FakeLegacyPatch {
   threadId: string;
@@ -73,6 +86,14 @@ export interface FakeCodexAppServer {
     status?: "completed" | "failed" | "interrupted";
     error?: { message: string } | null;
   }): void;
+  reportsTurnError(params: {
+    threadId: string;
+    turnId: string;
+    message: string;
+    additionalDetails?: string;
+    willRetry: boolean;
+  }): void;
+  warns(params: { threadId: string | null; message: string }): void;
   startsSubAgent(params: {
     callId: string;
     threadId: string;
@@ -88,12 +109,17 @@ export interface FakeCodexAppServer {
   beginsSubAgentActivity(params: FakeSubAgentActivity): void;
   completesSubAgentActivity(params: FakeSubAgentActivity): void;
   completesCompaction(params: { threadId: string; itemId: string }): void;
+  startsLegacyCommand(params: FakeCommand): void;
   runsLegacyCommand(params: FakeLegacyCommand): void;
+  startsFileChange(params: FakeFileChange): void;
   appliesLegacyPatch(params: FakeLegacyPatch): void;
   completesCommand(params: FakeLegacyCommand): void;
   completesSilentCommand(params: FakeSilentCommand): void;
   completesSilentLegacyCommand(params: FakeSilentCommand): void;
   startsTerminalCommand(params: FakeTerminalCommand): void;
+  /** Codex settles a command or file change the user denied as `declined`. */
+  declinesCommand(params: FakeTerminalCommand): void;
+  declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
@@ -126,10 +152,17 @@ export interface FakeCodexAppServer {
     serverName: string;
     message: string;
     requestedSchema: Record<string, unknown>;
+<<<<<<< HEAD
     _meta?: unknown;
   }): number;
   waitForMcpElicitationDecision(requestId?: number): Promise<unknown>;
   resolvesMcpElicitation(requestId?: number): void;
+=======
+    _meta?: Record<string, unknown>;
+  }): void;
+  waitForMcpElicitationDecision(): Promise<unknown>;
+  resolvesMcpElicitation(): void;
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 }
 
 export function createCodexAppServerChildProcess(): CodexAppServerChildProcess {
@@ -140,6 +173,10 @@ export function createCodexAppServerChildProcess(): CodexAppServerChildProcess {
     exitCode: null,
     signalCode: null,
   }) as CodexAppServerChildProcess;
+  // A real ChildProcess closes its stdio after exit, then emits close.
+  child.once("exit", (code, signal) => {
+    queueMicrotask(() => child.emit("close", code, signal));
+  });
   child.kill = ((signal?: NodeJS.Signals | number) => {
     queueMicrotask(() => child.emit("exit", null, signal ?? null));
     return true;
@@ -152,8 +189,12 @@ export function createFakeCodexAppServer(
 ): FakeCodexAppServer {
   const child = createCodexAppServerChildProcess();
   const recordedRollbacks: JsonObject[] = [];
+  let nextTurnId = 1;
+  let activeTurnId: string | null = null;
+  const pendingInterrupts: Array<{ id: number }> = [];
+  const PENDING_RESPONSE = Symbol("pending");
   const responseHandlers: Record<string, FakeCodexAppServerHandler> = {
-    initialize: () => ({}),
+    initialize: () => ({ userAgent: "codex/0.150.0" }),
     "collaborationMode/list": () => ({ data: [] }),
     "config/read": () => ({ config: {} }),
     getUserSavedConfig: () => ({ config: {} }),
@@ -169,8 +210,33 @@ export function createFakeCodexAppServer(
     "skills/list": () => ({ data: [] }),
     "thread/start": () => ({ thread: { id: "thread-1" } }),
     "thread/loaded/list": () => ({ data: [] }),
+    "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
     "thread/resume": () => ({}),
-    "turn/start": () => ({}),
+    "thread/inject_items": () => ({}),
+    "turn/start": () => ({ turn: { id: `fake-turn-${nextTurnId++}` } }),
+    "turn/interrupt": (params) => {
+      const turnId = toJsonObject(params).turnId;
+      if (turnId === "") {
+        return {};
+      }
+      if (typeof turnId === "string" && activeTurnId !== null && activeTurnId !== turnId) {
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: `expected active turn id ${turnId} but found ${activeTurnId}`,
+          },
+        };
+      }
+      if (activeTurnId === null || activeTurnId !== turnId) {
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: "no active turn to interrupt",
+          },
+        };
+      }
+      return PENDING_RESPONSE;
+    },
     "thread/fork": (params) => ({
       thread: {
         id: "forked-thread",
@@ -243,6 +309,10 @@ export function createFakeCodexAppServer(
     }
     Promise.resolve(response)
       .then((result) => {
+        if (result === PENDING_RESPONSE) {
+          pendingInterrupts.push({ id: message.id as number });
+          return undefined;
+        }
         if (result === OVERSIZED_RESPONSE) {
           writeOversizedResponse(message.id as number);
           return undefined;
@@ -351,6 +421,14 @@ export function createFakeCodexAppServer(
     writeNotification(method, { threadId, msg });
   }
 
+  function startsLegacyCommand(params: FakeCommand): void {
+    writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
+      type: "exec_command_begin",
+      call_id: params.callId,
+      command: params.command,
+    });
+  }
+
   return {
     child,
     recordedRollbacks,
@@ -385,12 +463,14 @@ export function createFakeCodexAppServer(
       });
     },
     startsTurn(params) {
+      const turnId = params.turnId ?? `turn-${params.threadId}`;
+      activeTurnId = turnId;
       child.stdout.write(
         `${JSON.stringify({
           method: "turn/started",
           params: {
             threadId: params.threadId,
-            turn: { id: params.turnId ?? `turn-${params.threadId}` },
+            turn: { id: turnId },
           },
         })}\n`,
       );
@@ -413,6 +493,12 @@ export function createFakeCodexAppServer(
       );
     },
     completeTurn(params = {}) {
+      activeTurnId = null;
+      // Mirror codex-rs bespoke_event_handling: reply to pending turn/interrupt
+      // requests on TurnAborted, then immediately emit turn/completed.
+      for (const pending of pendingInterrupts.splice(0)) {
+        child.stdout.write(`${JSON.stringify({ id: pending.id, result: {} })}\n`);
+      }
       child.stdout.write(
         `${JSON.stringify({
           method: "turn/completed",
@@ -425,6 +511,21 @@ export function createFakeCodexAppServer(
           },
         })}\n`,
       );
+    },
+    reportsTurnError(params) {
+      writeNotification("error", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        willRetry: params.willRetry,
+        error: {
+          message: params.message,
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+          additionalDetails: params.additionalDetails ?? null,
+        },
+      });
+    },
+    warns(params) {
+      writeNotification("warning", { threadId: params.threadId, message: params.message });
     },
     startsSubAgent(params) {
       writeSubAgentActivity("item/completed", { ...params, kind: "started" });
@@ -450,12 +551,9 @@ export function createFakeCodexAppServer(
     completesCompaction(params) {
       completeItem(params.threadId, { type: "contextCompaction", id: params.itemId });
     },
+    startsLegacyCommand,
     runsLegacyCommand(params) {
-      writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
-        type: "exec_command_begin",
-        call_id: params.callId,
-        command: params.command,
-      });
+      startsLegacyCommand(params);
       writeLegacyEvent(params.threadId, "codex/event/exec_command_output_delta", {
         type: "exec_command_output_delta",
         call_id: params.callId,
@@ -467,6 +565,20 @@ export function createFakeCodexAppServer(
         command: params.command,
         exit_code: 0,
         success: true,
+      });
+    },
+    startsFileChange(params) {
+      writeNotification("item/started", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "inProgress",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
+        },
       });
     },
     appliesLegacyPatch(params) {
@@ -535,6 +647,34 @@ export function createFakeCodexAppServer(
           status: "inProgress",
           command: params.command,
           processId: params.processId,
+        },
+      });
+    },
+    declinesCommand(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "commandExecution",
+          id: params.itemId,
+          status: "declined",
+          command: params.command,
+          aggregatedOutput: null,
+          exitCode: null,
+        },
+      });
+    },
+    declinesFileChange(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "declined",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
         },
       });
     },
@@ -632,9 +772,13 @@ export function createFakeCodexAppServer(
           id: requestId,
           method: "mcpServer/elicitation/request",
           params: {
-            ...params,
             mode: "openai/form",
+<<<<<<< HEAD
             _meta: params._meta ?? null,
+=======
+            _meta: null,
+            ...params,
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
           },
         })}\n`,
       );
