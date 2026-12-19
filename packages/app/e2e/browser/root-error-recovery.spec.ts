@@ -1,12 +1,20 @@
 import { createServer, type Server } from "node:http";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
+<<<<<<< HEAD
 import { warmupTimeoutMs } from "../support/metro-warmup.mjs";
 
 let server: Server | undefined;
+=======
+import { acquireDevMetroPort, type DevMetroLease } from "../support/fixtures";
+
+let server: Server | null = null;
+let devMetro: DevMetroLease | null = null;
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
 let appUrl: string;
 test.beforeAll(async () => {
   // Compile this separate fixture entrypoint in setup, like the main app warmup.
   // Cold Metro compilation must not consume the recovery interaction's timeout.
+<<<<<<< HEAD
   const timeoutMs = warmupTimeoutMs();
   test.setTimeout(timeoutMs + 10_000);
   const metroPort = process.env.E2E_METRO_PORT;
@@ -24,6 +32,12 @@ test.beforeAll(async () => {
   if (!bundle) throw new Error("Metro document has no app bundle");
   bundle.pathname = "/packages/app/e2e/support/recovery-app.bundle";
   const compiled = await fetch(bundle, { signal: AbortSignal.timeout(timeoutMs) });
+=======
+  test.setTimeout(180_000);
+  devMetro = await acquireDevMetroPort({ warm: false });
+  const bundle = `${devMetro.origin}/packages/app/e2e/support/recovery-app.bundle?platform=web&dev=true&minify=false&hot=false&lazy=true&transform.engine=hermes&transform.routerRoot=src%2Fapp`;
+  const compiled = await fetch(bundle, { signal: AbortSignal.timeout(120_000) });
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
   if (!compiled.ok) throw new Error(`Recovery fixture compilation failed: HTTP ${compiled.status}`);
   await compiled.arrayBuffer();
   server = createServer((_request, response) => {
@@ -32,14 +46,19 @@ test.beforeAll(async () => {
       `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body,#root{height:100%;margin:0}#root{display:flex}</style></head><body><div id="root"></div><script src="${bundle}"></script></body></html>`,
     );
   });
+<<<<<<< HEAD
   const fixtureServer = server;
   await new Promise<void>((resolve) => fixtureServer.listen(0, "127.0.0.1", resolve));
+=======
+  await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Fixture server did not start");
   appUrl = `http://127.0.0.1:${address.port}`;
 });
 
 test.afterAll(async () => {
+<<<<<<< HEAD
   if (!server) return;
   const fixtureServer = server;
   await new Promise<void>((resolve, reject) =>
@@ -51,6 +70,26 @@ test.afterAll(async () => {
       resolve();
     }),
   );
+=======
+  if (server) {
+    const activeServer = server;
+    server = null;
+    await new Promise<void>((resolve, reject) =>
+      activeServer.close((error) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve();
+      }),
+    );
+  }
+  if (devMetro) {
+    const activeMetro = devMetro;
+    devMetro = null;
+    await activeMetro.release();
+  }
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
 });
 
 async function openBrokenStartup(page: Page) {
@@ -75,7 +114,7 @@ async function readSavedWorkspaceState(page: Page) {
 }
 async function reloadToPicker(page: Page) {
   await page.getByRole("button", { name: "Reload", exact: true }).click();
-  await expect(page).toHaveURL(`${appUrl}/open-project`);
+  await expect(page).toHaveURL(`${appUrl}/new`);
   await expect(page.getByText("Project picker", { exact: true })).toBeVisible();
   await expect(page.getByText("Fulcra ran into a problem.", { exact: true })).toHaveCount(0);
 }
