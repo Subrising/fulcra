@@ -1,11 +1,15 @@
+<<<<<<< HEAD
 import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
+=======
+import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
 import { useMemo, type ReactNode } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react-native";
-import { Pressable, Text, View } from "react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { DensityIcon } from "@/components/ui/density-icon";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { isNative } from "@/constants/platform";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { density } from "@/styles/density";
 
 /** A sidebar section label such as "Pinned" or "Workspaces". A section with `onToggle`
@@ -53,9 +57,13 @@ function CollapsibleTitle({
   onToggle: () => void;
   testID?: string;
 }) {
+<<<<<<< HEAD
   const isCompact = useIsCompactFormFactor();
   const touch = useTouchTargets();
   const toggleStyle = useMemo(() => [styles.toggle, touch && touchTargetStyles.text], [touch]);
+=======
+  const revealsWithoutHover = useRevealsWithoutHover();
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
   const accessibilityState = useMemo(() => ({ expanded: !collapsed }), [collapsed]);
 
   return (
@@ -69,7 +77,7 @@ function CollapsibleTitle({
       {({ hovered }) => (
         <>
           <Text style={styles.title}>{title}</Text>
-          {hovered || isNative || isCompact ? (
+          {hovered || revealsWithoutHover ? (
             <DensityIcon
               icon={collapsed ? ChevronRight : ChevronDown}
               size="xs"
