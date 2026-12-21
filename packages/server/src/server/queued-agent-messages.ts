@@ -47,11 +47,23 @@ import { tellSenderUndelivered } from "./undelivered-notice.js";
 /** How long a delivered message still counts as the same message when its sender sends it again. */
 const IDENTICAL_RESEND_MS = 10 * 60_000;
 
+export function promptOrigin(
+  request: Pick<
+    z.infer<typeof SendAgentMessageRequestSchema>,
+    "sender" | "fromScript" | "fromComposer"
+  >,
+) {
+  if (request.sender) return "agent";
+  if (request.fromScript) return "script";
+  return request.fromComposer ? "owner" : undefined;
+}
 const RequestSchema = SendAgentMessageRequestSchema.pick({
   text: true,
   images: true,
   attachments: true,
   messageId: true,
+  fromComposer: true,
+  fromScript: true,
   sender: true,
 }).extend({
   sender: SendAgentMessageRequestSchema.shape.sender,
@@ -1003,7 +1015,10 @@ export class QueuedAgentMessages {
             prompt,
             messageId: batchId,
             queuedOnly: true,
-            runOptions: { [FINAL_INPUT_CHECK]: check },
+            runOptions: {
+              [FINAL_INPUT_CHECK]: check,
+              promptOrigin: promptOrigin(eligible[0]!.request),
+            },
             unarchive: false,
             sessionMode: eligible[0]!.request.sessionMode,
             logger,
@@ -1267,6 +1282,7 @@ function selectQueuedBatch(waiting: Record[]): Record[] {
   const firstDifferentMode = waiting.findIndex(
     (r) =>
       r.request.sessionMode !== waiting[0]!.request.sessionMode ||
+      promptOrigin(r.request) !== promptOrigin(waiting[0]!.request) ||
       Boolean(r.request.sender) !== Boolean(waiting[0]!.request.sender),
   );
   const sameSender = (record: Record) =>
@@ -1277,6 +1293,7 @@ function selectQueuedBatch(waiting: Record[]): Record[] {
         (record) =>
           record.request.pauseNotice &&
           sameSender(record) &&
+          promptOrigin(record.request) === promptOrigin(waiting[0]!.request) &&
           record.request.sessionMode === waiting[0]!.request.sessionMode,
       )
     : ordinary;

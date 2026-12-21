@@ -1,3 +1,4 @@
+import { updateSender } from "@getpaseo/protocol/agent-message";
 import { isTurnBoundary, isTurnTrigger } from "../turn-membership";
 import {
   getStreamItemMessageId,
@@ -92,6 +93,11 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
     if (
       !host ||
       (host.kind !== "user_message" && host.kind !== "tool_call") ||
+      // The update filter already checked these turns. Keep an earlier request visible
+      // even when the assistant followed it with another message.
+      (host.kind === "user_message" &&
+        (!host.update || host.update.kind === "news") &&
+        updateSender(host)) ||
       !isClosed ||
       replyIndex <= runStart
     ) {

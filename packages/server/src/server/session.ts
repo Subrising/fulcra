@@ -191,6 +191,7 @@ import { noteAgentMessage, noteAgentMessageDelivered } from "./agent-message-log
 import { heldSendsFor, ProvenanceRefusedError } from "./held-sends.js";
 import {
   queuedAgentMessagesFor,
+  promptOrigin,
   recipientLimit,
   loadQueuedReceiver,
   queuedReceiverCheck,
@@ -6016,6 +6017,7 @@ export class Session {
             source: msg.callerAgentId
               ? { kind: "agent-message", agentId: msg.callerAgentId }
               : undefined,
+            fromComposer: msg.fromComposer,
             clientMessageId,
             outputSchema,
             images,
@@ -10286,7 +10288,10 @@ export class Session {
           steerOnly: behavior === "steer",
           clearPendingPermissions: true,
           unarchive: false,
-          runOptions: { [FINAL_INPUT_CHECK]: check },
+          runOptions: {
+            [FINAL_INPUT_CHECK]: check,
+            promptOrigin: promptOrigin(msg),
+          },
           logger: this.sessionLogger,
         });
       } catch (error) {
@@ -10309,6 +10314,8 @@ export class Session {
           logger: this.sessionLogger,
         }).enqueue(agentId, {
           text: msg.text,
+          fromComposer: msg.fromComposer,
+          fromScript: msg.fromScript,
           images: msg.images,
           attachments: msg.attachments,
           messageId: msg.messageId,
@@ -10404,6 +10411,8 @@ export class Session {
           agentId,
           {
             text: msg.text,
+            fromComposer: msg.fromComposer,
+            fromScript: msg.fromScript,
             images: msg.images,
             attachments: msg.attachments,
             messageId: msg.messageId,
@@ -10430,6 +10439,8 @@ export class Session {
           agentId,
           {
             text: msg.text,
+            fromComposer: msg.fromComposer,
+            fromScript: msg.fromScript,
             images: msg.images,
             attachments: msg.attachments,
             messageId,
@@ -10730,6 +10741,8 @@ export class Session {
           agentId,
           {
             text: msg.text,
+            fromComposer: msg.fromComposer,
+            fromScript: msg.fromScript,
             images: msg.images,
             attachments: msg.attachments,
             messageId: msg.messageId,

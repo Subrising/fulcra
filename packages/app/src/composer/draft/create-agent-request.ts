@@ -29,6 +29,7 @@ export async function requestWorkspaceDraftAgent(
   return await client.createAgent({
     config: request.config,
     workspaceId: request.workspaceId,
+    fromComposer: true,
     clientMessageId: request.clientMessageId,
     ...roleLabelOption(request.role),
     ...(request.text ? { initialPrompt: request.text } : {}),

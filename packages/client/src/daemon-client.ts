@@ -566,6 +566,8 @@ export interface SendMessageOptions {
   queue?: boolean;
   /** Reports queue admission or a steering fallback. This is not task completion. */
   onDelivery?: (note: string, state?: "held") => void;
+  fromComposer?: boolean;
+  fromScript?: boolean;
   sourceAgentId?: string;
   sourceAgentServerId?: string;
   sessionMode?: string;
@@ -674,6 +676,7 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   callerAgentId?: string;
   initialPrompt?: string;
   idempotencyKey?: string;
+  fromComposer?: boolean;
   clientMessageId?: string;
   outputSchema?: Record<string, unknown>;
   images?: CreateAgentRequestMessage["images"];
@@ -3618,6 +3621,7 @@ export class DaemonClient {
       ...(options.callerAgentId !== undefined ? { callerAgentId: options.callerAgentId } : {}),
       ...(options.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
       idempotencyKey: options.idempotencyKey,
+      ...(options.fromComposer ? { fromComposer: true } : {}),
       ...(options.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
       ...(options.outputSchema ? { outputSchema: options.outputSchema } : {}),
       ...(options.images && options.images.length > 0 ? { images: options.images } : {}),
@@ -4506,6 +4510,8 @@ export class DaemonClient {
       text,
       ...(options.notifyOnFinish !== undefined ? { notifyOnFinish: options.notifyOnFinish } : {}),
       ...(options.queue ? { queue: true } : {}),
+      ...(options.fromComposer ? { fromComposer: true } : {}),
+      ...(options.fromScript ? { fromScript: true } : {}),
       ...(options.sourceAgentId ? { sourceAgentId: options.sourceAgentId } : {}),
       ...(options.sourceAgentServerId ? { sourceAgentServerId: options.sourceAgentServerId } : {}),
       ...(options.sessionMode ? { sessionMode: options.sessionMode } : {}),
@@ -9262,6 +9268,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     agentId: _agentId,
     onEvent: _onEvent,
     idempotencyKey: _idempotencyKey,
+    fromComposer: _fromComposer,
     clientMessageId: _clientMessageId,
     callerAgentId: _callerAgentId,
     outputSchema: _outputSchema,

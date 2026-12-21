@@ -1,3 +1,4 @@
+import type { PromptOrigin } from "@getpaseo/protocol/agent-message";
 import type { RecordedUsage } from "@getpaseo/protocol/recorded-usage";
 import type { TrustedCodexTurnV11, QuotaReadFailureV11 } from "@getpaseo/plugin/server";
 import type {
@@ -221,6 +222,7 @@ export interface CapturedCodexAdmission {
   onQuotaReadFailure(turn: TrustedCodexTurnV11, failure: QuotaReadFailureV11): void;
 }
 export interface AgentRunOptions {
+  promptOrigin?: PromptOrigin;
   /** Human prompt intent: dismiss async question cards without authorizing tools. */
   clearPendingQuestions?: boolean;
   [FINAL_INPUT_CHECK]?: object;
@@ -442,7 +444,13 @@ export interface PluginTimelineItem {
 }
 
 export type AgentTimelineItem =
-  | { type: "user_message"; text: string; messageId?: string; clientMessageId?: string }
+  | {
+      type: "user_message";
+      promptOrigin?: PromptOrigin;
+      text: string;
+      messageId?: string;
+      clientMessageId?: string;
+    }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem

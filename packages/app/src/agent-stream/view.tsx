@@ -17,6 +17,7 @@ import {
   View,
   Text,
   Pressable,
+  useWindowDimensions,
   Platform,
   type PressableStateCallbackType,
   type StyleProp,
@@ -67,6 +68,7 @@ import {
   useExpandedToolCallGroups,
 } from "@/tool-calls/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
+import { updateTime, updateLabel, type UpdateRow, type UpdateRun, type UpdateState } from "./quiet";
 import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
@@ -362,6 +364,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [pendingMessageSubmissions],
     );
     const isMobile = useIsCompactFormFactor();
+
     const streamRenderStrategy = useMemo(
       () =>
         resolveStreamRenderStrategy({
@@ -529,6 +532,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     const presentStream = useMemo(() => createStreamPresentation(), []);
+    const { updates, reserveJumpSpace, streamStyle, toggleUpdates } = useUpdateControls(
+      agentId,
+      viewportRef,
+    );
+    const expandedHosts = useMemo(
+      () =>
+        updates.turns.size
+          ? new Set([...expandedTurnHostIds, ...updates.turns])
+          : expandedTurnHostIds,
+      [expandedTurnHostIds, updates.turns],
+    );
     const presentation = useMemo(
       () =>
         presentStream({
@@ -537,7 +551,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           transform: transformTimelineItem,
           display: chatDisplay,
           autoExpandReasoning,
-          expandedTurnHostIds,
+          expandedTurnHostIds: expandedHosts,
+          updates,
+          hasPendingRequest: pendingPermissions.size > 0,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
         }),
@@ -548,11 +564,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         transformTimelineItem,
         chatDisplay,
         autoExpandReasoning,
-        expandedTurnHostIds,
+        expandedHosts,
+        updates,
+        pendingPermissions.size,
         isTurnActive,
         effectiveTurnPresentation.turnId,
       ],
     );
+
     const {
       start: historyWindowStart,
       hasLocalHistory,
@@ -566,6 +585,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isLoadingOlder = remoteIsLoadingOlder;
     const hasOlder = hasLocalHistory || remoteHasOlder;
     const progressKey = `${remoteProgressKey ?? "local"}:${historyWindowStart}`;
+
+    // A whole first page can shrink to one update. There is then no scroll
+    // gesture to request the preceding page. Fetch one page for context.
+    const contextPage = useRef<string | null>(null);
+    useEffect(() => {
+      if (!isActive || !remoteHasOlder || remoteIsLoadingOlder || contextPage.current === agentId)
+        return;
+      const first = presentation.tail[0];
+      if (
+        presentation.tail.length !== 1 ||
+        first?.kind !== "user_message" ||
+        !first.update?.run ||
+        first.update.run.open
+      )
+        return;
+      contextPage.current = agentId;
+      void loadRemoteOlder();
+    }, [
+      agentId,
+      isActive,
+      remoteHasOlder,
+      remoteIsLoadingOlder,
+      loadRemoteOlder,
+      presentation.tail,
+    ]);
 
     const baseRenderModel = useMemo(() => {
       return buildAgentStreamRenderModel({
@@ -618,9 +662,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       );
       return {
         has: (messageId: string) =>
-          mountedHistoryMessageIds.has(messageId) || liveHeadMessageIds.has(messageId),
+          !presentation.hiddenUpdates.has(messageId) &&
+          (mountedHistoryMessageIds.has(messageId) || liveHeadMessageIds.has(messageId)),
       };
-    }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds]);
+    }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds, presentation.hiddenUpdates]);
+    const revealUpdate = useStableEvent((id: string) => {
+      const target = presentation.hiddenUpdates.get(id);
+      if (!target) return revealLoadedHistory(id);
+      toggleUpdates(target.run?.ids ?? [], true, target.promptId);
+      return true;
+    });
     const chatOutline = useChatOutline({
       agentId,
       serverId: resolvedServerId,
@@ -630,8 +681,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       enabled: supportsChatOutline && chatOutlineEnabled,
       viewportRef,
       onJumpError: handleTimelineHistoryLoadError,
-      mountedHistoryMessageIds,
-      revealLoadedMessage: revealLoadedHistory,
+      mountedHistoryMessageIds: mountedMessageIds,
+      revealLoadedMessage: revealUpdate,
     });
 
     useImperativeHandle(
@@ -701,7 +752,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         setTurnExpanded(hostId, true);
         return true;
       }
-      return revealLoadedHistory(messageId);
+      return revealUpdate(messageId);
     });
     // Read through stable events so a collapse rerun does not change the renderer identity;
     // rows whose turn state changed are revised through `historyRowRevision`.
@@ -728,7 +779,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             agentId={agentId}
             messageId={item.messageId}
             message={item.text}
-            sender={item.sender}
+            sender={item.update ? undefined : item.sender}
             images={item.images}
             attachments={item.attachments}
             timestamp={item.timestamp.getTime()}
@@ -742,12 +793,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             }
           />
         );
-        if (!collapsedTurn) {
-          return message;
+        const run = item.update?.run;
+        const content = item.update ? (
+          <View>
+            {run ? (
+              <UpdateButton run={run} timestamp={item.timestamp} toggleUpdates={toggleUpdates} />
+            ) : null}
+            {!run || run.open ? (
+              <TurnPreview
+                update={item.update}
+                id={item.id}
+                timestamp={item.timestamp}
+                toggleUpdates={toggleUpdates}
+              />
+            ) : null}
+            {item.update.full ? message : null}
+          </View>
+        ) : (
+          message
+        );
+        if (!collapsedTurn || item.update) {
+          return content;
         }
         return (
           <>
-            {message}
+            {content}
             <TurnSummaryLine turn={collapsedTurn} onExpandedChange={setTurnExpanded} />
           </>
         );
@@ -757,6 +827,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         client,
         getCollapsedTurn,
+        toggleUpdates,
         pendingClientMessageIds,
         resolvedServerId,
         setTurnExpanded,
@@ -1078,9 +1149,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const scrollToBottomContainerStyle = useMemo(
       () => [
         stylesheet.scrollToBottomContainer,
+        reserveJumpSpace && stylesheet.sideJump,
         { bottom: resolveBottomOverlayControlOffset(bottomOverlayControlClearance) },
       ],
-      [bottomOverlayControlClearance],
+      [bottomOverlayControlClearance, reserveJumpSpace],
     );
     const listEmptyComponent = useMemo(
       () =>
@@ -1222,30 +1294,32 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>
-                {streamRenderStrategy.render({
-                  readingRowReplacements: presentation.readingRowReplacements,
-                  agentId,
-                  segments: renderModel.segments,
-                  historyRowRevision,
-                  liveHeadRowRevision: expandedToolCallGroups,
-                  boundary,
-                  renderers,
-                  listEmptyComponent,
-                  viewportRef,
-                  routeBottomAnchorRequest,
-                  isAuthoritativeHistoryReady,
-                  onNearBottomChange: setIsNearBottom,
-                  onReadingPositionChange: handleReadingPositionChange,
-                  onNearHistoryStart: loadOlder,
-                  isLoadingOlderHistory: isLoadingOlder,
-                  hasOlderHistory: hasOlder,
-                  olderHistoryProgressKey: progressKey,
-                  scrollEnabled: streamScrollEnabled,
-                  listStyle: stylesheet.list,
-                  baseListContentContainerStyle: stylesheet.listContentContainer,
-                  forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                  contentMaxWidth,
-                })}
+                <View style={streamStyle}>
+                  {streamRenderStrategy.render({
+                    readingRowReplacements: presentation.readingRowReplacements,
+                    agentId,
+                    segments: renderModel.segments,
+                    historyRowRevision,
+                    liveHeadRowRevision: expandedToolCallGroups,
+                    boundary,
+                    renderers,
+                    listEmptyComponent,
+                    viewportRef,
+                    routeBottomAnchorRequest,
+                    isAuthoritativeHistoryReady,
+                    onNearBottomChange: setIsNearBottom,
+                    onReadingPositionChange: handleReadingPositionChange,
+                    onNearHistoryStart: loadOlder,
+                    isLoadingOlderHistory: isLoadingOlder,
+                    hasOlderHistory: hasOlder,
+                    olderHistoryProgressKey: progressKey,
+                    scrollEnabled: streamScrollEnabled,
+                    listStyle: stylesheet.list,
+                    baseListContentContainerStyle: stylesheet.listContentContainer,
+                    forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+                    contentMaxWidth,
+                  })}
+                </View>
               </ToolCallExpansionContext.Provider>
             </MessageOuterSpacingProvider>
             <ChatOutlineRail
@@ -1750,7 +1824,121 @@ export function PermissionRequestCard({
   );
 }
 
+function useUpdateControls(
+  agentId: string,
+  viewportRef: React.RefObject<StreamViewportHandle | null>,
+) {
+  const shortWindow = useWindowDimensions().height < 480;
+  const [updates, setUpdates] = useState<UpdateState>(() => ({
+    runs: new Set(),
+    turns: new Set(),
+  }));
+  useEffect(() => {
+    setUpdates({ runs: new Set(), turns: new Set() });
+  }, [agentId]);
+  const reserveJumpSpace = shortWindow || updates.runs.size > 0;
+  const toggleUpdates = useCallback(
+    (ids: string[], open: boolean, turn?: string) => {
+      viewportRef.current?.holdReadingPosition();
+      setUpdates((previous) => {
+        const runs = new Set(previous.runs);
+        const turns = new Set(previous.turns);
+        for (const id of ids) {
+          if (open) runs.add(id);
+          else {
+            runs.delete(id);
+            turns.delete(id);
+          }
+        }
+        if (turn) {
+          if (open) turns.add(turn);
+          else turns.delete(turn);
+        }
+        return { runs, turns };
+      });
+    },
+    [viewportRef],
+  );
+  return {
+    updates,
+    reserveJumpSpace,
+    streamStyle: reserveJumpSpace ? stylesheet.listWithJump : stylesheet.list,
+    toggleUpdates,
+  };
+}
+type ToggleUpdates = (ids: string[], open: boolean, turn?: string) => void;
+function TurnPreview({
+  update,
+  id,
+  timestamp,
+  toggleUpdates,
+}: {
+  update: UpdateRow;
+  id: string;
+  timestamp: Date;
+  toggleUpdates: ToggleUpdates;
+}) {
+  const onPress = useCallback(
+    () => toggleUpdates([], !update.full, id),
+    [toggleUpdates, id, update.full],
+  );
+  return (
+    <Pressable
+      testID="update-preview"
+      accessibilityRole="button"
+      aria-expanded={update.full}
+      style={stylesheet.updatePreview}
+      onPress={onPress}
+    >
+      <Text style={stylesheet.updateText}>
+        {update.sender} · {updateTime(timestamp)}
+        {update.kind === "news" ? null : (
+          <Text style={stylesheet.updateSummary}> · {update.summary}</Text>
+        )}
+      </Text>
+    </Pressable>
+  );
+}
+function UpdateButton({
+  run,
+  timestamp,
+  toggleUpdates,
+}: {
+  run: UpdateRun;
+  timestamp: Date;
+  toggleUpdates: ToggleUpdates;
+}) {
+  const onPress = useCallback(() => toggleUpdates(run.ids, !run.open), [run, toggleUpdates]);
+  return (
+    <Pressable
+      testID="update-run"
+      accessibilityRole="button"
+      aria-expanded={run.open}
+      style={stylesheet.updateButton}
+      onPress={onPress}
+    >
+      <Text style={stylesheet.updateText}>{updateLabel(timestamp, run)}</Text>
+    </Pressable>
+  );
+}
 const stylesheet = StyleSheet.create((theme) => ({
+  sideJump: { alignItems: "flex-end" },
+  listWithJump: { flex: 1, marginRight: 48 },
+  updateButton: {
+    minHeight: 48,
+    minWidth: 48,
+    justifyContent: "center",
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
+  updatePreview: {
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: "center",
+    paddingVertical: theme.spacing[2],
+  },
+  updateSummary: { color: theme.colors.foreground },
+  updateText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   container: {
     flex: 1,
     backgroundColor: theme.colors.surface0,

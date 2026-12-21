@@ -5,7 +5,7 @@ import { useReducedMotion } from "react-native-reanimated";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { createChatOutlineHoverIntent } from "./hover-intent";
-import { promptTickMagnification } from "./model";
+import { promptTickMagnification, resolveActivePromptSeq } from "./model";
 import type { ChatOutlineRailProps } from "./rail";
 
 // Hover tracking lives on the rail and the slots, never on the Pressable inside them:
@@ -23,13 +23,21 @@ const PREVIEW_HEIGHT = 48;
 const PREVIEW_GAP = 4;
 
 export const ChatOutlineRail = memo(function ChatOutlineRail({
-  prompts,
+  prompts: allPrompts,
   activePrompt,
   onJumpToPrompt,
 }: ChatOutlineRailProps) {
+  const [showAll, setShowAll] = useState(false);
+  const toggleFilter = useCallback(() => setShowAll((value) => !value), []);
+  const own = useMemo(() => allPrompts.filter((p) => !p.update), [allPrompts]);
+  const prompts = showAll ? allPrompts : own;
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
-  const activeSeq = useSyncExternalStore(activePrompt.subscribe, activePrompt.getActiveSeq);
+  const currentSeq = useSyncExternalStore(activePrompt.subscribe, activePrompt.getActiveSeq);
+  const activeSeq = useMemo(
+    () => resolveActivePromptSeq(prompts, currentSeq),
+    [prompts, currentSeq],
+  );
   const prefersReducedMotion = useReducedMotion();
   const { onLayout, isBelow: isPanelNarrow } = useContainerWidthBelow(MIN_PANEL_WIDTH);
 
@@ -74,7 +82,7 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
   // same band and the same preview once the pointer leaves.
   const attentionIndex = hoveredIndex ?? focusedIndex;
 
-  if (prompts.length < 2) return null;
+  if (allPrompts.length < 2 && own.length === allPrompts.length) return null;
 
   return (
     <View style={styles.panelMeasure} pointerEvents="box-none" onLayout={onLayout}>
@@ -87,6 +95,11 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
           onPointerMove={handlePointerMoveRail}
           onPointerLeave={handlePointerLeaveRail}
         >
+          {own.length !== allPrompts.length ? (
+            <Pressable accessibilityRole="button" style={styles.filter} onPress={toggleFilter}>
+              <Text style={styles.filterText}>{showAll ? "Mine" : "All"}</Text>
+            </Pressable>
+          ) : null}
           {prompts.map((prompt, index) => (
             <ChatOutlineTick
               key={prompt.seq}
@@ -189,6 +202,8 @@ const styles = StyleSheet.create((theme) => ({
     position: "absolute",
     inset: 0,
   },
+  filter: { minWidth: 48, minHeight: 48, justifyContent: "center", alignItems: "center" },
+  filterText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   rail: {
     position: "absolute",
     left: theme.spacing[2],

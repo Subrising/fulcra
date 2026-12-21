@@ -52,3 +52,30 @@ describe("buildTimelinePromptIndex", () => {
     expect(result.prompts[0]?.preview.endsWith("…")).toBe(true);
   });
 });
+
+it("keeps the jump position of an update and protects an owner quote", () => {
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  const text = "Fulcra restart done, version 1.2.3.";
+  const result = buildTimelinePromptIndex("example", [
+    { seq: 1, timestamp, item: { type: "user_message", text, promptOrigin: "owner" } },
+    { seq: 2, timestamp, item: { type: "user_message", text: "Done", promptOrigin: "script" } },
+    {
+      seq: 3,
+      timestamp,
+      item: {
+        type: "tool_call",
+        name: "agent_message",
+        callId: "example",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", text: "Ready", icon: "bot" },
+        agentMessage: { event: "message", sender: { id: "source" }, text: "Ready" },
+      },
+    },
+  ]);
+  expect(result.prompts).toEqual([
+    { seq: 1, timestamp, preview: text },
+    { seq: 2, timestamp, preview: "Done", update: true },
+    { seq: 3, timestamp, preview: "Ready", update: true },
+  ]);
+});

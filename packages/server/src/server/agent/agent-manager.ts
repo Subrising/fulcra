@@ -6750,7 +6750,9 @@ export class AgentManager {
         const task = (async () => {
           try {
             if (options?.clientMessageId) {
-              await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted");
+              await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
+                promptOrigin: options.promptOrigin,
+              });
               this.emitState(agent);
             }
             try {
@@ -7184,6 +7186,7 @@ export class AgentManager {
         if (options?.clientMessageId && reachedProvider) {
           await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "rejected", {
             messageId: options.clientMessageId,
+            promptOrigin: options.promptOrigin,
           });
         }
         await this.handleStreamEvent(agent, {
@@ -7319,6 +7322,7 @@ export class AgentManager {
             if (options?.clientMessageId) {
               await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
                 messageId: options.clientMessageId,
+                promptOrigin: options.promptOrigin,
                 turnId,
                 providerMessageId:
                   stagedSubmittedPromptEcho?.item.type === "user_message"
@@ -7562,6 +7566,7 @@ export class AgentManager {
               options?.clientMessageId,
               expectedTurnId,
               admission.providerMessageId,
+              options?.promptOrigin,
             );
           }
           return admission;
@@ -7630,6 +7635,7 @@ export class AgentManager {
                   options?.clientMessageId,
                   expectedTurnId,
                   admission.providerMessageId,
+                  options?.promptOrigin,
                 );
               }
               return admission;
@@ -7745,12 +7751,14 @@ export class AgentManager {
     clientMessageId: string | undefined,
     expectedTurnId: string,
     providerMessageId: string | undefined,
+    promptOrigin?: AgentRunOptions["promptOrigin"],
   ): Promise<void> {
     if (!clientMessageId) {
       return;
     }
     await this.recordSubmittedPrompt(agent, prompt, clientMessageId, "accepted", {
       messageId: clientMessageId,
+      promptOrigin,
       turnId: expectedTurnId,
       ...(providerMessageId ? { providerMessageId } : {}),
     });
@@ -10707,11 +10715,17 @@ export class AgentManager {
     prompt: AgentPromptInput,
     clientMessageId: string,
     outcome: "accepted" | "rejected",
-    options?: { messageId?: string; providerMessageId?: string; turnId?: string },
+    options?: {
+      promptOrigin?: AgentRunOptions["promptOrigin"];
+      messageId?: string;
+      providerMessageId?: string;
+      turnId?: string;
+    },
   ): Promise<void> {
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
+      ...(options?.promptOrigin ? { promptOrigin: options.promptOrigin } : {}),
       clientMessageId,
       ...(options?.messageId ? { messageId: options.messageId } : {}),
     });

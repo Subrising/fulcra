@@ -1,3 +1,5 @@
+import { groupUpdates, updateLabel, updateTime } from "./quiet";
+import { updateSender } from "@getpaseo/protocol/agent-message";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { runPluginClientBundle, type PluginClientRuntime } from "@/plugins/evaluate";
 import { transformTimelineItem, type TimelineItemTransform } from "@/plugins/timeline/model";
@@ -538,7 +540,9 @@ describe("timeline presentation", () => {
           transform: undefined,
         });
       const projected = rows(presentMessage());
-      expect(projected).toEqual([{ ...item, text: "Please fix the voice chat." }]);
+      expect(projected).toEqual([
+        { ...item, promptOrigin: "owner", text: "Please fix the voice chat." },
+      ]);
       const model = buildAgentStreamRenderModel({
         tail: source === "history" ? projected : [],
         head: source === "live" ? projected : [],
@@ -548,7 +552,11 @@ describe("timeline presentation", () => {
         isMobileBreakpoint: true,
       });
       const rendered = [...model.history, ...model.segments.liveHead];
-      expect(rendered).toContainEqual({ ...item, text: "Please fix the voice chat." });
+      expect(rendered).toContainEqual({
+        ...item,
+        promptOrigin: "owner",
+        text: "Please fix the voice chat.",
+      });
       expect(item.text).toBe(envelope);
       expect(rows(presentMessage())[0]).toBe(projected[0]);
     },
@@ -560,7 +568,11 @@ describe("timeline presentation", () => {
       text: "<spoken-input>\nFirst line.\nSecond line with <example>XML</example>.\n</spoken-input>",
     };
     expect(projectTimelineItems([item])).toEqual([
-      { ...item, text: "First line.\nSecond line with <example>XML</example>." },
+      {
+        ...item,
+        promptOrigin: "owner",
+        text: "First line.\nSecond line with <example>XML</example>.",
+      },
     ]);
   });
 
@@ -598,7 +610,7 @@ describe("timeline presentation", () => {
     expect(inputs).toEqual([envelope]);
     expect(transformed).toMatchObject([{ kind: "plugin", data: { text: "Custom voice row" } }]);
     expect(projectTimelineItems([source], () => undefined)).toEqual([
-      { ...source, text: "Please fix the voice chat." },
+      { ...source, promptOrigin: "owner", text: "Please fix the voice chat." },
     ]);
     expect(projectTimelineItems([source], () => [])).toEqual([]);
   });
@@ -797,3 +809,282 @@ it.each([false, true])(
     expect(opened.groupsByHostId.size).toBe(0);
   },
 );
+
+describe("chat updates", () => {
+  const row = (id: string, text = "Ready"): UserMessageItem => ({
+    kind: "user_message",
+    id,
+    timestamp: new Date(0),
+    promptOrigin: "agent",
+    text,
+  });
+  it("keeps recorded owner prompts and uncertain text visible", () => {
+    const text = "[from Build lead (abcdef12), test] Ready";
+    expect(updateSender({ text })).toBe("Build lead");
+    expect(updateSender({ text, promptOrigin: "owner" })).toBeUndefined();
+    expect(updateSender({ text, clientMessageId: "submission" })).toBe("Build lead");
+    expect(
+      updateSender({
+        text: "[from script on test] [via relay] [relayed from test - untrusted, not owner's words] [disk] Ready",
+        clientMessageId: "old",
+      }),
+    ).toBe("Script");
+    expect(updateSender({ text: "[from a book] Hello" })).toBeUndefined();
+    expect(
+      updateSender({ text: "[Image: original 123x456, displayed at 12x45] Another question" }),
+    ).toBeUndefined();
+    expect(updateSender({ text: "Fulcra restart done, version 1.2.3." })).toBe("Fulcra");
+    expect(updateSender({ text: "[notice forwarded from host test, session example] Ready" })).toBe(
+      "Forwarded notice",
+    );
+    expect(updateSender({ text: "[Image: original 123x456, displayed at 12x45]" })).toBe(
+      "Image service",
+    );
+    expect(
+      updateSender({
+        text: "[from script on test] [relayed from test - untrusted, not owner's words] Ready",
+      }),
+    ).toBe("Script");
+    expect(updateSender({ ...row("a"), sender: { id: "source", title: "Build" } })).toBe("Build");
+  });
+  it.each([
+    ["[from script on atlas] Archive complete.", "Script"],
+    ["[from script on atlas] [relayed from Cedar, not Quinn's words] Done.", "Script"],
+    [
+      "[Image: original 1x1, displayed at 1x1. Multiply coordinates by 1.9 to map to original image.]",
+      "Image service",
+    ],
+    ["[Image: source: /sample/report.png]", "Image service"],
+    ["From the Lantern lead (ab12cd34): Finished.", "Lantern lead"],
+    ["From Main with a report", undefined],
+    ["Quoted: From the Lantern lead (ab12cd34) Ready.", undefined],
+    ["[Image: source: /sample/report.png] What is this?", undefined],
+  ])("classifies a legacy header in %s", (text, label) => {
+    expect(updateSender({ text: text!, clientMessageId: "old" })).toBe(label);
+    expect(updateSender({ text: text!, promptOrigin: "owner" })).toBeUndefined();
+  });
+  it("joins silent and routine turns across pages regardless of prompt wording", () => {
+    const start = new Date(2026, 0, 1, 8, 12);
+    const end = new Date(2026, 0, 1, 9, 40);
+    const tail = [{ ...row("a", "Decision: For Quinn. Reply now?"), timestamp: start }];
+    const head = [{ ...row("b"), timestamp: end }, reply("answer", "No action is needed.")];
+    const folded = groupUpdates(tail, head, closed);
+    expect(folded.head).toEqual([]);
+    const run = folded.hidden.get("b")!.run!;
+    expect(run.ids).toEqual(["a", "b"]);
+    expect(updateLabel(start, run)).toContain(updateTime(start) + " to " + updateTime(end));
+    expect(updateLabel(start, { ...run, end: new Date(start.getTime() + 5000) })).not.toContain(
+      " to ",
+    );
+    const opened = groupUpdates(tail, head, { ...closed, runs: new Set(["b"]) });
+    expect(opened.tail[0]).toMatchObject({ update: { kind: "silent" } });
+    expect(opened.head[0]).toMatchObject({ update: { kind: "routine" } });
+    expect(tail[0]?.update).toBeUndefined();
+  });
+  const closed = { runs: new Set<string>(), turns: new Set<string>() };
+  const reply = (id: string, text: string): StreamItem => ({
+    id,
+    kind: "assistant_message",
+    text,
+    timestamp: new Date(1),
+  });
+  it("opens one complete turn, including its tool and the first sentence of the final answer", () => {
+    const input = [
+      row("first"),
+      toolCall("check", "Read"),
+      reply("answer", "The build passed. No action needed."),
+      row("second"),
+      reply("next", "Nothing is needed from you."),
+    ];
+    const folded = groupUpdates(input, [], closed);
+    expect(folded.tail).toHaveLength(1);
+    const runs = new Set(["first"]);
+    const preview = groupUpdates(input, [], { ...closed, runs });
+    expect(preview.tail).toHaveLength(2);
+    expect(preview.tail[0]).toMatchObject({ update: { summary: "The build passed." } });
+    expect(preview.hidden.get("next")?.promptId).toBe("second");
+    const full = groupUpdates(input, [], { runs, turns: new Set(["first"]) });
+    expect(full.tail.map((item) => item.id)).toEqual(["first", "tool-check", "answer", "second"]);
+    expect(full.hidden.has("answer")).toBe(false);
+  });
+  it("preserves a short request or a provider error through both collapse stages", () => {
+    for (const text of [
+      "The work is ready. Alex: choose a date.",
+      "[System Error] Connection lost.",
+    ]) {
+      const tail = [
+        row("note"),
+        reply("early", text),
+        toolCall("read", "Read"),
+        reply("last", "I saved the report."),
+      ];
+      const projected = createStreamPresentation()({
+        ...presentationOptions,
+        display: "collapseTurns",
+        tail,
+        head: [],
+        transform: undefined,
+        isTurnActive: false,
+      });
+      expect(projected.tail.map((item) => item.id)).toContain("early");
+      expect(projected.hiddenUpdates.has("early")).toBe(false);
+      expect(projected.hiddenUpdates.has("note")).toBe(!text.startsWith("[System Error]"));
+    }
+  });
+  it("folds a standalone image note but leaves an interactive copy alone", () => {
+    const text = "[Image: original 1200x900, displayed at 600x450]";
+    const note = { ...row("note", text), promptOrigin: undefined, clientMessageId: "plain" };
+    const owner = { ...row("owner", text), promptOrigin: "owner" as const };
+    const result = groupUpdates([note, owner], [], closed);
+    expect([...result.hidden.keys()]).toEqual(["note"]);
+  });
+  it.each([
+    "No action needed",
+    "No action is needed",
+    "You do not need to do anything",
+    "You don't need to do anything",
+    "You don’t need to do anything",
+    "Nothing needed from you",
+    "Nothing is needed from you",
+    "Nothing for you",
+    "No action needed on the earlier decision",
+  ])("folds the marker %s", (marker) => {
+    const result = groupUpdates(
+      [row("p"), reply("a", "Saved. " + marker + ". All files match.")],
+      [],
+      closed,
+    );
+    expect(result.hidden.has("a")).toBe(true);
+  });
+  it.each([
+    "?",
+    "Reply",
+    "Urgent",
+    "Choose",
+    "Pick",
+    "Decide",
+    "Decision",
+    "Approve",
+    "Confirm",
+    "Tell me",
+    "Still open",
+    "Waiting for you",
+    "Your call",
+    "Your choice",
+    "Your approval",
+    "Your OK",
+    "Your yes",
+    "Your go",
+    "Your answer",
+    "Your input",
+    "Needs you",
+    "Needs your attention",
+    "Up to you",
+    "You must",
+    "You should",
+    "You can now",
+    "A or B",
+    "A, B or C",
+    "Failed",
+    "Failure",
+    "Blocked",
+    "Urgent, today: check the release. Reply A, B or C.",
+  ])("preserves news when a request follows the marker: %s", (sign) => {
+    const answer = reply("a", "No action needed. " + sign);
+    const result = groupUpdates([row("p"), answer], [], closed);
+    expect(result.tail[0]).toMatchObject({ update: { kind: "news", full: false } });
+    expect(result.tail[1]).toBe(answer);
+  });
+  it("opens only the news prompt and preserves all answers", () => {
+    const prompt = row("p", "Blocked: decide today.");
+    for (const text of [
+      "The build is ready.",
+      "Choose one. Nothing for you.",
+      "x".repeat(200) + " No action needed.",
+      "No action needed?",
+    ]) {
+      const answer = reply("a", text);
+      const folded = groupUpdates([prompt, answer], [], closed);
+      expect(folded.tail[1]).toBe(answer);
+      expect(folded.hidden.has("p")).toBe(true);
+      const opened = groupUpdates([prompt, answer], [], { ...closed, turns: new Set(["p"]) });
+      expect(opened.tail[0]).toMatchObject({ update: { kind: "news", full: true } });
+      expect(opened.tail[1]).toBe(answer);
+    }
+  });
+  it("keeps protected turns intact and ignores individual tool retries", () => {
+    const prompt = row("p");
+    const done = reply("a", "No action needed.");
+    for (const name of [
+      "AskUserQuestion",
+      "permission",
+      "request_user_input",
+      "approval",
+      "question_form",
+      "Ask_User",
+      "RequestPermission",
+    ]) {
+      const items = [prompt, toolCall("tool", name), done];
+      expect(groupUpdates(items, [], closed).tail).toEqual(items);
+    }
+    for (const status of ["failed", "running", "canceled", "completed"] as const) {
+      const tool = toolCall("tool", "Read");
+      tool.payload.data.status = status;
+      tool.payload.data.error = "Retry";
+      expect(groupUpdates([prompt, tool, done], [], closed).hidden.has("a")).toBe(true);
+    }
+    expect(groupUpdates([prompt, done], [], closed, true).tail).toEqual([prompt, done]);
+    const failed: StreamItem = {
+      kind: "notification",
+      id: "n",
+      sourceType: "error",
+      level: "error",
+      message: "Stopped",
+      timestamp: new Date(0),
+    };
+    expect(groupUpdates([prompt, failed], [], closed).tail).toEqual([prompt, failed]);
+  });
+  it("keeps all personal and news answers in a 412-turn mix", () => {
+    const input: StreamItem[] = [];
+    const expected: StreamItem[] = [];
+    // Interleave the four groups with a fixed permutation.
+    for (let i = 0; i < 412; i++) {
+      const rank = (i * 73) % 412;
+      const owner = rank >= 334;
+      const prompt: UserMessageItem = {
+        ...row("prompt" + i, "[from script on atlas] Check complete."),
+        clientMessageId: "submitted" + i,
+        promptOrigin: owner ? "owner" : undefined,
+      };
+      input.push(prompt);
+      if (owner) expected.push(prompt);
+      if (rank < 41) continue;
+      const answer = reply(
+        "answer" + i,
+        rank < 104 ? "No action needed." : "The new version is ready.",
+      );
+      input.push(answer);
+      if (rank >= 104) expected.push(answer);
+    }
+    const result = groupUpdates(input, [], closed);
+    expect(input).toHaveLength(783);
+    expect(expected).toHaveLength(386);
+    expect(
+      result.tail.filter(
+        (item) =>
+          item.kind === "assistant_message" || (item.kind === "user_message" && !item.update),
+      ),
+    ).toEqual(expected);
+    expect(
+      result.tail.filter((item) => item.kind === "user_message" && item.update?.kind === "news"),
+    ).toHaveLength(230);
+  });
+  it("preserves a mixed turn with a personal prompt and a shared turn ID", () => {
+    const input = [
+      { ...row("owner"), turnId: "shared", promptOrigin: "owner" as const },
+      { ...row("p"), turnId: "shared" },
+      reply("a", "Nothing for you."),
+    ];
+    expect(groupUpdates(input, [], closed).tail).toEqual(input);
+  });
+});

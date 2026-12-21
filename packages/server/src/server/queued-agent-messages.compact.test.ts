@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { QueuedAgentMessages, compactDelivered } from "./queued-agent-messages.js";
+import { QueuedAgentMessages, compactDelivered, promptOrigin } from "./queued-agent-messages.js";
 
 const base: Record<string, unknown> = {
   id: "r1",
@@ -114,4 +114,11 @@ describe("enqueue against a compacted record", () => {
     expect(saved.requestHash).toMatch(/^[0-9a-f]{64}$/);
     expect(saved.request.text).toBe("");
   });
+});
+
+test("only an interactive submission records the owner", () => {
+  expect(promptOrigin({})).toBeUndefined();
+  expect(promptOrigin({ fromComposer: true })).toBe("owner");
+  expect(promptOrigin({ fromScript: true, fromComposer: true })).toBe("script");
+  expect(promptOrigin({ sender: { agentId: "source" }, fromComposer: true })).toBe("agent");
 });

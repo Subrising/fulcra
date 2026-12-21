@@ -1,3 +1,4 @@
+import { updateSender } from "@getpaseo/protocol/agent-message";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 
 const PROMPT_PREVIEW_MAX_LENGTH = 120;
@@ -6,6 +7,7 @@ export interface TimelinePromptIndexEntry {
   seq: number;
   timestamp: string;
   preview: string;
+  update?: boolean;
 }
 
 export interface TimelinePromptIndex {
@@ -27,16 +29,22 @@ export function buildTimelinePromptIndex(
 ): TimelinePromptIndex {
   return {
     epoch,
-    prompts: rows.flatMap((row) =>
-      row.item.type === "user_message"
-        ? [
-            {
-              seq: row.seq,
-              timestamp: row.timestamp,
-              preview: promptPreview(row.item.text),
-            },
-          ]
-        : [],
-    ),
+    prompts: rows.flatMap((row) => {
+      const item = row.item;
+      const received =
+        item.type === "tool_call" && item.agentMessage?.event === "message"
+          ? item.agentMessage
+          : undefined;
+      const prompt = item.type === "user_message" ? item : received;
+      if (!prompt) return [];
+      return [
+        {
+          seq: row.seq,
+          timestamp: row.timestamp,
+          preview: promptPreview(prompt.text),
+          ...(updateSender(prompt) ? { update: true } : {}),
+        },
+      ];
+    }),
   };
 }

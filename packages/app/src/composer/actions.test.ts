@@ -628,6 +628,8 @@ describe("dispatchComposerAgentMessage", () => {
     expect(userMessage.attachments).toEqual(call.options.attachments);
     expect(userMessage.id).toBe(call.options.messageId);
     expect(userMessage.clientMessageId).toBe(call.options.messageId);
+    expect(userMessage.promptOrigin).toBe("owner");
+    expect(call.options).toMatchObject({ fromComposer: true });
     expect(userMessage.messageId).toBeUndefined();
   });
 

@@ -51,6 +51,7 @@ export const agentSendSchema: OutputSchema<AgentSendResult> = {
 };
 
 export interface AgentSendOptions extends CommandOptions {
+  fromScript?: boolean;
   notifyOnFinish?: boolean;
   steer?: boolean;
   queue?: boolean;
@@ -75,6 +76,7 @@ export function addSendOptions(cmd: Command): Command {
     .description("Send a message/task to an existing agent")
     .argument("<id>", "Agent ID (or prefix)")
     .argument("[prompt]", "The message to send")
+    .option("--from-script", "Mark this message as a script update")
     .option("--prompt <text>", "Provide the message inline as a flag")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
@@ -346,6 +348,7 @@ function sendOptions(
     ...(sender ? { sender } : {}),
     ...(queue ? { queue: true } : {}),
     ...(behavior ? { activeTurnBehavior: behavior } : {}),
+    ...(options.fromScript ? { fromScript: true } : {}),
     ...(sourceAgentId ? { sourceAgentId } : {}),
     onDelivery,
   };
