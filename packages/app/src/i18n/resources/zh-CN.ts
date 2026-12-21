@@ -380,6 +380,7 @@ export const zhCN: TranslationResources = {
     },
     dictation: {
       paused: "麦克风已中断，正在等待恢复…",
+      restoreName: "将 {{name}} 还原为 {{original}}",
       start: "开始语音听写",
       cancel: "取消听写",
       retry: "重试听写",

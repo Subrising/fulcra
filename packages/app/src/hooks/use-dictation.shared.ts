@@ -4,7 +4,13 @@ export type DictationStatus = "idle" | "recording" | "paused" | "uploading" | "f
 
 export interface UseDictationOptions {
   client: import("@getpaseo/client/internal/daemon-client").DaemonClient | null;
-  onTranscript: (text: string, meta: { requestId: string }) => void;
+  onTranscript: (
+    text: string,
+    meta: {
+      requestId: string;
+      nameEdits?: import("@/dictation/dictation-stream-sender").DictationFinishResult["nameEdits"];
+    },
+  ) => void;
   onPartialTranscript?: (text: string, meta: { requestId: string }) => void;
   onError?: (error: Error) => void;
   onPermanentFailure?: (error: Error, context: { requestId: string }) => void;

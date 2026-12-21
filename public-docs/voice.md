@@ -31,6 +31,22 @@ Dictation is on by default. Voice mode is off until you turn it on in **Settings
 
 Missing models for enabled features are downloaded at daemon startup into `$PASEO_HOME/models/local-speech`. Downloads happen only for missing files. **Settings > Voice** lists every local model with its size and languages, and lets you download or delete each one.
 
+### Names in dictation
+
+The host uses active project, workspace and session titles, lead roles, providers and models to check names. It checks the final transcript locally. Keyboard dictation bypasses this step.
+
+Set `FULCRA_DICTATION_NAMES` in the daemon environment to add English names. Separate names with commas. Use `=` to add spellings that the recognizer often returns.
+
+```sh
+FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pixel neist"
+```
+
+Unusual spellings can match anywhere in a sentence. The host skips common words and keeps ordinary phrases unless a cue such as “open” confirms a split name.
+
+Tap an underlined name above the draft to restore the original words before editing or sending. The host remembers the rejected pair across sessions. This requires permission to change host settings. The host saves a fingerprint of the pair in `features.dictation.rejectedNamePairs`. Remove that field to reset the list.
+
+**Insert and send** sends the corrected text immediately.
+
 ### Local STT models and language support
 
 **Settings > Voice** lists every local STT model with the languages it supports. The default, `parakeet-tdt-0.6b-v2-int8`, is English-only. For other languages, pick a multilingual model such as `parakeet-tdt-0.6b-v3-int8` (25 European languages) or `whisper-base` (99 languages). The `language` field is passed to STT sessions for both providers. Local recognizers currently detect the spoken language themselves; setting `language` does not expand a model’s supported languages.

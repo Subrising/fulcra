@@ -386,6 +386,7 @@ export const ja: TranslationResources = {
     },
     dictation: {
       paused: "マイクが中断されました。再開を待っています…",
+      restoreName: "{{name}} を {{original}} に戻す",
       start: "音声入力を開始",
       cancel: "音声入力をキャンセル",
       retry: "音声入力を再試行",

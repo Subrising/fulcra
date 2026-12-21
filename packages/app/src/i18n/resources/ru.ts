@@ -386,6 +386,7 @@ export const ru: TranslationResources = {
     },
     dictation: {
       paused: "Микрофон прерван. Ожидание возобновления…",
+      restoreName: "Вернуть {{original}} вместо {{name}}",
       start: "Начать диктовку голосом",
       cancel: "Отменить диктовку",
       retry: "Повторить диктовку",

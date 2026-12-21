@@ -4368,6 +4368,9 @@ export const DictationStreamFinalMessageSchema = z.object({
   payload: z.object({
     dictationId: z.string(),
     text: z.string(),
+    nameEdits: z
+      .array(z.object({ start: z.number(), original: z.string(), name: z.string() }))
+      .optional(),
     debugRecordingPath: z.string().optional(),
   }),
 });

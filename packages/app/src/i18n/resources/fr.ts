@@ -387,6 +387,7 @@ export const fr: TranslationResources = {
     },
     dictation: {
       paused: "Microphone interrompu. En attente de reprise…",
+      restoreName: "Rétablir {{original}} à la place de {{name}}",
       start: "Démarrer la dictée vocale",
       cancel: "Annuler la dictée",
       retry: "Relancer la dictée",

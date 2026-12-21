@@ -288,6 +288,7 @@ import {
   removeProjectCustomIcon,
   setProjectCustomIcon,
 } from "../utils/project-custom-icon.js";
+import { loadDictationNames, suggestNames } from "./dictation/names.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import {
@@ -987,6 +988,8 @@ export class Session {
   private readonly gitObservationDemand: GitObservationDemand;
   private gitObservationReconcileTimer: NodeJS.Timeout | null = null;
   private readonly workspaceDirectory: WorkspaceDirectory;
+  private namesGeneration = 0;
+  private dictationNames?: Awaited<ReturnType<typeof loadDictationNames>>;
   private readonly voiceSessions: VoiceSessions;
   private readonly checkoutSession: CheckoutSession;
   private readonly scheduleSession: ScheduleSession;
@@ -1470,7 +1473,22 @@ export class Session {
     this.voiceSessions = new VoiceSessions(
       {
         host: {
-          emit: (msg) => this.emit(msg),
+          emit: (msg) => {
+            if (
+              msg.type === "dictation_stream_final" &&
+              this.dictationNames &&
+              this.authorization.allowsPermission("workspace.read")
+            ) {
+              const nameEdits = suggestNames(
+                msg.payload.text.trim(),
+                this.dictationNames,
+                this.daemonConfigStore.rejectedDictationNames(),
+              );
+              if (nameEdits.length)
+                return this.emit({ ...msg, payload: { ...msg.payload, nameEdits } });
+            }
+            this.emit(msg);
+          },
           loadAgent: (agentId) =>
             ensureAgentLoaded(agentId, {
               agentManager: this.agentManager,
@@ -3754,11 +3772,23 @@ export class Session {
 
   private dispatchVoiceAndControlMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "dictation_stream_start":
+        // Prepare the local index during recording. Never delay audio or final delivery.
+        if (this.authorization.allowsPermission("workspace.read")) {
+          const generation = ++this.namesGeneration;
+          this.dictationNames = undefined;
+          void loadDictationNames(this.projectRegistry, this.workspaceRegistry, this.agentStorage)
+            .then((names) => {
+              if (generation === this.namesGeneration) this.dictationNames = names;
+              return names;
+            })
+            .catch(() => this.sessionLogger.warn("Could not prepare dictation names"));
+        }
+        return this.voiceSessions.handleMessage(msg);
       case "voice_audio_chunk":
       case "abort_request":
       case "audio_played":
       case "set_voice_mode":
-      case "dictation_stream_start":
       case "dictation_stream_chunk":
       case "dictation_stream_finish":
       case "dictation_stream_cancel":

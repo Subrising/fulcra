@@ -380,6 +380,7 @@ export const ar: TranslationResources = {
     },
     dictation: {
       paused: "تمت مقاطعة الميكروفون. في انتظار الاستئناف…",
+      restoreName: "استعادة {{original}} بدلاً من {{name}}",
       start: "بدء الإملاء الصوتي",
       cancel: "إلغاء الإملاء",
       retry: "أعد محاولة الإملاء",

@@ -386,6 +386,7 @@ export const ptBR: TranslationResources = {
     },
     dictation: {
       paused: "Microfone interrompido. Aguardando para retomar…",
+      restoreName: "Restaurar {{original}} no lugar de {{name}}",
       start: "Iniciar ditado por voz",
       cancel: "Cancelar ditado",
       retry: "Tentar ditado novamente",
