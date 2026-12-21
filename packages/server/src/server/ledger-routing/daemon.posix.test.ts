@@ -201,9 +201,9 @@ test("real daemon claims READY work, reports one level, and keeps a follow-up in
     expect(current.cwd).not.toBe(previous.cwd);
     // FULCRA(FU-657): since v0.15 a notice can also arrive as a heartbeat or agent_message tool call.
     expect(
-      manager
-        .getTimeline(f.ownerId)
-        .filter((r) => r.type === "user_message" || submittedToolMessageId(r) !== null),
+      (await manager.getTimeline(f.ownerId)).filter(
+        (r) => r.type === "user_message" || submittedToolMessageId(r) !== null,
+      ),
     ).toHaveLength(0);
     const followup = notice("DECISION choose input");
     await manager.trustedPlugins.daemon(() =>

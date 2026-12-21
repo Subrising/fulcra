@@ -55,6 +55,19 @@ export class InMemoryAgentTimelineStore {
     this.states.delete(agentId);
   }
 
+  count(agentId: string): number {
+    return this.requireState(agentId).projection.length;
+  }
+
+  trim(agentId: string): void {
+    const state = this.requireState(agentId);
+    const limit = 128;
+    if (state.projection.length <= limit * 2) return;
+    const rows = state.projection.recentRows(limit);
+    state.projection = new TimelineProjection(rows);
+    state.minSeq = state.projection.getFirstSeq();
+  }
+
   getItems(agentId: string): AgentTimelineItem[] {
     return this.requireState(agentId)
       .projection.getRows()

@@ -1014,7 +1014,7 @@ export class QueuedAgentMessages {
     } catch (error) {
       if (
         hasFinalInputHandoff(this.attempts.get(attemptId)) ||
-        agentManager.hasSubmittedFinishMessageNow(agentId, batchId)
+        (await agentManager.hasSubmittedFinishMessage(agentId, batchId))
       ) {
         markDelivered();
         return;
@@ -1136,7 +1136,7 @@ export class QueuedAgentMessages {
     const manager = this.deps.agentManager;
     if (
       hasFinalInputHandoff(check) ||
-      manager.hasSubmittedFinishMessageNow(receiver.id, messageId) ||
+      (await manager.hasSubmittedFinishMessage(receiver.id, messageId)) ||
       submitted.has(messageId)
     )
       return "present";

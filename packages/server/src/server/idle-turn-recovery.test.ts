@@ -72,7 +72,20 @@ function fixture() {
   const blocked = vi.fn(async (_id: string, _reason: string) => {});
   const manager = {
     getAgent: () => live,
-    getTimeline: () => items,
+    getLiveTimeline: () => items.slice(-128),
+    fetchTimeline: async (
+      _id: string,
+      { cursor, limit }: { cursor?: { seq: number }; limit: number },
+    ) => {
+      const end = cursor ? cursor.seq - 1 : items.length;
+      const start = Math.max(0, end - limit);
+      return {
+        epoch: "sample",
+        rows: items.slice(start, end).map((item) => ({ item })),
+        hasOlder: start > 0,
+        startSeq: start + 1,
+      };
+    },
     hasInFlightRun: () => false,
     canRunUnscopedLimitResume: () => allowed,
     getPendingPermissions: () => pending,
@@ -105,6 +118,14 @@ function fixture() {
     },
   };
 }
+
+test("a recovery prompt outside the live tail still prevents another continuation", async () => {
+  const f = fixture();
+  f.setItems([user(IDLE_TURN_PROMPT), ...Array(320).fill(tool)]);
+  expect(await new IdleTurnRecovery(f.deps).handle(f.live.id)).toBe(true);
+  expect(f.blocked).toHaveBeenCalledTimes(1);
+  expect(f.manager.runAgent).not.toHaveBeenCalled();
+});
 
 test("handle continues once, ignores duplicate endings, and retains the retry fence through service recreation", async () => {
   const f = fixture();

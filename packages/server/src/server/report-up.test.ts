@@ -276,7 +276,7 @@ describe("report-up", () => {
       recordFinalInputHandoff(options[FINAL_INPUT_CHECK]);
     });
     Object.assign(f.manager, {
-      getTimeline: () => items,
+      getLiveTimeline: () => items,
       canRunUnscopedLimitResume: () => true,
       runAgent: run,
     });
@@ -308,7 +308,7 @@ describe("report-up", () => {
     const remote = mock.fn(async () => true);
     const f = nativeFixture([lead, worker()], { remoteNotice: remote, enabled: false });
     Object.assign(f.manager, {
-      getTimeline: () => [
+      getLiveTimeline: () => [
         { type: "user_message", text: IDLE_TURN_PROMPT },
         {
           type: "tool_call",
@@ -3389,7 +3389,7 @@ describe("FU-424 a lost finish notice reaches the lead once", () => {
       archiveLedgerTransferOffer: async () => "",
       nativeFinishReceiptStatus: async () => "missing",
       // The lead's timeline holds every notice that reached it.
-      hasSubmittedFinishMessageNow: (leadId: string, messageId: string) =>
+      hasSubmittedFinishMessage: async (leadId: string, messageId: string) =>
         input.leadHasMessage === true ||
         delivered.some((item) => item.leadId === leadId && item.messageId === messageId),
     } as unknown as AgentManager;

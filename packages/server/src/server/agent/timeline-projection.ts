@@ -421,6 +421,14 @@ export class TimelineProjection {
     }
   }
 
+  get length(): number {
+    return this.rows.length;
+  }
+
+  recentRows(limit: number): ProjectedTimelineRow[] {
+    return this.rows.slice(Math.max(0, this.rows.length - limit));
+  }
+
   getFirstSeq(): number {
     return this.rows.at(0)?.seqStart ?? 0;
   }

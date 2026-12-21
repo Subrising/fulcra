@@ -65,6 +65,14 @@ export interface AgentTimelineFetchResult {
 }
 
 export interface AgentTimelineStore {
+  /** A working set only. History and receipt reads must still use the journal. */
+  getLiveTail?(
+    agentId: string,
+  ): Promise<{ epoch: string; window: { nextSeq: number }; rows: ProjectedTimelineRow[] }>;
+  getProjectedCount?(agentId: string): Promise<number>;
+  getSubmission?(agentId: string, messageId: string): Promise<AgentTimelineRow | null>;
+  hasLoadedSubmission?(agentId: string, messageId: string): boolean;
+  getSubmissionIds?(agentId: string): Promise<Set<string>>;
   /** Keeps a live agent's journal metadata resident until its runtime closes. */
   pinAgent?(agentId: string): () => void;
   appendCommitted(

@@ -401,7 +401,7 @@ export class LedgerRoutingService {
       if (claim.stage === "sending" || claim.stage === "uncertain") {
         await ensureUnarchivedAgentLoaded(agent.id, { ...this.deps });
         if (
-          this.deps.agentManager.hasSubmittedFinishMessageNow(
+          await this.deps.agentManager.hasSubmittedFinishMessage(
             agent.id,
             `ledger-dispatch:${claim.operationId}`,
           )

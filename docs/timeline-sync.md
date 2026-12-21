@@ -5,9 +5,10 @@ Agent chat delivery has two paths:
 1. **Live stream** — `agent_stream` WebSocket messages for immediacy. These may be delta-shaped lifecycle updates.
 2. **Authoritative history** — `fetch_agent_timeline_request` for correctness. This always returns full projected timeline items, never lifecycle deltas.
 
-The daemon retains projected items in memory and commits source rows to a private journal under
-`$PASEO_HOME/native-timeline-journal`. Restart restores the original epoch, sequence, client message IDs and
-turn IDs. Provider history bootstraps sessions without a journal; it cannot recover old client IDs.
+The daemon commits source rows to a private journal under `$PASEO_HOME/native-timeline-journal`.
+The [live session](session-timeline.md#live-sessions) keeps a short working copy.
+Restart preserves the epoch, sequence, client message IDs and turn IDs.
+Provider history starts sessions without a journal. It cannot recover old client IDs.
 Explicit reload or rewind replaces the journal and invalidates old cursors. Ordinary close and
 archive retain it, and delete moves it to a retained area; see [session timeline](session-timeline.md).
 The journal refuses malformed, interrupted or externally changed files rather

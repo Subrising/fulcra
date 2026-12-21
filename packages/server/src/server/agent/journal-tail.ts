@@ -140,6 +140,13 @@ export class JournalTailWindow {
     return true;
   }
 
+  /** A local suffix for live work only. Never use it for a client page:
+   * an earlier tool or plugin anchor can be outside this window. */
+  liveSuffix(): AgentTimelineFetchResult | null {
+    if (this.nextSeq - this.lowest < this.options.limit) return null;
+    return this.page(true);
+  }
+
   /** The page once the rows read prove it. Checks double in size, so the work stays linear. */
   provenPage(): AgentTimelineFetchResult | null {
     if (this.rows.size <= this.options.limit || this.rows.size < 2 * this.checkedAt) return null;

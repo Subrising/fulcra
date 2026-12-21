@@ -692,7 +692,7 @@ export class ReportUpService {
       .catch(() => "missing" as const);
     if (
       receipt === "delivered" ||
-      agentManager.hasSubmittedFinishMessageNow(notice.parentId, notice.messageId)
+      (await agentManager.hasSubmittedFinishMessage(notice.parentId, notice.messageId))
     ) {
       await agentStorage.resolveUnknownFinishNotice(childId, notice.messageId, {
         status: "delivered",
@@ -2608,6 +2608,13 @@ export class ReportUpService {
             : `${FINISH_NOTIFICATION_MESSAGE_PREFIX}report-up:${randomUUID()}`),
         systemNotice: true,
         runOptions: { [FINAL_INPUT_CHECK]: finalCheck },
+        beforeDispatch: async () => {
+          if (
+            ownedMessageId &&
+            (await agentManager.hasSubmittedFinishMessage(leadId, ownedMessageId))
+          )
+            throw new OwnedFinishAlreadyDelivered();
+        },
         ...(kind === "idle-nudge"
           ? { queuedOnly: true }
           : { activeTurnBehavior: "steer" as const, steerOnly: true }),

@@ -46,6 +46,63 @@ test("20 repeated timeline fetches of one agent read its journal at most once", 
   }
 });
 
+test("the projected count survives restart and a live seed bounds even a single long reply", async () => {
+  const f = fixture();
+  try {
+    const store = f.open();
+    await store.bulkInsert(
+      "agent",
+      Array.from({ length: 300 }, (_, i) => ({
+        seq: i + 1,
+        timestamp: "2026-01-01T00:00:00Z",
+        item: { type: "assistant_message" as const, text: "x" },
+      })),
+    );
+    await store.flushIndex("agent");
+    const before = f.reads();
+    expect(await f.open().getProjectedCount("agent")).toBe(1);
+    expect(f.reads()).toBe(before);
+    const live = await store.getLiveTail("agent");
+    expect(live.window.nextSeq).toBe(301);
+    expect(live.rows[0]?.item).toMatchObject({ text: "x".repeat(128) });
+    expect(await store.getLastAssistantMessage("agent")).toBe("x".repeat(300));
+    await store.appendCommitted("agent", { type: "user_message", text: "next" });
+    expect(await f.open().getProjectedCount("agent")).toBe(2);
+  } finally {
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});
+
+test("receipt updates remove the old ID and keep another row with the same ID", async () => {
+  const f = fixture();
+  try {
+    const store = f.open();
+    const first = await store.appendCommitted("agent", {
+      type: "user_message",
+      text: "one",
+      clientMessageId: "old",
+    });
+    const second = await store.appendCommitted("agent", {
+      type: "user_message",
+      text: "two",
+      clientMessageId: "old",
+    });
+    await store.updateCommittedRow("agent", {
+      ...first,
+      item: { type: "user_message", text: "one", clientMessageId: "new" },
+    });
+    expect((await store.getSubmission("agent", "old"))?.seq).toBe(second.seq);
+    await store.updateCommittedRow("agent", {
+      ...second,
+      item: { type: "user_message", text: "two" },
+    });
+    expect(store.hasLoadedSubmission("agent", "old")).toBe(false);
+    expect(await f.open().getSubmissionIds("agent")).toEqual(new Set(["new"]));
+  } finally {
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});
+
 test("a page fetch after an append reads only the new row", async () => {
   const f = fixture();
   try {

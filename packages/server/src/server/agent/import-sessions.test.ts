@@ -681,7 +681,7 @@ class ProviderImportHarness {
         return this.snapshot;
       },
       hydrateTimelineFromProvider: async () => {},
-      getTimeline: () => this.timeline,
+      getTimelineSize: async () => this.timeline.length,
       closeAgent: async (agentId: string) => {
         this.closedAgentIds.push(agentId);
         this.activeAgent = null;
