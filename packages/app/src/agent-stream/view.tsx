@@ -532,7 +532,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     const presentStream = useMemo(() => createStreamPresentation(), []);
-    const { updates, reserveJumpSpace, toggleUpdates } = useUpdateControls(agentId, viewportRef);
+    const { updates, reserveJumpSpace, streamStyle, toggleUpdates } = useUpdateControls(
+      agentId,
+      viewportRef,
+    );
     const expandedHosts = useMemo(
       () =>
         updates.turns.size
@@ -792,7 +795,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         );
         const run = item.update?.run;
         const content = item.update ? (
-          <View style={reserveJumpSpace ? stylesheet.updateGutter : undefined}>
+          <View>
             {run ? (
               <UpdateButton run={run} timestamp={item.timestamp} toggleUpdates={toggleUpdates} />
             ) : null}
@@ -824,7 +827,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         client,
         getCollapsedTurn,
-        reserveJumpSpace,
         toggleUpdates,
         pendingClientMessageIds,
         resolvedServerId,
@@ -1292,30 +1294,32 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <AssistantSelectionCopySurface style={stylesheet.container}>
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>
-                {streamRenderStrategy.render({
-                  readingRowReplacements: presentation.readingRowReplacements,
-                  agentId,
-                  segments: renderModel.segments,
-                  historyRowRevision,
-                  liveHeadRowRevision: expandedToolCallGroups,
-                  boundary,
-                  renderers,
-                  listEmptyComponent,
-                  viewportRef,
-                  routeBottomAnchorRequest,
-                  isAuthoritativeHistoryReady,
-                  onNearBottomChange: setIsNearBottom,
-                  onReadingPositionChange: handleReadingPositionChange,
-                  onNearHistoryStart: loadOlder,
-                  isLoadingOlderHistory: isLoadingOlder,
-                  hasOlderHistory: hasOlder,
-                  olderHistoryProgressKey: progressKey,
-                  scrollEnabled: streamScrollEnabled,
-                  listStyle: stylesheet.list,
-                  baseListContentContainerStyle: stylesheet.listContentContainer,
-                  forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                  contentMaxWidth,
-                })}
+                <View style={streamStyle}>
+                  {streamRenderStrategy.render({
+                    readingRowReplacements: presentation.readingRowReplacements,
+                    agentId,
+                    segments: renderModel.segments,
+                    historyRowRevision,
+                    liveHeadRowRevision: expandedToolCallGroups,
+                    boundary,
+                    renderers,
+                    listEmptyComponent,
+                    viewportRef,
+                    routeBottomAnchorRequest,
+                    isAuthoritativeHistoryReady,
+                    onNearBottomChange: setIsNearBottom,
+                    onReadingPositionChange: handleReadingPositionChange,
+                    onNearHistoryStart: loadOlder,
+                    isLoadingOlderHistory: isLoadingOlder,
+                    hasOlderHistory: hasOlder,
+                    olderHistoryProgressKey: progressKey,
+                    scrollEnabled: streamScrollEnabled,
+                    listStyle: stylesheet.list,
+                    baseListContentContainerStyle: stylesheet.listContentContainer,
+                    forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+                    contentMaxWidth,
+                  })}
+                </View>
               </ToolCallExpansionContext.Provider>
             </MessageOuterSpacingProvider>
             <ChatOutlineRail
@@ -1855,7 +1859,12 @@ function useUpdateControls(
     },
     [viewportRef],
   );
-  return { updates, reserveJumpSpace, toggleUpdates };
+  return {
+    updates,
+    reserveJumpSpace,
+    streamStyle: reserveJumpSpace ? stylesheet.listWithJump : stylesheet.list,
+    toggleUpdates,
+  };
 }
 type ToggleUpdates = (ids: string[], open: boolean, turn?: string) => void;
 function TurnPreview({
@@ -1914,7 +1923,7 @@ function UpdateButton({
 }
 const stylesheet = StyleSheet.create((theme) => ({
   sideJump: { alignItems: "flex-end" },
-  updateGutter: { paddingRight: 48 },
+  listWithJump: { flex: 1, marginRight: 48 },
   updateButton: {
     minHeight: 48,
     minWidth: 48,
