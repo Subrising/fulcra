@@ -311,6 +311,22 @@ async function expectLegacyWorkspaceRefresh({
 }
 
 describe("ReplicaCache", () => {
+  it("keeps the origin of a prompt after reload", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const item: StreamItem = {
+      kind: "user_message",
+      id: "note",
+      promptOrigin: "script",
+      text: "Ready",
+      timestamp: new Date(0),
+      timelineCursor: { epoch: "epoch-1", seq: 12 },
+    };
+    writer.commitTimeline(SERVER_ID, "agent-1", { ...timeline(), items: [item] });
+    await writer.flush();
+    expect((await createCache(storage).readTimeline(SERVER_ID, "agent-1"))?.items).toEqual([item]);
+  });
+
   it("persists the complete newest turn beyond the cache item target", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);

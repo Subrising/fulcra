@@ -1,4 +1,5 @@
-import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { UpdateRow } from "@/agent-stream/quiet";
+import type { AgentMessage, PromptOrigin } from "@getpaseo/protocol/agent-message";
 import type {
   AgentProvider,
   AgentTimelineItem,
@@ -91,6 +92,8 @@ export type StreamItem =
 export type UserMessageImageAttachment = AttachmentMetadata;
 
 export interface UserMessageItem {
+  update?: UpdateRow;
+  promptOrigin?: PromptOrigin;
   /** Attribution added by presentation for received agent messages. */
   sender?: AgentMessage["sender"];
   kind: "user_message";
@@ -106,6 +109,7 @@ export interface UserMessageItem {
 }
 
 export interface UserMessageInput {
+  promptOrigin?: PromptOrigin;
   id?: string;
   clientMessageId?: string;
   messageId?: string;
@@ -125,6 +129,7 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
   return {
     kind: "user_message",
     id,
+    ...(input.promptOrigin ? { promptOrigin: input.promptOrigin } : {}),
     ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
     ...(input.messageId ? { messageId: input.messageId } : {}),
     ...(input.turnId ? { turnId: input.turnId } : {}),
@@ -260,12 +265,14 @@ function produceUserMessage(
   const presentation = presentationPolicy === "incoming" ? incoming : existing;
   const merged = createUserMessage({
     ...presentation,
+    promptOrigin: incoming.promptOrigin ?? existing.promptOrigin,
     clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
     messageId: incoming.messageId ?? existing.messageId,
     timelineCursor: incoming.timelineCursor ?? existing.timelineCursor,
   });
   if (
     existing.id === merged.id &&
+    existing.promptOrigin === merged.promptOrigin &&
     existing.clientMessageId === merged.clientMessageId &&
     existing.messageId === merged.messageId &&
     existing.timelineCursor === merged.timelineCursor &&
@@ -900,6 +907,7 @@ function appendUserMessage(
   clientMessageId?: string,
   timelineCursor?: TimelinePosition,
   turnId?: string,
+  promptOrigin?: PromptOrigin,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!hasContent) {
@@ -910,6 +918,7 @@ function appendUserMessage(
   const nextItem = createUserMessage({
     id: messageId ?? createUniqueTimelineId(state, "user", chunkSeed, timestamp),
     clientMessageId,
+    promptOrigin,
     messageId,
     timelineCursor,
     turnId,
@@ -1523,6 +1532,7 @@ function reduceTimelineEvent(
         item.clientMessageId,
         timelineCursor,
         event.turnId,
+        item.promptOrigin,
       );
     case "assistant_message":
       return appendAssistantMessage(
@@ -1884,6 +1894,7 @@ function applyCanonicalUserMessageEvent(params: {
       createUniqueTimelineId([...tail, ...head], "user", normalized.chunk.trim(), timestamp),
     messageId: event.item.messageId,
     clientMessageId: event.item.clientMessageId,
+    promptOrigin: event.item.promptOrigin,
     turnId: event.turnId,
     timelineCursor,
     text: normalized.chunk,

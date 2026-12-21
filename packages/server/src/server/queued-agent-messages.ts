@@ -47,11 +47,18 @@ import { tellSenderUndelivered } from "./undelivered-notice.js";
 /** How long a delivered message still counts as the same message when its sender sends it again. */
 const IDENTICAL_RESEND_MS = 10 * 60_000;
 
+export function promptOrigin(
+  request: Pick<z.infer<typeof SendAgentMessageRequestSchema>, "sender" | "fromScript">,
+) {
+  if (request.sender) return "agent";
+  return request.fromScript ? "script" : "owner";
+}
 const RequestSchema = SendAgentMessageRequestSchema.pick({
   text: true,
   images: true,
   attachments: true,
   messageId: true,
+  fromScript: true,
   sender: true,
 }).extend({
   sender: SendAgentMessageRequestSchema.shape.sender,
@@ -1003,7 +1010,10 @@ export class QueuedAgentMessages {
             prompt,
             messageId: batchId,
             queuedOnly: true,
-            runOptions: { [FINAL_INPUT_CHECK]: check },
+            runOptions: {
+              [FINAL_INPUT_CHECK]: check,
+              promptOrigin: promptOrigin(eligible[0]!.request),
+            },
             unarchive: false,
             sessionMode: eligible[0]!.request.sessionMode,
             logger,
@@ -1267,6 +1277,7 @@ function selectQueuedBatch(waiting: Record[]): Record[] {
   const firstDifferentMode = waiting.findIndex(
     (r) =>
       r.request.sessionMode !== waiting[0]!.request.sessionMode ||
+      Boolean(r.request.fromScript) !== Boolean(waiting[0]!.request.fromScript) ||
       Boolean(r.request.sender) !== Boolean(waiting[0]!.request.sender),
   );
   const sameSender = (record: Record) =>

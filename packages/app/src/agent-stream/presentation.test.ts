@@ -1,3 +1,5 @@
+import { groupUpdates } from "./quiet";
+import { updateSender } from "@getpaseo/protocol/agent-message";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { runPluginClientBundle, type PluginClientRuntime } from "@/plugins/evaluate";
 import { transformTimelineItem, type TimelineItemTransform } from "@/plugins/timeline/model";
@@ -797,3 +799,54 @@ it.each([false, true])(
     expect(opened.groupsByHostId.size).toBe(0);
   },
 );
+
+describe("chat updates", () => {
+  const row = (id: string, text = "Ready"): UserMessageItem => ({
+    kind: "user_message",
+    id,
+    timestamp: new Date(0),
+    promptOrigin: "agent",
+    text,
+  });
+  it("keeps recorded owner prompts and uncertain text visible", () => {
+    const text = "[from Build lead (abcdef12), test] Ready";
+    expect(updateSender({ text })).toBe("Build lead");
+    expect(updateSender({ text, promptOrigin: "owner" })).toBeUndefined();
+    expect(updateSender({ text, clientMessageId: "submission" })).toBeUndefined();
+    expect(updateSender({ text: "[from a book] Hello" })).toBeUndefined();
+    expect(
+      updateSender({ text: "[Image: original 123x456, displayed at 12x45] Another question" }),
+    ).toBeUndefined();
+    expect(updateSender({ text: "Fulcra restart done, version 1.2.3." })).toBe("Fulcra");
+    expect(updateSender({ text: "[notice forwarded from host test, session example] Ready" })).toBe(
+      "Forwarded notice",
+    );
+    expect(updateSender({ text: "[Image: original 123x456, displayed at 12x45]" })).toBe(
+      "Image service",
+    );
+    expect(
+      updateSender({
+        text: "[from script on test] [relayed from test - untrusted, not owner's words] Ready",
+      }),
+    ).toBe("Script");
+    expect(updateSender({ ...row("a"), sender: { id: "source", title: "Build" } })).toBe("Build");
+  });
+  it("folds at both ends, preserves requests and opens across a page boundary", () => {
+    const tail = [
+      row("a"),
+      row("b"),
+      row("c", "Decision needed"),
+      row("d", "FOR OWNER"),
+      row("e", "Blocked on owner"),
+      row("f"),
+    ];
+    const head = [row("g")];
+    const folded = groupUpdates(tail, head, new Set());
+    expect(folded.tail.map((item) => item.id)).toEqual(["a", "c", "d", "e", "f"]);
+    expect(folded.hidden.get("g")).toEqual(["f", "g"]);
+    expect(folded.head).toEqual([]);
+    const opened = groupUpdates(tail, [...head, row("h")], new Set(["g"]));
+    expect(opened.head.map((item) => item.id)).toEqual(["g", "h"]);
+    expect(tail[0]?.update).toBeUndefined();
+  });
+});

@@ -12,3 +12,37 @@ export const AgentMessageSchema = z.object({
 });
 
 export type AgentMessage = z.infer<typeof AgentMessageSchema>;
+
+export type PromptOrigin = "owner" | "agent" | "script";
+
+// Only imported history lacks both a submission id and a recorded origin.
+export function updateSender(item: {
+  text: string;
+  promptOrigin?: PromptOrigin;
+  clientMessageId?: string;
+  sender?: AgentMessage["sender"];
+}): string | undefined {
+  if (item.promptOrigin === "owner") return;
+  if (item.sender || item.promptOrigin === "agent") return item.sender?.title || "Agent";
+  if (item.promptOrigin === "script") return "Script";
+  if (item.clientMessageId?.startsWith("paseo-notify:")) return "Agent";
+  if (item.clientMessageId) return;
+  const text = item.text;
+  const agent = /^\[from ([^\]\n]+?) \([\da-f]{8}\), [^\]\n]+\] /i.exec(text);
+  if (agent) return agent[1];
+  if (
+    /^\[from script on [^\]\n]+\] \[relayed from [^\]\n]+ - untrusted, not [^\]\n]+ words\] /.test(
+      text,
+    )
+  )
+    return "Script";
+  if (/^\[notice forwarded from host [^,\n]+, session [^\]\n]+\] /.test(text))
+    return "Forwarded notice";
+  if (
+    /^Fulcra (?:update to version \d+\.\d+\.\d+ starts in five minutes|restart done, version \d+\.\d+\.\d+)\.(?: |$)/.test(
+      text,
+    )
+  )
+    return "Fulcra";
+  if (/^\[Image: original \d+x\d+, displayed at \d+x\d+\]$/.test(text)) return "Image service";
+}

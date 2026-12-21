@@ -566,6 +566,7 @@ export interface SendMessageOptions {
   queue?: boolean;
   /** Reports queue admission or a steering fallback. This is not task completion. */
   onDelivery?: (note: string, state?: "held") => void;
+  fromScript?: boolean;
   sourceAgentId?: string;
   sourceAgentServerId?: string;
   sessionMode?: string;
@@ -4506,6 +4507,7 @@ export class DaemonClient {
       text,
       ...(options.notifyOnFinish !== undefined ? { notifyOnFinish: options.notifyOnFinish } : {}),
       ...(options.queue ? { queue: true } : {}),
+      ...(options.fromScript ? { fromScript: true } : {}),
       ...(options.sourceAgentId ? { sourceAgentId: options.sourceAgentId } : {}),
       ...(options.sourceAgentServerId ? { sourceAgentServerId: options.sourceAgentServerId } : {}),
       ...(options.sessionMode ? { sessionMode: options.sessionMode } : {}),
