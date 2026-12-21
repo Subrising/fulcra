@@ -110,15 +110,15 @@ export class JournalHistoryCache {
 export const journalHistoryCache = new JournalHistoryCache();
 
 /**
- * Full rows already read from a journal, keyed by their metadata entry, so repeated fetches of one
- * agent skip the disk. An update or reload makes a new entry, so a stale row is never found again.
+ * Full rows already read from a journal, keyed by journal instance and row position, so repeated fetches of one
+ * agent skip the disk. An update clears the key and a reload gets a new namespace, so a stale row is never found again.
  */
 export class TimelineRowCache {
-  private readonly entries = new Map<object, { row: unknown; bytes: number }>();
+  private readonly entries = new Map<object | string, { row: unknown; bytes: number }>();
   bytes = 0;
   constructor(private readonly maximum = ROW_CACHE_BYTES) {}
 
-  get(key: object): unknown {
+  get(key: object | string): unknown {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
     this.entries.delete(key);
@@ -126,7 +126,7 @@ export class TimelineRowCache {
     return entry.row;
   }
 
-  set(key: object, row: unknown, bytes: number): void {
+  set(key: object | string, row: unknown, bytes: number): void {
     this.delete(key);
     if (bytes > this.maximum) return;
     this.entries.set(key, { row, bytes });
@@ -137,7 +137,7 @@ export class TimelineRowCache {
     }
   }
 
-  delete(key: object): void {
+  delete(key: object | string): void {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.bytes -= entry.bytes;

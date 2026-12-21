@@ -96,6 +96,12 @@ test("a caller that changes a fetched row does not change the cache", async () =
     await store.appendCommitted("agent", { type: "user_message", text: "kept" });
     const first = await store.getCommittedRows("agent");
     (first[0]!.item as { text: string }).text = "changed";
+    const page = await store.fetchCommitted("agent");
+    (page.rows[0]!.item as { text: string }).text = "changed";
+    const last = await store.getLastItem("agent");
+    (last as { text: string }).text = "changed";
+    const prompts = await store.getCommittedPromptRows("agent");
+    (prompts[0]!.item as { text: string }).text = "changed";
     expect((await store.getCommittedRows("agent"))[0]?.item).toEqual({
       type: "user_message",
       text: "kept",
@@ -447,5 +453,78 @@ test("prompt rows read only the user message records", async () => {
     expect(log.events.at(-1)?.replayBytes).toBeLessThan(10_000);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("cold journal rows fit the cache and keep late merges and updates across pages", async () => {
+  const f = fixture();
+  const historyCache = new JournalHistoryCache(3 * 1024 * 1024);
+  const store = new FileAgentTimelineStore(f.directory, { historyCache });
+  const timestamp = "2026-01-01T00:00:00Z";
+  const tool = {
+    type: "tool_call",
+    callId: "early",
+    name: "Read",
+    status: "running",
+    error: null,
+    detail: { type: "read", filePath: "demo.ts" },
+  } as const;
+  try {
+    const rows = Array.from({ length: 4096 }, (_, i) => ({
+      seq: i + 1,
+      timestamp,
+      item: { type: "assistant_message" as const, messageId: String(i), text: String(i) },
+    }));
+    await store.bulkInsert("agent", [{ seq: 1, timestamp, item: tool }, ...rows.slice(1)]);
+    await store.flushIndex("agent");
+    await Promise.resolve();
+    expect(historyCache.bytes).toBeGreaterThan(0);
+    await store.appendCommitted("agent", { ...tool, status: "completed" });
+    const page = await store.fetchCommitted("agent", { limit: 1 });
+    expect(page.rows).toHaveLength(rows.length);
+    expect(page.rows[0]).toMatchObject({
+      seqStart: 1,
+      seqEnd: 4097,
+      item: { status: "completed" },
+    });
+    await store.updateCommittedRow("agent", {
+      seq: 2,
+      timestamp,
+      item: { type: "user_message", text: "changed" },
+    });
+    expect(await store.getCommittedPromptRows("agent")).toEqual([
+      { seq: 2, timestamp, item: { type: "user_message", text: "changed" } },
+    ]);
+    expect(await store.getLastAssistantMessage("agent")).toBe("4095");
+    await store.flushIndex("agent");
+  } finally {
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});
+
+test("sparse sequences keep their order and replace cached prompts on older pages", async () => {
+  const f = fixture();
+  const store = f.open();
+  const start = 2 ** 33;
+  const timestamp = "2026-01-01";
+  const rows = Array.from({ length: 1200 }, (_, i) => ({
+    seq: start + i * 2,
+    timestamp,
+    item: { type: "user_message" as const, text: String(i) },
+  }));
+  try {
+    await store.bulkInsert("agent", rows);
+    const { epoch } = await store.fetchCommitted("agent", { limit: 1 });
+    const first = { direction: "after" as const, cursor: { epoch, seq: start - 1 }, limit: 1 };
+    expect((await store.fetchCommitted("agent", first)).rows[0]?.item).toEqual(rows[0]!.item);
+    await store.updateCommittedRow("agent", { ...rows[0]!, providerMessageId: "acked" });
+    await store.updateCommittedRow("agent", { ...rows[600]!, providerMessageId: "middle" });
+    expect((await store.fetchCommitted("agent", first)).rows[0]?.providerMessageId).toBe("acked");
+    const all = await store.getCommittedRows("agent");
+    expect(all.map((row) => row.seq)).toEqual(rows.map((row) => row.seq));
+    expect(all[600]?.providerMessageId).toBe("middle");
+    await store.flushIndex("agent");
+  } finally {
+    rmSync(f.directory, { recursive: true, force: true });
   }
 });

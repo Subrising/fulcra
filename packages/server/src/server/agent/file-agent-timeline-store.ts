@@ -15,7 +15,8 @@ import {
   TimelineRowCache,
   type HistoryLine,
 } from "./history-load.js";
-import { TimelineProjection } from "./timeline-projection.js";
+import { JournalPages, JOURNAL_PAGE_SIZE } from "./journal-pages.js";
+import { TimelineProjection, type ProjectedTimelineRow } from "./timeline-projection.js";
 import {
   containsJournalSeq,
   JournalTailWindow,
@@ -118,11 +119,58 @@ interface JournalRow {
   location: RowLocation;
   cacheBytes: number;
 }
+// Rows normally have consecutive sequence numbers. A projected seed may
+// contain gaps or put later tool updates before earlier rows.
+class JournalRows {
+  private readonly entries = new JournalPages<JournalRow>();
+  private readonly sparse = new Map<number, number>();
+  private readonly prompts = new Set<number>();
+  private readonly prefix = randomUUID();
+  private first = 0;
+
+  get size(): number {
+    return this.entries.length;
+  }
+
+  key(order: number): string {
+    return this.prefix + ":" + order;
+  }
+
+  get(seq: number): JournalRow | undefined {
+    const order = this.sparse.get(seq) ?? seq - this.first;
+    if (order < 0 || order >= this.size) return undefined;
+    const entry = this.entries.at(order);
+    return entry?.row.seq === seq ? entry : undefined;
+  }
+
+  set(entry: JournalRow): void {
+    const { row, order } = entry;
+    if (!this.size) this.first = row.seq;
+    if (row.seq - this.first !== order) this.sparse.set(row.seq, order);
+    if (row.item.type === "user_message") this.prompts.add(order);
+    else this.prompts.delete(order);
+    if (order === this.size) this.entries.push(entry);
+    else this.entries.set(order, entry);
+  }
+
+  promptRows(): JournalRow[] {
+    return [...this.prompts].sort((a, b) => a - b).map((order) => this.entries.at(order)!);
+  }
+
+  *facts(): IterableIterator<AgentTimelineRow> {
+    for (const entry of this.entries.values()) yield entry.row;
+  }
+
+  values() {
+    return this.entries.values();
+  }
+}
+
 interface Journal {
   owner: FileAgentTimelineStore;
   directory: string;
   epoch: string;
-  rows: Map<number, JournalRow>;
+  rows: JournalRows;
   cacheBytes: number;
   memory: InMemoryAgentTimelineStore;
   /** In order; appends go to the last one. */
@@ -416,7 +464,8 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     this.dropPages(id);
   }
   private dropRows(journal: Journal): void {
-    for (const entry of journal.rows.values()) this.rowCache.delete(entry);
+    for (let order = 0; order < journal.rows.size; order++)
+      this.rowCache.delete(journal.rows.key(order));
   }
   private async load(id: string, interactive = false): Promise<Journal> {
     if (this.faults.has(id)) throw this.faults.get(id);
@@ -484,9 +533,9 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
               owner: this,
               directory: this.directory,
               epoch: header.epoch,
-              rows: new Map(),
+              rows: new JournalRows(),
               cacheBytes: 4096,
-              memory: new InMemoryAgentTimelineStore(),
+              memory: new InMemoryAgentTimelineStore(true),
               segments: [],
               index: new TimelineIndexBuilder(this.cwds.get(id) ?? null),
             };
@@ -557,41 +606,29 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     const rows = record.op === "append" ? record.rows : [record.row];
     let rebuildProjection = false;
     for (const [index, source] of rows.entries()) {
-      const previous = journal.rows.get(source.seq);
+      const previous = record.op === "update" ? journal.rows.get(source.seq) : undefined;
       const row = compactJournalRow(source);
       const location = { segment, offset: line.offset, bytes: line.bytes, index };
       const order = previous?.order ?? journal.rows.size;
-      // Calibrated against retained heap for 50,000 small rows, including projection and turn indexes.
-      const cacheBytes = 6 * Buffer.byteLength(JSON.stringify({ row, location, order })) + 256;
+      const cacheBytes = rowCharge(row, order);
       journal.cacheBytes += cacheBytes - (previous?.cacheBytes ?? 0);
-      if (previous) this.rowCache.delete(previous);
-      journal.rows.set(row.seq, { row, location, order, cacheBytes });
+      if (previous) this.rowCache.delete(journal.rows.key(order));
+      journal.rows.set({ row, location, order, cacheBytes });
       if (record.op === "append") {
         if (!rebuildProjection && !("seqStart" in row) && row.seq === journal.memory.getNextSeq(id))
           journal.memory.append(id, row.item, row);
         else rebuildProjection = true;
         journal.index.add(source);
       } else {
-        journal.memory.initialize(id, {
-          epoch: journal.epoch,
-          rows: [...journal.rows.values()].map((entry) => entry.row),
-        });
-        if (
-          previous?.row.turnId !== row.turnId ||
-          previous?.row.timestamp !== row.timestamp ||
-          previous?.row.item.type !== row.item.type ||
-          row.item.type === "tool_call"
-        )
-          journal.index = TimelineIndexBuilder.fromRows(
-            [...journal.rows.values()].map((entry) => entry.row),
-            journal.index.cwd,
-          );
+        if (!previous || !samePromptSlot(previous.row, row)) rebuildProjection = true;
+        if (needsIndexRebuild(previous?.row, row))
+          journal.index = TimelineIndexBuilder.fromRows(journal.rows.facts(), journal.index.cwd);
       }
     }
     if (rebuildProjection)
       journal.memory.initialize(id, {
         epoch: journal.epoch,
-        rows: [...journal.rows.values()].map((entry) => entry.row),
+        rows: [...journal.rows.facts()],
       });
   }
   /** Reads only records that contribute to the requested projected page. */
@@ -604,7 +641,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     if (selected.length === 0) return [];
     const output = new Map<number, AgentTimelineRow>();
     const missing = selected.filter((entry) => {
-      const row = this.rowCache.get(entry) as AgentTimelineRow | undefined;
+      const row = this.rowCache.get(journal.rows.key(entry.order)) as AgentTimelineRow | undefined;
       if (row) output.set(entry.row.seq, row);
       return !row;
     });
@@ -612,8 +649,9 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     return selected.map((entry) => {
       const row = output.get(entry.row.seq);
       if (!row) throw new TimelineJournalIntegrityError("Timeline journal changed");
-      // Callers own what they get; the cached copy stays as read.
-      return structuredClone(row);
+      // Pages borrow these rows until cachedRead copies the final result.
+      // Full reads go directly to the caller.
+      return purpose === "full" ? structuredClone(row) : row;
     });
   }
   private async readRows(
@@ -651,7 +689,12 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       logHistoryLoad(this.logger, "end", "journal", replayBytes, level);
       for (const entry of selected) {
         const row = output.get(entry.row.seq);
-        if (row) this.rowCache.set(entry, row, 2 * Buffer.byteLength(JSON.stringify(row)) + 256);
+        if (row)
+          this.rowCache.set(
+            journal.rows.key(entry.order),
+            row,
+            2 * Buffer.byteLength(JSON.stringify(row)) + 256,
+          );
       }
     } catch (error) {
       if (isJournalIntegrityError(error)) journal.owner.faults.set(id, error);
@@ -784,7 +827,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
    */
   private async cachedRead<T>(id: string, request: string, read: () => Promise<T>): Promise<T> {
     await this.reconcileRetention(id);
-    if (this.faults.has(id) || (await this.pendingDelete(id))) return read();
+    if (this.faults.has(id) || (await this.pendingDelete(id))) return structuredClone(await read());
     const signature = await this.journalSignature(id);
     const known = signature === null ? undefined : this.pages.get(id)?.get(request);
     const cached = known?.signature === signature ? this.rowCache.get(known!.key) : undefined;
@@ -796,7 +839,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       this.faults.has(id) ||
       signature !== (await this.journalSignature(id))
     )
-      return result;
+      return structuredClone(result);
     this.rememberPage(id, request, signature, result);
     return structuredClone(result);
   }
@@ -956,7 +999,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
           throw new TimelineJournalIntegrityError("Timeline sequence must advance");
         seen.add(row.seq);
       }
-    } else if (!journal.rows.has(record.row.seq))
+    } else if (!journal.rows.get(record.row.seq))
       throw new TimelineJournalIntegrityError("Timeline update has no original row");
   }
   /**
@@ -1293,9 +1336,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     return this.serialize(id, () =>
       this.cachedRead(id, "prompts", async () => {
         const journal = await this.readable(id);
-        const prompts = [...journal.rows.values()].filter(
-          (entry) => entry.row.item.type === "user_message",
-        );
+        const prompts = journal.rows.promptRows();
         return this.materialize(id, journal, prompts);
       }),
     );
@@ -1304,17 +1345,17 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     return this.serialize(id, async () => {
       const journal = await this.readable(id);
       const page = await this.fetchPage(id, journal, { limit: 1 });
-      return page.rows.find((row) => row.seqEnd === page.window.maxSeq)?.item ?? null;
+      return structuredClone(
+        page.rows.find((row) => row.seqEnd === page.window.maxSeq)?.item ?? null,
+      );
     });
   }
   getLastAssistantMessage(id: string) {
     return this.serialize(id, async () => {
       const journal = await this.readable(id);
-      const last = journal.memory
-        .getRows(id)
-        .findLast((row) => row.item.type === "assistant_message");
-      if (!last) return null;
-      const selected = this.rowsForRanges(journal, last.sourceSeqRanges);
+      const ranges = journal.memory.getLastAssistantRanges(id);
+      if (!ranges) return null;
+      const selected = this.rowsForRanges(journal, ranges);
       const projection = new TimelineProjection();
       for (const row of await this.materialize(id, journal, selected)) projection.append(row);
       const item = projection.getRows().at(-1)?.item;
@@ -1442,10 +1483,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       this.cwds.set(id, cwd);
       const journal = this.journals.get(id);
       if (journal && journal.index.cwd !== cwd) {
-        journal.index = TimelineIndexBuilder.fromRows(
-          [...journal.rows.values()].map((entry) => entry.row),
-          cwd,
-        );
+        journal.index = TimelineIndexBuilder.fromRows(journal.rows.facts(), cwd);
         this.scheduleIndexWrite(id);
       }
     });
@@ -1505,6 +1543,50 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     const input = structuredClone(row);
     return this.serialize(id, () => this.commit(id, { op: "update", row: input }));
   }
+}
+
+function rowCharge(row: AgentTimelineRow, order: number): number {
+  // Reserve space for up to three open pages once per journal, even
+  // when the recent window moves. Implicit prompts can each own a turn.
+  const bytes = Buffer.byteLength(JSON.stringify(row)) + (order < 3 * JOURNAL_PAGE_SIZE ? 1024 : 0);
+  if (row.item.type === "user_message") return bytes + 1024;
+  if (row.item.type === "tool_call") return bytes + 512;
+  return bytes + 128;
+}
+
+function needsIndexRebuild(previous: AgentTimelineRow | undefined, row: AgentTimelineRow): boolean {
+  return (
+    previous?.turnId !== row.turnId ||
+    previous?.timestamp !== row.timestamp ||
+    previous?.item.type !== row.item.type ||
+    row.item.type === "tool_call"
+  );
+}
+
+// A provider acknowledgement replaces a prompt at the same position.
+// Page reads get its new id from disk without rebuilding the projection.
+function samePromptSlot(previous: AgentTimelineRow, next: AgentTimelineRow): boolean {
+  return (
+    previous.item.type === "user_message" &&
+    next.item.type === "user_message" &&
+    previous.timestamp === next.timestamp &&
+    previous.turnId === next.turnId &&
+    isSingleSource(previous) &&
+    isSingleSource(next)
+  );
+}
+
+function isSingleSource(row: AgentTimelineRow): boolean {
+  if (!("seqStart" in row)) return true;
+  const projected = row as ProjectedTimelineRow;
+  const ranges = projected.sourceSeqRanges;
+  return (
+    projected.seqStart === row.seq &&
+    projected.seqEnd === row.seq &&
+    ranges?.length === 1 &&
+    ranges[0]?.startSeq === row.seq &&
+    ranges[0].endSeq === row.seq
+  );
 }
 
 /** Payloads stay on disk. These fields alone determine projection grouping and turn/file indexes. */

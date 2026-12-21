@@ -2,6 +2,7 @@ import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol
 import type { AgentTimelineItem, ToolCallDetail } from "./agent-sdk-types.js";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
+import { JournalPages } from "./journal-pages.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
@@ -314,42 +315,60 @@ interface ProjectedTimelinePageOptions {
 
 /** Owns projected state; source events are consumed, never retained. */
 export class TimelineProjection {
-  private readonly rows: ProjectedTimelineRow[] = [];
+  private readonly rows: ProjectedTimelineRow[] | JournalPages<ProjectedTimelineRow>;
   private readonly identities = new Map<string, number>();
   private lastAssistantRowIndex: number | null = null;
-  // Disjoint source-coverage spans in display order. A tail starting inside a
-  // span must include its first anchor to cover interleaved lifecycle updates.
-  private readonly spans: { start: number; endSeq: number }[] = [];
+  // Numeric columns avoid one object per span and source range. Sequence
+  // numbers can exceed 32 bits. Indexes refer to display order.
+  private readonly spanStarts: number[] = [];
+  private readonly spanEnds: number[] = [];
+  private readonly sourceStarts: number[] = [];
+  private readonly sourceEnds: number[] = [];
+  private readonly sourceIndexes: number[] = [];
 
-  private readonly sourceRanges: { startSeq: number; endSeq: number; rowIndex: number }[] = [];
-
-  constructor(rows: readonly AgentTimelineRow[] = []) {
+  constructor(rows: readonly AgentTimelineRow[] = [], paged = false) {
+    this.rows = paged ? new JournalPages<ProjectedTimelineRow>((row) => row.seqStart) : [];
     for (const row of rows) this.appendProjected(row);
-    for (const [rowIndex, row] of this.rows.entries()) {
-      for (const range of row.sourceSeqRanges) this.sourceRanges.push({ ...range, rowIndex });
+    const ranges: { startSeq: number; endSeq: number; rowIndex: number }[] = [];
+    let rowIndex = 0;
+    for (const row of this.rows.values()) {
+      for (const range of row.sourceSeqRanges) ranges.push({ ...range, rowIndex });
+      rowIndex++;
     }
-    this.sourceRanges.sort((a, b) => a.startSeq - b.startSeq);
+    ranges.sort((a, b) => a.startSeq - b.startSeq);
+    for (const range of ranges) this.addRange(range.startSeq, range.endSeq, range.rowIndex);
+  }
+
+  private addRange(start: number, end: number, index: number): void {
+    this.sourceStarts.push(start);
+    this.sourceEnds.push(end);
+    this.sourceIndexes.push(index);
+  }
+
+  private replace(index: number, row: ProjectedTimelineRow): void {
+    if (Array.isArray(this.rows)) this.rows[index] = row;
+    else this.rows.set(index, row);
   }
 
   append(row: AgentTimelineRow): ProjectedTimelineRow {
     const rowIndex = this.appendProjected(row);
-    const last = this.sourceRanges.at(-1);
-    if (last && last.rowIndex === rowIndex && last.endSeq + 1 === row.seq) {
-      last.endSeq = row.seq;
+    const last = this.sourceEnds.length - 1;
+    if (this.sourceIndexes[last] === rowIndex && this.sourceEnds[last] + 1 === row.seq) {
+      this.sourceEnds[last] = row.seq;
     } else {
-      this.sourceRanges.push({ startSeq: row.seq, endSeq: row.seq, rowIndex });
+      this.addRange(row.seq, row.seq, rowIndex);
     }
-    return { ...this.rows[rowIndex] };
+    return { ...this.rows.at(rowIndex)! };
   }
 
   private appendProjected(row: AgentTimelineRow): number {
     const entry = makeCanonicalEntries([row])[0];
     const identity = timelineItemIdentity(row.item);
     const index = identity === null ? undefined : this.identities.get(identity);
-    const existing = index === undefined ? undefined : this.rows[index];
+    const existing = index === undefined ? undefined : this.rows.at(index);
     const merged = existing ? mergeIdentityEntries(existing, entry) : null;
     if (merged && index !== undefined) {
-      this.rows[index] = { ...merged, seq: merged.seqEnd };
+      this.replace(index, { ...merged, seq: merged.seqEnd });
       this.extendSpan(index);
       return index;
     }
@@ -359,28 +378,29 @@ export class TimelineProjection {
       : [entry];
     if (previous && adjacent.length === 1) {
       const mergedText = adjacent[0];
-      this.rows[this.rows.length - 1] = { ...mergedText, seq: mergedText.seqEnd };
+      this.replace(this.rows.length - 1, { ...mergedText, seq: mergedText.seqEnd });
       this.extendSpan(this.rows.length - 1);
       return this.rows.length - 1;
     }
     if (identity !== null) this.identities.set(identity, this.rows.length);
     if (entry.item.type === "assistant_message") this.lastAssistantRowIndex = this.rows.length;
     this.rows.push({ ...entry, seq: entry.seqEnd });
-    const last = this.spans.at(-1);
-    if (last && last.endSeq >= entry.seqStart) {
-      last.endSeq = Math.max(last.endSeq, entry.seqEnd);
+    const last = this.spanEnds.length - 1;
+    if (last >= 0 && this.spanEnds[last] >= entry.seqStart) {
+      this.spanEnds[last] = Math.max(this.spanEnds[last], entry.seqEnd);
     } else {
-      this.spans.push({ start: this.rows.length - 1, endSeq: entry.seqEnd });
+      this.spanStarts.push(this.rows.length - 1);
+      this.spanEnds.push(entry.seqEnd);
     }
     return this.rows.length - 1;
   }
 
   private spanIndex(rowIndex: number): number {
     let low = 0;
-    let high = this.spans.length;
+    let high = this.spanStarts.length;
     while (low + 1 < high) {
       const middle = (low + high) >>> 1;
-      if (this.spans[middle].start <= rowIndex) low = middle;
+      if (this.spanStarts[middle] <= rowIndex) low = middle;
       else high = middle;
     }
     return low;
@@ -388,18 +408,35 @@ export class TimelineProjection {
 
   private extendSpan(rowIndex: number): void {
     const index = this.spanIndex(rowIndex);
-    const span = this.spans[index];
-    span.endSeq = Math.max(span.endSeq, this.rows[rowIndex].seqEnd);
+    let endSeq = Math.max(this.spanEnds[index], this.rows.at(rowIndex)!.seqEnd);
     let end = index + 1;
-    while (end < this.spans.length && this.rows[this.spans[end].start].seqStart <= span.endSeq) {
-      span.endSeq = Math.max(span.endSeq, this.spans[end].endSeq);
+    while (end < this.spanStarts.length && this.rows.at(this.spanStarts[end])!.seqStart <= endSeq) {
+      endSeq = Math.max(endSeq, this.spanEnds[end]);
       end++;
     }
-    this.spans.splice(index + 1, end - index - 1);
+    this.spanEnds[index] = endSeq;
+    if (end > index + 1) {
+      this.spanStarts.splice(index + 1, end - index - 1);
+      this.spanEnds.splice(index + 1, end - index - 1);
+    }
   }
 
-  getRows(): ProjectedTimelineRow[] {
-    return this.rows.map((row) => ({ ...row }));
+  getFirstSeq(): number {
+    return this.rows.at(0)?.seqStart ?? 0;
+  }
+
+  getRows(bounds?: { seqStart: number; seqEnd: number }): ProjectedTimelineRow[] {
+    const rows =
+      bounds && this.rows instanceof JournalPages
+        ? this.rows.inRange(bounds.seqStart, bounds.seqEnd)
+        : this.rows.values();
+    return Array.from(rows, (row) => ({ ...row }));
+  }
+
+  getLastAssistantRow(): ProjectedTimelineRow | undefined {
+    return this.lastAssistantRowIndex === null
+      ? undefined
+      : this.rows.at(this.lastAssistantRowIndex);
   }
 
   selectPage(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
@@ -434,11 +471,11 @@ export class TimelineProjection {
   private selectTail(input: ProjectedTimelinePageOptions): ProjectedTimelinePageSelection {
     const limit = Math.max(0, Math.floor(input.limit ?? 0));
     const requestedStart = limit === 0 ? 0 : Math.max(0, this.rows.length - limit);
-    const coveredStart = this.spans[this.spanIndex(requestedStart)].start;
+    const coveredStart = this.spanStarts[this.spanIndex(requestedStart)];
     const start = input.wholeTurns ? this.wholeTurnWindowStart(coveredStart) : coveredStart;
     return {
       entries: this.rows.slice(start),
-      startSeq: this.rows[start].seqStart,
+      startSeq: this.rows.at(start)!.seqStart,
       endSeq: input.bounds.maxSeq,
       hasOlder: start > 0,
       hasNewer: false,
@@ -448,9 +485,10 @@ export class TimelineProjection {
   private wholeTurnWindowStart(requestedStart: number): number {
     let start = requestedStart;
     for (;;) {
-      while (start > 0 && continuesProjectedTurn(this.rows[start - 1], this.rows[start])) start--;
+      while (start > 0 && continuesProjectedTurn(this.rows.at(start - 1)!, this.rows.at(start)!))
+        start--;
       // Source coverage can pull in an earlier tool and therefore its entire run.
-      const coveredStart = this.spans[this.spanIndex(start)].start;
+      const coveredStart = this.spanStarts[this.spanIndex(start)];
       if (coveredStart === start) return start;
       start = coveredStart;
     }
@@ -462,21 +500,20 @@ export class TimelineProjection {
       (input.cursorSeq ?? input.bounds.minSeq - 1) + 1,
     );
     let low = 0;
-    let high = this.sourceRanges.length;
+    let high = this.sourceEnds.length;
     while (low < high) {
       const middle = (low + high) >>> 1;
-      if (this.sourceRanges[middle].endSeq < startSeq) low = middle + 1;
+      if (this.sourceEnds[middle] < startSeq) low = middle + 1;
       else high = middle;
     }
     const indexes = new Set<number>();
     const limit = Math.max(0, Math.floor(input.limit ?? 0));
-    for (let i = low; i < this.sourceRanges.length; i++) {
-      const range = this.sourceRanges[i];
-      if (range.startSeq > input.bounds.maxSeq) break;
-      indexes.add(range.rowIndex);
+    for (let i = low; i < this.sourceEnds.length; i++) {
+      if (this.sourceStarts[i] > input.bounds.maxSeq) break;
+      indexes.add(this.sourceIndexes[i]);
       if (limit > 0 && indexes.size === limit) break;
     }
-    const entries = [...indexes].sort((a, b) => a - b).map((index) => this.rows[index]);
+    const entries = [...indexes].sort((a, b) => a - b).map((index) => this.rows.at(index)!);
     const selected = selectProjectedEntriesAfter({
       entries,
       startSeq,
@@ -499,7 +536,7 @@ export class TimelineProjection {
       let high = this.rows.length;
       while (low < high) {
         const middle = (low + high) >>> 1;
-        if (this.rows[middle].seqStart <= endSeq) low = middle + 1;
+        if (this.rows.at(middle)!.seqStart <= endSeq) low = middle + 1;
         else high = middle;
       }
       const limit = Math.max(0, Math.floor(input.limit ?? 0));
@@ -508,15 +545,19 @@ export class TimelineProjection {
       // Choose the window before extending the right edge, so a prompt jump
       // cannot lose its target when the next turn is arbitrarily large.
       if (input.wholeTurns) {
-        while (low < this.rows.length && continuesProjectedTurn(this.rows[low - 1], this.rows[low]))
+        while (
+          low < this.rows.length &&
+          continuesProjectedTurn(this.rows.at(low - 1)!, this.rows.at(low)!)
+        )
           low++;
       }
       let selectedEnd = endSeq;
       if (input.wholeTurns)
-        selectedEnd = low === this.rows.length ? input.bounds.maxSeq : this.rows[low].seqStart - 1;
+        selectedEnd =
+          low === this.rows.length ? input.bounds.maxSeq : this.rows.at(low)!.seqStart - 1;
       return {
         entries: this.rows.slice(start, low),
-        startSeq: this.rows[start]?.seqStart ?? null,
+        startSeq: this.rows.at(start)?.seqStart ?? null,
         endSeq: selectedEnd,
         hasOlder: start > 0,
         hasNewer: selectedEnd < input.bounds.maxSeq,
@@ -526,12 +567,12 @@ export class TimelineProjection {
   }
 
   getLastItem(seq: number): AgentTimelineItem | null {
-    const last = this.sourceRanges.at(-1);
-    return last?.endSeq === seq ? this.rows[last.rowIndex].item : null;
+    const last = this.sourceEnds.length - 1;
+    return this.sourceEnds[last] === seq ? this.rows.at(this.sourceIndexes[last])!.item : null;
   }
 
   getLastAssistantMessage(): string | null {
-    const row = this.lastAssistantRowIndex === null ? null : this.rows[this.lastAssistantRowIndex];
+    const row = this.getLastAssistantRow();
     return row?.item.type === "assistant_message" ? row.item.text : null;
   }
 
@@ -539,12 +580,16 @@ export class TimelineProjection {
     clientMessageId: string,
     providerMessageId: string,
   ): ProjectedTimelineRow | null {
-    const index = this.rows.findIndex(
-      (row) => row.item.type === "user_message" && row.item.clientMessageId === clientMessageId,
-    );
-    if (index < 0) return null;
-    this.rows[index] = { ...this.rows[index], providerMessageId };
-    return { ...this.rows[index] };
+    let index = 0;
+    for (const row of this.rows.values()) {
+      if (row.item.type === "user_message" && row.item.clientMessageId === clientMessageId) {
+        const updated = { ...row, providerMessageId };
+        this.replace(index, updated);
+        return { ...updated };
+      }
+      index++;
+    }
+    return null;
   }
 }
 
