@@ -382,6 +382,7 @@ export const ko: TranslationResources = {
     },
     dictation: {
       paused: "마이크가 중단되었습니다. 재개를 기다리는 중…",
+      restoreName: "{{name}} 대신 {{original}} 복원",
       start: "음성 받아쓰기 시작",
       cancel: "받아쓰기 취소",
       retry: "받아쓰기 다시 시도",

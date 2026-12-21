@@ -5215,7 +5215,7 @@ export class DaemonClient {
   async finishDictationStream(
     dictationId: string,
     finalSeq: number,
-  ): Promise<{ dictationId: string; text: string }> {
+  ): Promise<Extract<SessionOutboundMessage, { type: "dictation_stream_final" }>["payload"]> {
     const final = this.waitForWithCancel(
       (msg) => {
         if (msg.type !== "dictation_stream_final") {
@@ -5293,7 +5293,7 @@ export class DaemonClient {
 
     const waitForFinalResult = async (
       timeoutMs: number,
-    ): Promise<{ dictationId: string; text: string }> => {
+    ): Promise<Extract<SessionOutboundMessage, { type: "dictation_stream_final" }>["payload"]> => {
       if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
         const outcome = await Promise.race([finalOutcomePromise, errorOutcomePromise]);
         if (outcome.kind === "error") {

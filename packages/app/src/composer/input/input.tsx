@@ -29,6 +29,7 @@ import { useTranslation } from "react-i18next";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { ArrowUp, Mic, MicOff, CornerDownLeft, Plus, Square } from "lucide-react-native";
 import * as Haptics from "expo-haptics";
+import { NameMarks, applyNameEdits, type MarkedDraft, type NameEdit } from "./name-marks";
 import { useDictation } from "@/hooks/use-dictation";
 import { hasFinePointer } from "@/hooks/use-fine-pointer";
 import { DictationOverlay } from "@/components/dictation-controls";
@@ -1401,8 +1402,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isFullscreen, onHeightChange],
     );
 
+    const [marked, setMarked] = useState<MarkedDraft | null>(null);
     const replaceText = useCallback(
       (nextText: string, selection?: { start: number; end: number }) => {
+        setMarked(null);
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
@@ -1471,6 +1474,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       if (appliedTextReplacementKeyRef.current === textReplacement.key) return;
       appliedTextReplacementKeyRef.current = textReplacement.key;
       updateComposerHeightForText?.(valueRef.current, textReplacement.text);
+      setMarked(null);
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
       const retainedSelection =
@@ -1494,10 +1498,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [onFocusChange]);
 
     const handleDictationTranscript = useCallback(
-      (text: string, _meta: { requestId: string }) => {
+      (text: string, { nameEdits }: { requestId: string; nameEdits?: NameEdit[] }) => {
         const autoSend = sendAfterTranscriptRef.current;
         sendAfterTranscriptRef.current = false;
-        applyDictationTranscript(text, {
+        const draft = applyNameEdits(text, nameEdits ?? []);
+        applyDictationTranscript(draft.text, {
           value: valueRef.current,
           defaultSendBehavior,
           isAgentRunning,
@@ -1508,8 +1513,28 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           cwd,
           autoSend,
         });
+        if (!autoSend && draft.edits.length) {
+          const full = valueRef.current;
+          setMarked({
+            text: full,
+            edits: draft.edits.map((edit) => ({
+              name: edit.name,
+              original: edit.original,
+              start: edit.start + full.length - draft.text.length,
+            })),
+          });
+        }
       },
       [replaceText, onSubmit, onQueue, attachments, cwd, isAgentRunning, defaultSendBehavior],
+    );
+
+    const restoreName = useCallback(
+      (next: MarkedDraft) => {
+        if (valueRef.current !== marked?.text) return;
+        replaceText(next.text);
+        if (next.edits.length) setMarked(next);
+      },
+      [marked, replaceText],
     );
 
     const handleDictationError = useCallback(
@@ -1882,6 +1907,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const handleInputChange = useCallback(
       (nextValue: string) => {
         updateComposerHeightForText?.(valueRef.current, nextValue);
+        setMarked((current) => (current?.text === nextValue ? current : null));
         valueRef.current = nextValue;
         updateLiveTextPresence(nextValue);
         onChangeText(nextValue);
@@ -2241,6 +2267,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoFocusKey={autoFocusKey}
           textInputRef={textInputRef}
         />
+        {marked && !readOnly && !disabled && !showOverlay ? (
+          <NameMarks draft={marked} onUndo={restoreName} />
+        ) : null}
         <ComposerInputPresentation
           fullscreen={isFullscreen}
           sendIconSize={buttonIconSize}

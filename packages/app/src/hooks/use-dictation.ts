@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import {
+  DictationStreamSender,
+  type DictationFinishResult,
+} from "@/dictation/dictation-stream-sender";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
 import { generateMessageId } from "@/types/stream";
 import { AttemptGuard } from "@/utils/attempt-guard";
@@ -151,10 +154,13 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     await senderRef.current?.restartStream(reason);
   }, []);
 
-  const ensureFinalTranscript = useCallback(async (finalSeq: number): Promise<string> => {
-    const result = await senderRef.current!.finish(finalSeq);
-    return result.text;
-  }, []);
+  const ensureFinalTranscript = useCallback(
+    async (finalSeq: number): Promise<DictationFinishResult> => {
+      const result = await senderRef.current!.finish(finalSeq);
+      return { ...result, text: result.text.trim() };
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!client) {
@@ -198,7 +204,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   }, [client]);
 
   const handleStreamingTranscriptionSuccess = useCallback(
-    (text: string, requestId: string) => {
+    ({ text, nameEdits }: Pick<DictationFinishResult, "text" | "nameEdits">, requestId: string) => {
       setIsProcessing(false);
       isProcessingRef.current = false;
       setDuration(0);
@@ -211,7 +217,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       if (!transcriptText) {
         return;
       }
-      onTranscriptRef.current?.(transcriptText, { requestId });
+      onTranscriptRef.current?.(transcriptText, {
+        requestId,
+        nameEdits: text ? nameEdits : undefined,
+      });
     },
     [clearStreamingState],
   );
@@ -380,7 +389,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       if (finalSeq < 0) {
         // The daemon may already hold a stream (and a speech session) for this attempt.
         senderRef.current?.cancel();
-        handleStreamingTranscriptionSuccess("", generateMessageId());
+        handleStreamingTranscriptionSuccess({ text: "" }, generateMessageId());
         return;
       }
 

@@ -387,6 +387,7 @@ export const es: TranslationResources = {
     },
     dictation: {
       paused: "Micrófono interrumpido. Esperando para reanudar…",
+      restoreName: "Restaurar {{original}} en lugar de {{name}}",
       start: "Iniciar dictado de voz",
       cancel: "Cancelar dictado",
       retry: "Reintentar el dictado",

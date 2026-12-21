@@ -385,6 +385,7 @@ export const en = {
     },
     dictation: {
       paused: "Microphone interrupted. Waiting to resume…",
+      restoreName: "Restore {{original}} instead of {{name}}",
       start: "Start voice dictation",
       cancel: "Cancel dictation",
       retry: "Retry dictation",

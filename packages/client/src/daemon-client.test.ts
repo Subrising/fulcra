@@ -5948,14 +5948,16 @@ test("resolves dictation finish when final arrives after finish accepted", async
       type: "dictation_stream_final",
       payload: {
         dictationId: "dict-2",
-        text: "hello",
+        text: "Open Nova Forge",
+        nameEdits: [{ start: 5, original: "Nova Forge", name: "NovaForge" }],
       },
     }),
   );
 
   await expect(finishPromise).resolves.toEqual({
     dictationId: "dict-2",
-    text: "hello",
+    text: "Open Nova Forge",
+    nameEdits: [{ start: 5, original: "Nova Forge", name: "NovaForge" }],
   });
 });
 
