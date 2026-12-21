@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildNames, suggestNames } from "./names.js";
+import { buildNames, rejectionKey, suggestNames } from "./names.js";
 
 describe("final dictation names", () => {
   const names = buildNames(
@@ -20,10 +20,28 @@ describe("final dictation names", () => {
   it("does not replace a common word with a similar title", () => {
     expect(suggestNames("Use simple words.", buildNames(["Sample"]))).toEqual([]);
   });
+  it("blocks only the pair that was undone, regardless of case", () => {
+    expect(
+      suggestNames("Open Nova Forge and ask Pixel Nast.", names, [
+        rejectionKey("nova forge", "NovaForge"),
+      ]).map((e) => e.name),
+    ).toEqual(["PixelNest"]);
+  });
   it("keeps number words even when an alias matches", () => {
     expect(suggestNames("Use six point three.", buildNames([], "Version=six point three"))).toEqual(
       [],
     );
+  });
+  it("finds unfamiliar names away from commands without rewriting ordinary phrases", () => {
+    const index = buildNames(
+      ["NovaForge", "PixelNest", "SilverLake", "Star Chart", "DayLight"],
+      "CloudBridge=clowbrij,GoldenField=gild vale,BlueSkies=blue sky,Market=market place",
+    );
+    const edits = suggestNames(
+      "How are Novaforgee and clowbrij doing? The gild vale release is late. We saw a blue sky by the market place in day light.",
+      index,
+    );
+    expect(edits.map((e) => e.name)).toEqual(["NovaForge", "CloudBridge", "GoldenField"]);
   });
   it.each([
     "Open",

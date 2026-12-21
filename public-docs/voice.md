@@ -41,7 +41,11 @@ Set `FULCRA_DICTATION_NAMES` in the daemon environment to add English names. Sep
 FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pixel neist"
 ```
 
-Use a cue such as “open”, “project” or “switch to” before the name. To restore the original words, tap the underlined name above the draft before editing or sending. **Insert and send** sends the corrected text immediately.
+Unusual spellings can match anywhere in a sentence. The host skips common words and keeps ordinary phrases unless a cue such as “open” confirms a split name.
+
+Tap an underlined name above the draft to restore the original words before editing or sending. The host remembers the rejected pair across sessions. This requires permission to change host settings. The host saves a fingerprint of the pair in `features.dictation.rejectedNamePairs`. Remove that field to reset the list.
+
+**Insert and send** sends the corrected text immediately.
 
 ### Local STT models and language support
 

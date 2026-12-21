@@ -54,7 +54,7 @@ export function NameMarks({
   onUndo,
 }: {
   draft: MarkedDraft;
-  onUndo: (next: MarkedDraft) => void;
+  onUndo: (next: MarkedDraft, edit: NameEdit) => void;
 }) {
   return (
     <ScrollView
@@ -77,10 +77,10 @@ function NameMark({
 }: {
   draft: MarkedDraft;
   edit: NameEdit;
-  onUndo: (next: MarkedDraft) => void;
+  onUndo: (next: MarkedDraft, edit: NameEdit) => void;
 }) {
   const { t } = useTranslation();
-  const restore = useCallback(() => onUndo(undoName(draft, edit)), [draft, edit, onUndo]);
+  const restore = useCallback(() => onUndo(undoName(draft, edit), edit), [draft, edit, onUndo]);
   return (
     <PressHighlight
       accessibilityRole="button"

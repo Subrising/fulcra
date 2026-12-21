@@ -1479,7 +1479,11 @@ export class Session {
               this.dictationNames &&
               this.authorization.allowsPermission("workspace.read")
             ) {
-              const nameEdits = suggestNames(msg.payload.text.trim(), this.dictationNames);
+              const nameEdits = suggestNames(
+                msg.payload.text.trim(),
+                this.dictationNames,
+                this.daemonConfigStore.rejectedDictationNames(),
+              );
               if (nameEdits.length)
                 return this.emit({ ...msg, payload: { ...msg.payload, nameEdits } });
             }

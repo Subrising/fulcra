@@ -1352,9 +1352,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // owner may still hold an unpublished edit while the new editor mounts, so the
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
+    const [marked, setMarked] = useState<MarkedDraft | null>(null);
+    const markedRef = useRef(marked);
+    markedRef.current = marked;
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
     useLayoutEffect(() => {
       const retained = editingSession.takeEditor();
+      setMarked(retained?.marked ?? null);
       if (retained) {
         const text = textInputRef.current?.getText() ?? valueRef.current;
         const selection = resolveRetainedSelection(retained.selection, text.length);
@@ -1368,6 +1372,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       }
       return () => {
         editingSession.retainEditor({
+          marked: markedRef.current,
           selection: getComposerInputSnapshot(
             textInputRef.current,
             valueRef.current,
@@ -1402,7 +1407,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isFullscreen, onHeightChange],
     );
 
-    const [marked, setMarked] = useState<MarkedDraft | null>(null);
     const replaceText = useCallback(
       (nextText: string, selection?: { start: number; end: number }) => {
         setMarked(null);
@@ -1474,7 +1478,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       if (appliedTextReplacementKeyRef.current === textReplacement.key) return;
       appliedTextReplacementKeyRef.current = textReplacement.key;
       updateComposerHeightForText?.(valueRef.current, textReplacement.text);
-      setMarked(null);
+      setMarked((current) => (current?.text === textReplacement.text ? current : null));
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
       const retainedSelection =
@@ -1529,12 +1533,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const restoreName = useCallback(
-      (next: MarkedDraft) => {
+      (next: MarkedDraft, { original, name }: NameEdit) => {
         if (valueRef.current !== marked?.text) return;
         replaceText(next.text);
         if (next.edits.length) setMarked(next);
+        void client
+          ?.patchDaemonConfig({ features: { dictation: { rejectName: { original, name } } } })
+          .catch(() => toast.error(t("settings.voice.saveError")));
       },
-      [marked, replaceText],
+      [client, marked, replaceText, t, toast],
     );
 
     const handleDictationError = useCallback(
@@ -2267,7 +2274,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoFocusKey={autoFocusKey}
           textInputRef={textInputRef}
         />
-        {marked && !readOnly && !disabled && !showOverlay ? (
+        {marked && marked.text === valueRef.current && !readOnly && !disabled && !showOverlay ? (
           <NameMarks draft={marked} onUndo={restoreName} />
         ) : null}
         <ComposerInputPresentation

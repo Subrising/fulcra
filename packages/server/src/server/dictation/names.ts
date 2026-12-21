@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { commonWords, uncommonWords } from "./common-words.js";
 import { SEAT_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { ProjectRegistry, WorkspaceRegistry } from "../workspace-registry.js";
@@ -65,7 +67,7 @@ export function buildNames(titles: Iterable<string>, custom = "") {
     const [name, ...variants] = entry.split("=").map((v) => v.trim());
     if (!name || !include(name)) continue;
     for (const variant of variants)
-      if (variant.length >= 4 && variant.length <= 48) add(aliases, key(variant), name);
+      if (variant.length >= 4 && variant.length <= 48) add(aliases, variant.toLowerCase(), name);
   }
   return { exact, sounds, aliases };
 }
@@ -80,8 +82,13 @@ function oneEdit(a: string, b: string): boolean {
 
 function matchName(index: ReturnType<typeof buildNames>, id: string, original: string) {
   if (index.exact.has(id) && !original.includes(" ")) return original;
-  let name = index.exact.get(id) ?? index.aliases.get(id);
-  if (!name && !index.exact.has(id) && !index.aliases.has(id) && id.length >= 6) {
+  let name = index.exact.get(id) ?? index.aliases.get(original.toLowerCase());
+  if (
+    !name &&
+    !index.exact.has(id) &&
+    !index.aliases.has(original.toLowerCase()) &&
+    id.length >= 6
+  ) {
     const candidate = index.sounds.get(sound(id));
     // A single vowel can separate ordinary words. Only infer a single-token
     // spelling for distinctive compound names. Other names need an alias.
@@ -96,9 +103,30 @@ function matchName(index: ReturnType<typeof buildNames>, id: string, original: s
   return name;
 }
 
-// Require a name cue even for configured variants. Skip quoted and technical
-// spans before matching, so a cue cannot reach inside a path or expression.
-export function suggestNames(text: string, index: ReturnType<typeof buildNames>) {
+export function rejectionKey(original: string, name: string) {
+  return createHash("sha256")
+    .update(original.toLowerCase().replace(/ +/g, " ") + "\n" + name.toLowerCase())
+    .digest("hex");
+}
+
+function eligible(original: string, name: string, hasCue: boolean) {
+  if (original.toLowerCase() === name.toLowerCase()) return false;
+  const words = original.toLowerCase().split(/ +/);
+  if (words.length === 1) return !commonWords.has(words[0]) && !uncommonWords.has(words[0]);
+  if (!/ |[a-z][A-Z]/.test(name)) return false;
+  // A run of ordinary words is weak evidence, even with an alias. A
+  // distinctive token or an explicit name cue is safer than a sound alone.
+  if (words[0].length === 1) return false;
+  if (words.every((word) => commonWords.has(word))) return hasCue && key(original) === key(name);
+  return words.every((word) => word.length > 1 || !commonWords.has(word));
+}
+
+// Mask quoted and technical spans without moving UTF-16 offsets.
+export function suggestNames(
+  text: string,
+  index: ReturnType<typeof buildNames>,
+  rejected: readonly string[] = [],
+) {
   const edits: { start: number; original: string; name: string }[] = [];
   let end = 0;
   const mask = (span: string) => "#".repeat(span.length);
@@ -111,9 +139,9 @@ export function suggestNames(text: string, index: ReturnType<typeof buildNames>)
       /[\\/@_#=<>$()[\]{}:~\d-]|\.\w/u.test(token) ? mask(token) : token,
     );
   const cue =
-    /\b(?:project|workspace|session|lead|model|provider|repo|app|open|launch|restart|rename|switch to|ask|use) +/gi;
-  for (const match of protectedText.matchAll(cue)) {
-    const start = match.index + match[0].length;
+    /\b(?:project|workspace|session|lead|model|provider|repo|app|open|launch|restart|rename|switch to|ask|use) +$/i;
+  for (const match of protectedText.matchAll(/(?:^|(?<=[\s,!?]))[a-z]+/gi)) {
+    const start = match.index;
     if (start < end) continue;
     const words = protectedText
       .slice(start, start + 64)
@@ -134,12 +162,9 @@ export function suggestNames(text: string, index: ReturnType<typeof buildNames>)
         continue;
       const name = matchName(index, id, original);
       if (!name) continue;
-      if (
-        name === original ||
-        (name.toLowerCase() === original.toLowerCase() &&
-          !/^[A-Z][a-z]+(?: [A-Z][a-z]+)+$/.test(name))
-      )
-        break;
+      if (!eligible(original, name, cue.test(protectedText.slice(Math.max(0, start - 32), start))))
+        continue;
+      if (rejected.length && rejected.includes(rejectionKey(original, name))) break;
       edits.push({ start, original, name });
       end = start + original.length;
       break;

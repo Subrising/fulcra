@@ -515,6 +515,10 @@ export class DaemonConfigStore {
     });
   }
 
+  public rejectedDictationNames(): readonly string[] {
+    return this.lastKnownPersisted.features?.dictation?.rejectedNamePairs ?? [];
+  }
+
   public get(): MutableDaemonConfig {
     return this.current;
   }
@@ -630,8 +634,11 @@ export class DaemonConfigStore {
   }
 
   private speechPersistedChanged(previous: PersistedConfig, next: PersistedConfig): boolean {
-    return diffPaths(previous, next).some((path) =>
-      SPEECH_PERSISTED_PATHS.some((owner) => pathBelongsTo(path, owner)),
+    // Undo preferences do not change the audio engine.
+    return (
+      !isEqualValue(previous.features?.voiceMode, next.features?.voiceMode) ||
+      !isEqualValue(previous.features?.dictation?.stt, next.features?.dictation?.stt) ||
+      previous.features?.dictation?.enabled !== next.features?.dictation?.enabled
     );
   }
 

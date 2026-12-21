@@ -84,7 +84,13 @@ async function installSyntheticMicrophone(page: Page): Promise<void> {
   });
 }
 
-async function installDictationFailureHarness(page: Page) {
+async function installDictationFailureHarness(
+  page: Page,
+  final = { text: TRANSCRIPT } as {
+    text: string;
+    nameEdits?: { original: string; name: string; start: number }[];
+  },
+) {
   let resolveAudioChunk!: () => void;
   let resolveCreateRequest!: () => void;
   const audioChunk = new Promise<void>((resolve) => {
@@ -126,7 +132,7 @@ async function installDictationFailureHarness(page: Page) {
         });
         sendSessionMessage(ws, {
           type: "dictation_stream_final",
-          payload: { dictationId, text: TRANSCRIPT },
+          payload: { dictationId, ...final },
         });
         return;
       }
@@ -255,3 +261,88 @@ test("dictation shortcut leaves retained fullscreen and exposes recording contro
     await agent.cleanup();
   }
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`restore dictated names in the ${theme} composer`, async ({ page }, info) => {
+    test.setTimeout(90000);
+    const seeded = await seedWorkspace({ repoPrefix: "release-notes-" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    try {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.addInitScript(
+        (value) => localStorage.setItem("@paseo:app-settings", JSON.stringify({ theme: value })),
+        theme,
+      );
+      await installSyntheticMicrophone(page);
+      const harness = await installDictationFailureHarness(page, {
+        text: "Open Nova Forge and ask Pixel Nast.",
+        nameEdits: [
+          { start: 5, original: "Nova Forge", name: "NovaForge" },
+          { start: 24, original: "Pixel Nast", name: "PixelNest" },
+        ],
+      });
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openNewWorkspaceComposer(page, {
+        projectKey: seeded.projectKey,
+        projectDisplayName: seeded.projectDisplayName,
+      });
+      await selectWorkspaceIsolation(page, "local");
+      await page.getByRole("button", { name: "Start dictation" }).click();
+      await harness.waitForAudio();
+      await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+      const input = composerLocator(page);
+      await expect(input).toHaveValue("Open NovaForge and ask PixelNest.");
+      const first = page.getByRole("button", { name: "Restore Nova Forge instead of NovaForge" });
+      const second = page.getByRole("button", { name: "Restore Pixel Nast instead of PixelNest" });
+      for (const [width, height] of [
+        [1440, 900],
+        [375, 812],
+        [844, 390],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await expect(input).toHaveValue("Open NovaForge and ask PixelNest.");
+        await expect(first).toBeVisible();
+        await expect(second).toBeVisible();
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        });
+        const bounds = [];
+        for (const control of [first, second]) {
+          const rect = await control.boundingBox({ timeout: 5000 });
+          if (!rect) throw new Error("Missing name control");
+          expect(rect.height).toBeGreaterThanOrEqual(48);
+          expect(rect.width).toBeGreaterThanOrEqual(48);
+          expect(rect.x).toBeGreaterThanOrEqual(0);
+          expect(rect.x + rect.width).toBeLessThanOrEqual(width);
+          expect(rect.y).toBeGreaterThanOrEqual(0);
+          expect(rect.y + rect.height).toBeLessThanOrEqual(height);
+          expect(
+            await control.evaluate(
+              (el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth,
+            ),
+          ).toBe(true);
+          bounds.push(rect);
+        }
+        expect(bounds[0].x + bounds[0].width).toBeLessThanOrEqual(bounds[1].x);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+          width,
+        );
+        console.log(theme, width, bounds);
+        await page.screenshot({ path: info.outputPath(`composer-${theme}-${width}.png`) });
+      }
+      await first.click();
+      await expect(input).toHaveValue("Open Nova Forge and ask PixelNest.");
+      await second.click();
+      await expect(input).toHaveValue("Open Nova Forge and ask Pixel Nast.");
+      await expect(second).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+}

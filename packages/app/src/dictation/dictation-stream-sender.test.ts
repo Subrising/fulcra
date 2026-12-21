@@ -108,6 +108,31 @@ const promiseOutcome = async <T>(promise: Promise<T>, timeoutMs: number) => {
 };
 
 describe("DictationStreamSender", () => {
+  it("retains early audio while the host takes 12.3 seconds to acknowledge start", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeDaemonClient();
+      client.startDictationStream = () => new Promise((resolve) => setTimeout(resolve, 12300));
+      const sender = new DictationStreamSender({
+        client,
+        format: "audio/pcm",
+        createDictationId: () => "delayed",
+      });
+      const start = sender.restartStream("start");
+      sender.enqueueSegment("first");
+      await vi.advanceTimersByTimeAsync(12299);
+      sender.enqueueSegment("second");
+      expect(client.chunks).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await start;
+      expect(client.chunks.map(({ seq, audio }) => [seq, audio])).toEqual([
+        [0, "first"],
+        [1, "second"],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("enqueues segments and sends them after stream start", async () => {
     const client = new FakeDaemonClient();
     const ids = ["d1"];
