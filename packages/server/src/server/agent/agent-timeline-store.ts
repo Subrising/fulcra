@@ -29,6 +29,7 @@ function cloneRow<T extends AgentTimelineRow>(row: T): T {
 }
 
 export class InMemoryAgentTimelineStore {
+  constructor(private readonly paged = false) {}
   private readonly states = new Map<string, AgentTimelineState>();
 
   has(agentId: string): boolean {
@@ -41,11 +42,11 @@ export class InMemoryAgentTimelineStore {
       ? options.rows.map(cloneRow)
       : this.buildRowsFromItems(options?.items ?? [], options?.nextSeq ?? 1, timestamp);
     const nextSeq = rows.reduce((next, row) => Math.max(next, row.seq + 1), options?.nextSeq ?? 1);
-    const projection = new TimelineProjection(rows);
+    const projection = new TimelineProjection(rows, this.paged);
     this.states.set(agentId, {
       epoch: options?.epoch ?? randomUUID(),
       projection,
-      minSeq: projection.getRows()[0]?.seqStart ?? 0,
+      minSeq: projection.getFirstSeq(),
       nextSeq,
     });
   }
@@ -104,7 +105,7 @@ export class InMemoryAgentTimelineStore {
     const turn = options?.turn;
     const projection = turn
       ? new TimelineProjection(
-          state.projection.getRows().filter((row) => isSeqInTurn(turn, row.seqStart)),
+          state.projection.getRows(turn).filter((row) => isSeqInTurn(turn, row.seqStart)),
         )
       : state.projection;
     const window = { minSeq: state.minSeq, maxSeq: state.nextSeq - 1, nextSeq: state.nextSeq };
@@ -165,6 +166,10 @@ export class InMemoryAgentTimelineStore {
   getLastItem(agentId: string): AgentTimelineItem | null {
     const state = this.requireState(agentId);
     return state.projection.getLastItem(state.nextSeq - 1);
+  }
+
+  getLastAssistantRanges(agentId: string) {
+    return this.requireState(agentId).projection.getLastAssistantRow()?.sourceSeqRanges;
   }
 
   getLastAssistantMessage(agentId: string): string | null {

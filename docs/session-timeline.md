@@ -33,9 +33,14 @@ working directory, and rebuilds from the journal whenever they differ, so deleti
 nothing. The working directory itself comes from the agent record, or from `retained.json` once the
 agent is deleted, never from the cache.
 
-History loading reads JSONL one record at a time. The journal cache keeps byte locations and
-compact projection and file-index facts. Page reads load only contributing records from disk.
-The original journal remains authoritative. Active sessions can still keep their displayed timeline.
+History loading reads JSONL one record at a time. The cache groups row locations and display metadata
+into pages of 256 entries each. It keeps the last two pages open and compresses older pages in memory.
+Each list can also open one older page for a cursor or a late tool update. This limits the number of
+objects that garbage collection must visit in a long chat. The turn and file index stays in memory.
+
+A display row can cover several source records. The daemon keeps their sequence ranges in numeric
+arrays and reads only the contributing records from disk. An update replaces the cached row at its
+original position. The journal remains authoritative. Active sessions can still keep their displayed timeline.
 
 A tail fetch or a `before` page (no turn, limit 1 to 1,000) of an unloaded journal of 1 MiB or
 more does not open the journal: it reads records backward from the end of the last segment, at
@@ -64,7 +69,7 @@ Live agents pin journal metadata until their runtime closes. Pending operations 
 Unused journal metadata has a shared 128 MiB cache allowance. Eviction removes memory, never a history file.
 Closing a durable runtime also releases its duplicate parent timeline. Closed pages read the journal.
 An unused index larger than that allowance is rebuilt on its next access. Active timeline payloads still need memory.
-The cache charge includes projection and turn-index overhead. A small-row calibration checks it against retained heap.
+The cache charge estimates space for rows, projection and the turn index. Compressed pages also use memory outside the JavaScript heap.
 
 Each full load logs `history.load` at info level with its source, boundary, input bytes, heap use, and heap limit.
 Small page materialisations use debug level. `journalCacheBytes` includes live pins and unused metadata charges.
