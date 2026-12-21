@@ -1,5 +1,10 @@
 // Synthetic DOM adapter for component behavior tests. This is not a Paseo/phone UI test.
 import React from "react";
+// For you only: pictures and links.
+export const Image = Object.assign(() => null, {
+  getSize: (_url, ok) => ok(16, 9),
+});
+export const openExternalUrl = async () => {};
 export const useWindowDimensions = () => ({ width: 1440, height: 900, scale: 1, fontScale: 1 });
 export const calls = [];
 export const scrollCalls = [];

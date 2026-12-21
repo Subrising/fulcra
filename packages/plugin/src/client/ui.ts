@@ -201,6 +201,19 @@ export interface AgentQuestionsProps {
 /** Optional: hosts before the agent-questions seam do not provide it, so check it is a function before use. */
 export declare const AgentQuestions: ComponentType<AgentQuestionsProps> | undefined;
 
+/** The app's own dictation behind one button. The spoken text goes to `onText`. */
+export interface DictationButtonProps {
+  serverId: string;
+  disabled?: boolean;
+  onText(text: string): void;
+}
+/** Optional: hosts before the for-you seam do not provide it, so check it is a function before use. */
+export declare const DictationButton: ComponentType<DictationButtonProps> | undefined;
+/** Text storage on this device that survives a restart of the app. Optional, like DictationButton. */
+export declare const deviceStorage:
+  | { get(key: string): Promise<string | null>; set(key: string, value: string): Promise<void> }
+  | undefined;
+
 /** Paseo's loading state. Fills the panel; the panel decides when to show it. */
 export declare const Loading: ComponentType;
 

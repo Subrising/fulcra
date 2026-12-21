@@ -12,6 +12,7 @@ export { ExternalLink } from "@/components/ui/external-link";
 
 export { SidebarRow, SidebarSeparator } from "@/plugins/sidebar-items/kit";
 export { AgentQuestions } from "@/plugins/agent-questions";
+export { DictationButton, deviceStorage } from "@/plugins/for-you-seams";
 
 export { DocumentFrame } from "@/file-panels/document-frame";
 

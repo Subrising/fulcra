@@ -5,7 +5,6 @@ export type PillarKey =
   | "today"
   | "organisation"
   | "team"
-  | "inbox"
   | "changes"
   | "environments"
   | "sessions"
@@ -18,12 +17,10 @@ export interface Pillar {
   legacyKey: string | null;
 }
 export const PILLARS: readonly Pillar[] = Object.freeze([
-  // The front door: what finished, what needs you, what is running and each project's story. Opens first.
-  { key: "today", label: "Home", ready: true, legacyKey: null },
+  // The first screen: one question at a time, then what finished. It replaced Home and Inbox, so it keeps both ids.
+  { key: "today", label: "For you", ready: true, legacyKey: "inbox" },
   { key: "organisation", label: "Projects", ready: true, legacyKey: null },
   { key: "team", label: "Team", ready: true, legacyKey: null },
-  // J0-8: J3's Inbox (InboxSurface). Its keys match J3's tab, so J3's test ids keep working.
-  { key: "inbox", label: "Inbox", ready: true, legacyKey: null },
   { key: "changes", label: "Changes & impact", ready: true, legacyKey: null },
   // Changes lists project pull requests and opens the app-owned Architecture map comparison.
   { key: "environments", label: "Environments", ready: true, legacyKey: null },

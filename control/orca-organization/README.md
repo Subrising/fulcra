@@ -18,11 +18,11 @@ map and as a list. Manage a task from here.
 
 Status: in this release. See [Organisation in detail](#organisation-in-detail) below.
 
-### Inbox
+### For you
 
-One list of the decisions, approvals and held messages that need you, with a daily digest. Answer on any device.
+The first screen: one question at a time, with something to see or hear, and large answers. Then what finished, and one search field. It replaced Home and Inbox.
 
-Status: in this release. See [Inbox, channels and devices](#inbox-channels-and-devices) below.
+Status: draft. See [For you in detail](#for-you-in-detail) below.
 
 ### Changes
 
@@ -275,11 +275,43 @@ deploys, a session's plan on Home and a rollback on a local k3d cluster, taking 
 Disconnecting forgets an environment and its Keychain item. It never deletes a cluster; remove a local one with
 `k3d cluster delete fulcra-<name>`.
 
+## For you in detail
+
+The first line says what waits: "6 things need you. About 9 minutes." Under it is one card. An answer moves on at once, and **Undo** stays for 8 seconds. After that time the answer goes to the session that asked.
+
+**What a card is.** A question a person can answer in seconds. `shared/for-you/card.mjs` holds the contract and the gate. The gate refuses codes, paths, long text and short forms that are not explained, and it says why.
+
+| Kind     | Use it for                                               |
+| -------- | -------------------------------------------------------- |
+| `pick`   | 2 to 4 things to see or hear. "Neither" is always there. |
+| `review` | One thing to judge. **Mark this moment** keeps the time. |
+| `decide` | A choice with nothing to look at.                        |
+| `do`     | Something only the person can do.                        |
+
+Two rules for the writer of a card:
+
+- Set `later: true` when the question can wait. It is not in the first line, and it shows only after the person asks for it.
+- Start the result of an answer with "Say" or "Mark" when it needs words. That answer opens the text field.
+
+**Asking.** Run `fulcra ask-david --file card.json`. The file has one card or a list. If one card is refused, no card is saved, and each reason is printed. `fulcra ask` is another command.
+
+**Where it is kept.** Cards are files in `for-you/cards` in the state folder. Answers go to `for-you/answers.jsonl` before anything is sent. An answer that cannot reach the host stays on the device and shows as waiting.
+
+**Delivery.** Nothing runs in the background: a plugin can call the host only while the app is asking it something. The app asks for delivery after an answer, and the host waits for the end of the undo time itself, so a locked phone does not stop it. If the owner session is busy or closed, the answer goes at the next open. A send with no clear result is never sent again; the screen says "may not have arrived".
+
+**Decisions and held messages** from the controller show as cards through one adapter in `server/for-you/service.ts`. An approval that needs a paired device is counted and not shown.
+
+**Not yet:** the phone app has no video or sound player, so it offers a link there. The browser and the desktop app play in place.
+
+Check the screen with `node verify-for-you-screens.mjs <tooling dir> <output dir>`.
+
 ## Inbox, channels and devices
 
 ### Inbox
 
-The **Inbox** tab is the one place where your work waits for you. It has four groups:
+For you replaced the Inbox tab. The code is still here, with no tab, until the change is accepted. The controller parts below still work, and For you uses them.
+
+The Inbox had four groups:
 
 - **Decisions.** A question a project needs you to answer.
 - **Approvals.** A yes or no before something runs.

@@ -67,6 +67,16 @@ import {
 } from "./shared/cc/decision";
 import { createInbox, outcomeDirectory } from "./server/inbox";
 import {
+  forYouAnswerRpc,
+  forYouAskRpc,
+  forYouDeliverRpc,
+  forYouFinishedRpc,
+  forYouListRpc,
+  forYouUndoRpc,
+} from "./shared/for-you/rpc";
+import { createForYou } from "./server/for-you/service";
+import { createForYouStore } from "./server/for-you/store.mjs";
+import {
   environmentsRpc,
   environmentProposeRpc,
   promotionCreateRpc,
@@ -877,6 +887,28 @@ export default function contribute(
     outcomes: outcomeDirectory(OUTCOME_ROOT, readOutcome),
     allowed: allowedOutcome,
   });
+  // For you: the first screen. Its cards and its answer log live in the Command Centre home (server/for-you).
+  const forYou = createForYou({
+    store: createForYouStore({ root: () => stateRoot() }),
+    inbox,
+    call: localCall,
+    projects: () => {
+      projects ??= singleFlight(() => readProjects());
+      return projects();
+    },
+    sessions: async (paseo) =>
+      (await listAgents(paseo, 8000)).entries.flatMap(({ agent }: any) =>
+        agent?.id && agent.title
+          ? [{ id: agent.id, title: String(agent.title), at: agent.updatedAt ?? null }]
+          : [],
+      ),
+  });
+  handleRead(forYouListRpc, () => gated(() => forYou.list()));
+  handleRead(forYouFinishedRpc, (_input, { paseo }) => gated(() => forYou.finished(paseo)));
+  handle(forYouAnswerRpc, (input) => gated(() => forYou.answer(input)));
+  handle(forYouUndoRpc, (input) => gated(() => forYou.undo(input.id)));
+  handle(forYouDeliverRpc, (_input, { paseo }) => gated(() => forYou.deliver(paseo)));
+  handle(forYouAskRpc, (input) => gated(() => forYou.ask(input.cards)));
   handleRead(inboxRpc, () => gated(() => inbox.inbox()));
   handleRead(decisionRpc, (input) => gated(() => inbox.decision(input)));
   handle(decisionChooseRpc, (input) => gated(() => inbox.choose(input)));

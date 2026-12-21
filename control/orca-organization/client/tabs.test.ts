@@ -16,10 +16,9 @@ test("the Command Centre tabs are in the agreed order, and only ready ones are s
   assert.deepEqual(
     PILLARS.map((p) => p.label),
     [
-      "Home",
+      "For you",
       "Projects",
       "Team",
-      "Inbox",
       "Changes & impact",
       "Environments",
       "Sessions",
@@ -27,7 +26,7 @@ test("the Command Centre tabs are in the agreed order, and only ready ones are s
       "Settings",
     ],
   );
-  // J0-8: the Inbox is J3's and ready; Settings holds Devices and Channels. C1: Environments (J8) is ready too.
+  // For you replaced Home and Inbox. Settings holds Devices and Channels. C1: Environments (J8) is ready too.
   // WL (worktree lifecycle, d6cd5164): Settings leads with the Clean-up view.
   assert.deepEqual(
     readyPillars().map((p) => p.key),
@@ -35,7 +34,6 @@ test("the Command Centre tabs are in the agreed order, and only ready ones are s
       "today",
       "organisation",
       "team",
-      "inbox",
       "changes",
       "environments",
       "sessions",
@@ -48,7 +46,7 @@ test("the Command Centre tabs are in the agreed order, and only ready ones are s
     ["accounts", "cleanup", "devices", "channels"],
   ); // update-7: Accounts & models
   assert.deepEqual(
-    readyPillars([{ key: "inbox", label: "Inbox", ready: false, legacyKey: null }]),
+    readyPillars([{ key: "trackers", label: "Trackers", ready: false, legacyKey: null }]),
     [],
     "an unfinished tab is hidden, not a placeholder",
   );
@@ -84,11 +82,11 @@ test("every earlier tab id survives the regroup, and the new ones follow the sam
 test("task-first primary navigation preserves every extra route behind More", () => {
   assert.deepEqual(
     primaryPillars().map((p) => p.label),
-    ["Home", "Projects", "Team", "Changes & impact", "Settings"],
+    ["For you", "Projects", "Team", "Changes & impact", "Settings"],
   );
   assert.deepEqual(
     extraPillars().map((p) => p.key),
-    ["inbox", "environments", "sessions", "trackers"],
+    ["environments", "sessions", "trackers"],
   );
   assert.deepEqual(
     new Set([...primaryPillars(), ...extraPillars()].map((p) => p.key)),
