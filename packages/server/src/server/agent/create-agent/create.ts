@@ -54,6 +54,7 @@ export interface CreateAgentFromSessionInput {
   workspaceId: string;
   initialPrompt?: string;
   source?: AgentPromptSource;
+  fromComposer?: boolean;
   clientMessageId?: string;
   outputSchema?: Record<string, unknown>;
   images?: Array<{ data: string; mimeType: string }>;
@@ -274,6 +275,7 @@ async function resolveSessionCreateAgent(
     input.outputSchema || clientMessageId
       ? {
           ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+          ...(input.fromComposer && !input.source ? { promptOrigin: "owner" as const } : {}),
           ...(clientMessageId ? { clientMessageId } : {}),
         }
       : undefined;

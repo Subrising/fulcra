@@ -53,6 +53,7 @@ export interface ComposerSendClient {
     text: string,
     options: {
       messageId: string;
+      fromComposer: true;
       activeTurnBehavior?: ActiveTurnBehavior;
       images: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
@@ -209,6 +210,7 @@ export async function dispatchComposerAgentMessage(
   });
   const clientMessageId = generateMessageId();
   const userMessage = createUserMessage({
+    promptOrigin: "owner",
     clientMessageId,
     text: input.text,
     timestamp: new Date(),
@@ -222,6 +224,7 @@ export async function dispatchComposerAgentMessage(
   try {
     const imagesData = await input.encodeImages(wirePayload.images);
     await input.client.sendAgentMessage(input.agentId, input.text, {
+      fromComposer: true,
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       images: imagesData ?? [],

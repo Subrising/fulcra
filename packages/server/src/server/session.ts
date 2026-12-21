@@ -6017,6 +6017,7 @@ export class Session {
             source: msg.callerAgentId
               ? { kind: "agent-message", agentId: msg.callerAgentId }
               : undefined,
+            fromComposer: msg.fromComposer,
             clientMessageId,
             outputSchema,
             images,
@@ -10313,6 +10314,7 @@ export class Session {
           logger: this.sessionLogger,
         }).enqueue(agentId, {
           text: msg.text,
+          fromComposer: msg.fromComposer,
           fromScript: msg.fromScript,
           images: msg.images,
           attachments: msg.attachments,
@@ -10409,6 +10411,7 @@ export class Session {
           agentId,
           {
             text: msg.text,
+            fromComposer: msg.fromComposer,
             fromScript: msg.fromScript,
             images: msg.images,
             attachments: msg.attachments,
@@ -10436,6 +10439,7 @@ export class Session {
           agentId,
           {
             text: msg.text,
+            fromComposer: msg.fromComposer,
             fromScript: msg.fromScript,
             images: msg.images,
             attachments: msg.attachments,
@@ -10737,6 +10741,7 @@ export class Session {
           agentId,
           {
             text: msg.text,
+            fromComposer: msg.fromComposer,
             fromScript: msg.fromScript,
             images: msg.images,
             attachments: msg.attachments,

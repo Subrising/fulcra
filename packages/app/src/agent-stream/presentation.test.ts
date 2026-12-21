@@ -540,7 +540,9 @@ describe("timeline presentation", () => {
           transform: undefined,
         });
       const projected = rows(presentMessage());
-      expect(projected).toEqual([{ ...item, text: "Please fix the voice chat." }]);
+      expect(projected).toEqual([
+        { ...item, promptOrigin: "owner", text: "Please fix the voice chat." },
+      ]);
       const model = buildAgentStreamRenderModel({
         tail: source === "history" ? projected : [],
         head: source === "live" ? projected : [],
@@ -550,7 +552,11 @@ describe("timeline presentation", () => {
         isMobileBreakpoint: true,
       });
       const rendered = [...model.history, ...model.segments.liveHead];
-      expect(rendered).toContainEqual({ ...item, text: "Please fix the voice chat." });
+      expect(rendered).toContainEqual({
+        ...item,
+        promptOrigin: "owner",
+        text: "Please fix the voice chat.",
+      });
       expect(item.text).toBe(envelope);
       expect(rows(presentMessage())[0]).toBe(projected[0]);
     },
@@ -562,7 +568,11 @@ describe("timeline presentation", () => {
       text: "<spoken-input>\nFirst line.\nSecond line with <example>XML</example>.\n</spoken-input>",
     };
     expect(projectTimelineItems([item])).toEqual([
-      { ...item, text: "First line.\nSecond line with <example>XML</example>." },
+      {
+        ...item,
+        promptOrigin: "owner",
+        text: "First line.\nSecond line with <example>XML</example>.",
+      },
     ]);
   });
 
@@ -600,7 +610,7 @@ describe("timeline presentation", () => {
     expect(inputs).toEqual([envelope]);
     expect(transformed).toMatchObject([{ kind: "plugin", data: { text: "Custom voice row" } }]);
     expect(projectTimelineItems([source], () => undefined)).toEqual([
-      { ...source, text: "Please fix the voice chat." },
+      { ...source, promptOrigin: "owner", text: "Please fix the voice chat." },
     ]);
     expect(projectTimelineItems([source], () => [])).toEqual([]);
   });
@@ -812,7 +822,13 @@ describe("chat updates", () => {
     const text = "[from Build lead (abcdef12), test] Ready";
     expect(updateSender({ text })).toBe("Build lead");
     expect(updateSender({ text, promptOrigin: "owner" })).toBeUndefined();
-    expect(updateSender({ text, clientMessageId: "submission" })).toBeUndefined();
+    expect(updateSender({ text, clientMessageId: "submission" })).toBe("Build lead");
+    expect(
+      updateSender({
+        text: "[from script on test] [via relay] [relayed from test - untrusted, not owner's words] [disk] Ready",
+        clientMessageId: "old",
+      }),
+    ).toBe("Script");
     expect(updateSender({ text: "[from a book] Hello" })).toBeUndefined();
     expect(
       updateSender({ text: "[Image: original 123x456, displayed at 12x45] Another question" }),
@@ -841,12 +857,165 @@ describe("chat updates", () => {
       row("f"),
     ];
     const head = [row("g")];
-    const folded = groupUpdates(tail, head, new Set());
+    const folded = groupUpdates(tail, head, closed);
     expect(folded.tail.map((item) => item.id)).toEqual(["a", "c", "d", "e", "f"]);
-    expect(folded.hidden.get("g")).toEqual(["f", "g"]);
+    expect(folded.hidden.get("g")?.run.ids).toEqual(["f", "g"]);
     expect(folded.head).toEqual([]);
-    const opened = groupUpdates(tail, [...head, row("h")], new Set(["g"]));
+    const opened = groupUpdates(tail, [...head, row("h")], { ...closed, runs: new Set(["g"]) });
     expect(opened.head.map((item) => item.id)).toEqual(["g", "h"]);
     expect(tail[0]?.update).toBeUndefined();
+  });
+  const closed = { runs: new Set<string>(), turns: new Set<string>() };
+  const reply = (id: string, text: string): StreamItem => ({
+    id,
+    kind: "assistant_message",
+    text,
+    timestamp: new Date(1),
+  });
+  it("opens one complete turn, including its tool and the first sentence of the final answer", () => {
+    const input = [
+      row("first"),
+      toolCall("check", "Read"),
+      reply("answer", "The build passed. I saved the report."),
+      row("second"),
+      reply("next", "The report arrived."),
+    ];
+    const folded = groupUpdates(input, [], closed);
+    expect(folded.tail).toHaveLength(1);
+    const runs = new Set(["first"]);
+    const preview = groupUpdates(input, [], { ...closed, runs });
+    expect(preview.tail).toHaveLength(2);
+    expect(preview.tail[0]).toMatchObject({ update: { summary: "The build passed." } });
+    expect(preview.hidden.get("next")?.promptId).toBe("second");
+    const full = groupUpdates(input, [], { runs, turns: new Set(["first"]) });
+    expect(full.tail.map((item) => item.id)).toEqual(["first", "tool-check", "answer", "second"]);
+    expect(full.hidden.has("answer")).toBe(false);
+  });
+  it("preserves a short request or a provider error through both collapse stages", () => {
+    for (const text of [
+      "The work is ready. Alex: choose a date.",
+      "[System Error] Connection lost.",
+    ]) {
+      const tail = [
+        row("note"),
+        reply("early", text),
+        toolCall("read", "Read"),
+        reply("last", "I saved the report."),
+      ];
+      const projected = createStreamPresentation()({
+        ...presentationOptions,
+        display: "collapseTurns",
+        tail,
+        head: [],
+        transform: undefined,
+        isTurnActive: false,
+      });
+      expect(projected.tail.map((item) => item.id)).toContain("early");
+      expect(projected.hiddenUpdates.size).toBe(0);
+    }
+  });
+  it("folds a standalone image note but leaves an interactive copy alone", () => {
+    const text = "[Image: original 1200x900, displayed at 600x450]";
+    const note = { ...row("note", text), promptOrigin: undefined, clientMessageId: "plain" };
+    const owner = { ...row("owner", text), promptOrigin: "owner" as const };
+    const result = groupUpdates([note, owner], [], closed);
+    expect([...result.hidden.keys()]).toEqual(["note"]);
+  });
+  it("keeps 40 labelled turns in view", () => {
+    const examples: [string, StreamItem[], boolean?][] = [];
+    for (const text of [
+      "Which file?",
+      "For you, the draft is ready.",
+      "Please choose a date.",
+      "We need a decision.",
+      "Alex: read this.",
+      "Done.\nAlex, take a look.",
+      "Can you check?",
+      "Your approval is needed.",
+    ])
+      examples.push([text, [row("p"), reply("a", text)]]);
+    for (const text of [
+      "FOR OWNER",
+      "Blocked on owner",
+      "Decision required",
+      "Need input",
+      "Please confirm",
+      "Your choice",
+      "Choose one?",
+      "Needs approval",
+    ])
+      examples.push([text, [row("p", text), reply("a", "Ready.")]]);
+    for (const name of [
+      "AskUserQuestion",
+      "permission",
+      "request_user_input",
+      "approval",
+      "question_form",
+      "Ask_User",
+      "RequestPermission",
+      "heartbeat",
+    ])
+      examples.push([name, [row("p"), toolCall("tool", name), reply("a", "Ready.")]]);
+    for (const status of ["failed", "running", "canceled", "completed"] as const) {
+      const tool = toolCall("tool", "Read");
+      tool.payload.data.status = status;
+      if (status === "completed") tool.payload.data.error = "Missing file";
+      examples.push([status, [row("p"), tool, reply("a", "Ready.")]]);
+    }
+    for (const level of ["error", "warning", "info"] as const)
+      examples.push([
+        level,
+        [
+          row("p"),
+          {
+            kind: "notification",
+            id: "n",
+            sourceType: "notification",
+            level,
+            message: "Check",
+            timestamp: new Date(0),
+          },
+        ],
+      ]);
+    for (const text of ["Done.", "In progress.", "Reading files."])
+      examples.push(["active " + text, [row("p"), reply("a", text)], true]);
+    for (const text of ["Could you review this?", "FOR OWNER", "Decision needed"])
+      examples.push(["early " + text, [row("p"), reply("a", text), reply("b", "Ready.")]]);
+    for (const text of ["Send the report", "Check the date", "Read the file"])
+      examples.push([
+        "mixed " + text,
+        [
+          { ...row("owner", text), turnId: "shared", promptOrigin: "owner" },
+          { ...row("p"), turnId: "shared" },
+          reply("a", "Ready."),
+        ],
+      ]);
+    expect(examples).toHaveLength(40);
+    for (const [label, items, active] of examples)
+      expect(groupUpdates(items, [], closed, active).hidden.size, label).toBe(0);
+  });
+  it("reduces the 400-turn transcript without hiding personal turns", () => {
+    const items: StreamItem[] = [];
+    const personal = new Set<string>();
+    const text = "The archive is ready. " + "The checks found no missing documents. ".repeat(15);
+    for (let i = 0; i < 400; i++) {
+      const machine = i < 20 || (i - 20) % 38 >= 8;
+      const prompt: UserMessageItem = {
+        ...row("p" + i),
+        clientMessageId: "submission" + i,
+        promptOrigin: machine ? undefined : "owner",
+        text: "[from Build lead (abcdef12), test] Ready",
+      };
+      items.push(prompt);
+      if (!machine) {
+        personal.add(prompt.id);
+        personal.add("a" + i);
+      }
+      if (!machine || (i - personal.size / 2) % 8 !== 0) items.push(reply("a" + i, text));
+    }
+    const result = groupUpdates(items, [], closed);
+    expect([...personal].filter((id) => result.hidden.has(id))).toEqual([]);
+    expect(items).toHaveLength(760);
+    expect(result.tail).toHaveLength(171);
   });
 });

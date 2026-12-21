@@ -48,16 +48,21 @@ import { tellSenderUndelivered } from "./undelivered-notice.js";
 const IDENTICAL_RESEND_MS = 10 * 60_000;
 
 export function promptOrigin(
-  request: Pick<z.infer<typeof SendAgentMessageRequestSchema>, "sender" | "fromScript">,
+  request: Pick<
+    z.infer<typeof SendAgentMessageRequestSchema>,
+    "sender" | "fromScript" | "fromComposer"
+  >,
 ) {
   if (request.sender) return "agent";
-  return request.fromScript ? "script" : "owner";
+  if (request.fromScript) return "script";
+  return request.fromComposer ? "owner" : undefined;
 }
 const RequestSchema = SendAgentMessageRequestSchema.pick({
   text: true,
   images: true,
   attachments: true,
   messageId: true,
+  fromComposer: true,
   fromScript: true,
   sender: true,
 }).extend({
@@ -1277,7 +1282,7 @@ function selectQueuedBatch(waiting: Record[]): Record[] {
   const firstDifferentMode = waiting.findIndex(
     (r) =>
       r.request.sessionMode !== waiting[0]!.request.sessionMode ||
-      Boolean(r.request.fromScript) !== Boolean(waiting[0]!.request.fromScript) ||
+      promptOrigin(r.request) !== promptOrigin(waiting[0]!.request) ||
       Boolean(r.request.sender) !== Boolean(waiting[0]!.request.sender),
   );
   const sameSender = (record: Record) =>
@@ -1288,6 +1293,7 @@ function selectQueuedBatch(waiting: Record[]): Record[] {
         (record) =>
           record.request.pauseNotice &&
           sameSender(record) &&
+          promptOrigin(record.request) === promptOrigin(waiting[0]!.request) &&
           record.request.sessionMode === waiting[0]!.request.sessionMode,
       )
     : ordinary;

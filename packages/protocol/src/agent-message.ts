@@ -15,7 +15,7 @@ export type AgentMessage = z.infer<typeof AgentMessageSchema>;
 
 export type PromptOrigin = "owner" | "agent" | "script";
 
-// Only imported history lacks both a submission id and a recorded origin.
+// Submission IDs reconcile echoes. Both interactive clients and scripts use them.
 export function updateSender(item: {
   text: string;
   promptOrigin?: PromptOrigin;
@@ -26,17 +26,17 @@ export function updateSender(item: {
   if (item.sender || item.promptOrigin === "agent") return item.sender?.title || "Agent";
   if (item.promptOrigin === "script") return "Script";
   if (item.clientMessageId?.startsWith("paseo-notify:")) return "Agent";
-  if (item.clientMessageId) return;
-  const text = item.text;
-  const agent = /^\[from ([^\]\n]+?) \([\da-f]{8}\), [^\]\n]+\] /i.exec(text);
+
+  const text = item.text.trim();
+  const agent = /^\[from ([^\]\n]+?) \([\da-f]{8}\), [^\]\n]+\]\s+/i.exec(text);
   if (agent) return agent[1];
   if (
-    /^\[from script on [^\]\n]+\] \[relayed from [^\]\n]+ - untrusted, not [^\]\n]+ words\] /.test(
+    /^\[from script on [^\]\n]+\]\s+(?:\[[^\]\n]+\]\s+)*\[relayed from [^\]\n]+ - untrusted, not [^\]\n]+ words\]\s+/i.test(
       text,
     )
   )
     return "Script";
-  if (/^\[notice forwarded from host [^,\n]+, session [^\]\n]+\] /.test(text))
+  if (/^\[notice forwarded from host [^,\n]+, session [^\]\n]+\]\s+/.test(text))
     return "Forwarded notice";
   if (
     /^Fulcra (?:update to version \d+\.\d+\.\d+ starts in five minutes|restart done, version \d+\.\d+\.\d+)\.(?: |$)/.test(

@@ -68,7 +68,7 @@ import {
   useExpandedToolCallGroups,
 } from "@/tool-calls/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
-import { groupUpdates } from "./quiet";
+import type { UpdateRow, UpdateRun, UpdateState } from "./quiet";
 import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
@@ -364,7 +364,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [pendingMessageSubmissions],
     );
     const isMobile = useIsCompactFormFactor();
-    const shortWindow = useWindowDimensions().height < 480;
+
     const streamRenderStrategy = useMemo(
       () =>
         resolveStreamRenderStrategy({
@@ -532,7 +532,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     const presentStream = useMemo(() => createStreamPresentation(), []);
-    const rawPresentation = useMemo(
+    const { updates, reserveJumpSpace, toggleUpdates } = useUpdateControls(agentId, viewportRef);
+    const expandedHosts = useMemo(
+      () =>
+        updates.turns.size
+          ? new Set([...expandedTurnHostIds, ...updates.turns])
+          : expandedTurnHostIds,
+      [expandedTurnHostIds, updates.turns],
+    );
+    const presentation = useMemo(
       () =>
         presentStream({
           tail: effectiveStreamItems,
@@ -540,7 +548,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           transform: transformTimelineItem,
           display: chatDisplay,
           autoExpandReasoning,
-          expandedTurnHostIds,
+          expandedTurnHostIds: expandedHosts,
+          updates,
+          hasPendingRequest: pendingPermissions.size > 0,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
         }),
@@ -551,13 +561,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         transformTimelineItem,
         chatDisplay,
         autoExpandReasoning,
-        expandedTurnHostIds,
+        expandedHosts,
+        updates,
+        pendingPermissions.size,
         isTurnActive,
         effectiveTurnPresentation.turnId,
       ],
     );
-    const { updates, toggleUpdates } = useGroupedUpdates(rawPresentation);
-    const presentation = { ...rawPresentation, ...updates };
+
     const {
       start: historyWindowStart,
       hasLocalHistory,
@@ -571,6 +582,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isLoadingOlder = remoteIsLoadingOlder;
     const hasOlder = hasLocalHistory || remoteHasOlder;
     const progressKey = `${remoteProgressKey ?? "local"}:${historyWindowStart}`;
+
+    // A whole first page can shrink to one update. There is then no scroll
+    // gesture to request the preceding page. Fetch one page for context.
+    const contextPage = useRef<string | null>(null);
+    useEffect(() => {
+      if (!isActive || !remoteHasOlder || remoteIsLoadingOlder || contextPage.current === agentId)
+        return;
+      const first = presentation.tail[0];
+      if (
+        presentation.tail.length !== 1 ||
+        first?.kind !== "user_message" ||
+        !first.update?.run ||
+        first.update.run.open
+      )
+        return;
+      contextPage.current = agentId;
+      void loadRemoteOlder();
+    }, [
+      agentId,
+      isActive,
+      remoteHasOlder,
+      remoteIsLoadingOlder,
+      loadRemoteOlder,
+      presentation.tail,
+    ]);
 
     const baseRenderModel = useMemo(() => {
       return buildAgentStreamRenderModel({
@@ -623,14 +659,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       );
       return {
         has: (messageId: string) =>
-          !updates.hidden.has(messageId) &&
+          !presentation.hiddenUpdates.has(messageId) &&
           (mountedHistoryMessageIds.has(messageId) || liveHeadMessageIds.has(messageId)),
       };
-    }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds, updates.hidden]);
+    }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds, presentation.hiddenUpdates]);
     const revealUpdate = useStableEvent((id: string) => {
-      const ids = updates.hidden.get(id);
-      if (!ids) return revealLoadedHistory(id);
-      toggleUpdates(ids, true);
+      const target = presentation.hiddenUpdates.get(id);
+      if (!target) return revealLoadedHistory(id);
+      toggleUpdates(target.run.ids, true, target.promptId);
       return true;
     });
     const chatOutline = useChatOutline({
@@ -756,21 +792,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         );
         const run = item.update?.run;
         const content = item.update ? (
-          <View style={shortWindow ? stylesheet.shortUpdate : undefined}>
+          <View style={reserveJumpSpace ? stylesheet.updateGutter : undefined}>
             {run ? (
               <UpdateButton run={run} timestamp={item.timestamp} toggleUpdates={toggleUpdates} />
             ) : null}
             {!run || run.open ? (
-              <>
-                <Text style={stylesheet.updateSender}>{item.update.sender}</Text>
-                {message}
-              </>
+              <TurnPreview
+                update={item.update}
+                id={item.id}
+                timestamp={item.timestamp}
+                toggleUpdates={toggleUpdates}
+              />
             ) : null}
+            {item.update.full ? message : null}
           </View>
         ) : (
           message
         );
-        if (!collapsedTurn) {
+        if (!collapsedTurn || item.update) {
           return content;
         }
         return (
@@ -785,7 +824,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         client,
         getCollapsedTurn,
-        shortWindow,
+        reserveJumpSpace,
         toggleUpdates,
         pendingClientMessageIds,
         resolvedServerId,
@@ -1108,10 +1147,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const scrollToBottomContainerStyle = useMemo(
       () => [
         stylesheet.scrollToBottomContainer,
-        shortWindow && stylesheet.shortJump,
+        reserveJumpSpace && stylesheet.sideJump,
         { bottom: resolveBottomOverlayControlOffset(bottomOverlayControlClearance) },
       ],
-      [bottomOverlayControlClearance, shortWindow],
+      [bottomOverlayControlClearance, reserveJumpSpace],
     );
     const listEmptyComponent = useMemo(
       () =>
@@ -1781,49 +1820,85 @@ export function PermissionRequestCard({
   );
 }
 
-function useGroupedUpdates(rawPresentation: { tail: StreamItem[]; head: StreamItem[] }) {
-  const [expandedUpdates, setExpandedUpdates] = useState<ReadonlySet<string>>(new Set());
-  const toggleUpdates = useCallback((ids: string[], open: boolean) => {
-    setExpandedUpdates((previous) => {
-      const next = new Set(previous);
-      for (const id of ids) {
-        if (open) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
-  }, []);
-  // Keep mounted history stable while the assistant streams. Only a leading
-  // user message can extend the last run across the live boundary.
-  const joinsHistory = rawPresentation.head[0]?.kind === "user_message";
-  const groupedHead = joinsHistory ? rawPresentation.head : EMPTY_STREAM_HEAD;
-  const groupedHistory = useMemo(
-    () => groupUpdates(rawPresentation.tail, groupedHead, expandedUpdates),
-    [rawPresentation.tail, groupedHead, expandedUpdates],
+function useUpdateControls(
+  agentId: string,
+  viewportRef: React.RefObject<StreamViewportHandle | null>,
+) {
+  const shortWindow = useWindowDimensions().height < 480;
+  const [updates, setUpdates] = useState<UpdateState>(() => ({
+    runs: new Set(),
+    turns: new Set(),
+  }));
+  useEffect(() => {
+    setUpdates({ runs: new Set(), turns: new Set() });
+  }, [agentId]);
+  const reserveJumpSpace = shortWindow || updates.runs.size > 0;
+  const toggleUpdates = useCallback(
+    (ids: string[], open: boolean, turn?: string) => {
+      viewportRef.current?.holdReadingPosition();
+      setUpdates((previous) => {
+        const runs = new Set(previous.runs);
+        const turns = new Set(previous.turns);
+        for (const id of ids) {
+          if (open) runs.add(id);
+          else {
+            runs.delete(id);
+            turns.delete(id);
+          }
+        }
+        if (turn) {
+          if (open) turns.add(turn);
+          else turns.delete(turn);
+        }
+        return { runs, turns };
+      });
+    },
+    [viewportRef],
   );
-  const updates = useMemo(() => {
-    if (joinsHistory || !rawPresentation.head.some((item) => item.kind === "user_message"))
-      return {
-        ...groupedHistory,
-        head: joinsHistory ? groupedHistory.head : rawPresentation.head,
-      };
-    const live = groupUpdates([], rawPresentation.head, expandedUpdates);
-    return {
-      ...live,
-      tail: groupedHistory.tail,
-      hidden: new Map([...groupedHistory.hidden, ...live.hidden]),
-    };
-  }, [groupedHistory, joinsHistory, rawPresentation.head, expandedUpdates]);
-  return { updates, toggleUpdates };
+  return { updates, reserveJumpSpace, toggleUpdates };
+}
+type ToggleUpdates = (ids: string[], open: boolean, turn?: string) => void;
+function updateTime(date: Date) {
+  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+function TurnPreview({
+  update,
+  id,
+  timestamp,
+  toggleUpdates,
+}: {
+  update: UpdateRow;
+  id: string;
+  timestamp: Date;
+  toggleUpdates: ToggleUpdates;
+}) {
+  const onPress = useCallback(
+    () => toggleUpdates([], !update.full, id),
+    [toggleUpdates, id, update.full],
+  );
+  return (
+    <Pressable
+      testID="update-preview"
+      accessibilityRole="button"
+      aria-expanded={update.full}
+      style={stylesheet.updatePreview}
+      onPress={onPress}
+    >
+      <Text style={stylesheet.updateText}>
+        {update.sender} · {updateTime(timestamp)} ·{" "}
+        <Text style={stylesheet.updateSummary}>{update.summary}</Text>
+      </Text>
+    </Pressable>
+  );
 }
 function UpdateButton({
   run,
   timestamp,
   toggleUpdates,
 }: {
-  run: { ids: string[]; open: boolean };
+  run: UpdateRun;
   timestamp: Date;
-  toggleUpdates: (ids: string[], open: boolean) => void;
+  toggleUpdates: ToggleUpdates;
 }) {
   const onPress = useCallback(() => toggleUpdates(run.ids, !run.open), [run, toggleUpdates]);
   return (
@@ -1836,18 +1911,17 @@ function UpdateButton({
     >
       <Text style={stylesheet.updateText}>
         {run.open ? "Hide" : "Show"} {run.ids.length} {run.ids.length === 1 ? "update" : "updates"}{" "}
-        ·{" "}
-        {timestamp.toLocaleTimeString(undefined, {
-          hour: "2-digit",
-          minute: "2-digit",
-        })}
+        · {updateTime(timestamp)}
+        {run.ids.length > 1 && updateTime(run.end) !== updateTime(timestamp)
+          ? " to " + updateTime(run.end)
+          : ""}
       </Text>
     </Pressable>
   );
 }
 const stylesheet = StyleSheet.create((theme) => ({
-  shortJump: { alignItems: "flex-start" },
-  shortUpdate: { paddingLeft: 48 },
+  sideJump: { alignItems: "flex-start" },
+  updateGutter: { paddingLeft: 48 },
   updateButton: {
     minHeight: 48,
     minWidth: 48,
@@ -1855,11 +1929,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignSelf: "flex-start",
     maxWidth: "100%",
   },
-  updateSender: {
-    alignSelf: "flex-end",
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foregroundMuted,
+  updatePreview: {
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: "center",
+    paddingVertical: theme.spacing[2],
+    paddingLeft: theme.spacing[3],
   },
+  updateSummary: { color: theme.colors.foreground },
   updateText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   container: {
     flex: 1,

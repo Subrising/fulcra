@@ -1,3 +1,4 @@
+import { groupUpdates, type UpdateState, type HiddenUpdate } from "./quiet";
 import { isTurnBoundary } from "./turn-membership";
 import type { ChatDisplay } from "@/hooks/use-settings";
 import type { TimelineItemTransform } from "@/plugins/timeline/model";
@@ -14,6 +15,8 @@ import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
 import type { ReadingRowReplacements } from "./reading-anchor";
 
 interface PresentationInput {
+  updates?: UpdateState;
+  hasPendingRequest?: boolean;
   tail: StreamItem[];
   head: StreamItem[];
   transform: TimelineItemTransform | undefined;
@@ -28,6 +31,7 @@ interface PresentationInput {
 export interface StreamPresentation extends ToolCallDetailProjection {
   turns: Omit<TurnCollapse, "tail">;
   readingRowReplacements: ReadingRowReplacements;
+  hiddenUpdates: ReadonlyMap<string, HiddenUpdate>;
 }
 
 function groupedRowHosts(
@@ -66,11 +70,49 @@ export function createStreamPresentation() {
       /^\s*<spoken-input>([\s\S]*?)<\/spoken-input>(?:\s*<instruction>This message was spoken by the user\.[\s\S]*?<\/instruction>)?\s*$/.exec(
         item.text,
       );
-    const projected = spokenInput ? { ...item, text: spokenInput[1].trim() } : item;
+    const projected = spokenInput
+      ? { ...item, promptOrigin: "owner" as const, text: spokenInput[1].trim() }
+      : item;
     userMessageCache.set(item, projected);
     return projected;
   }
 
+  let previousQuiet:
+    | {
+        source: StreamItem[];
+        head: StreamItem[];
+        protected: boolean;
+        state: UpdateState;
+        active?: string | null;
+        result: ReturnType<typeof groupUpdates>;
+      }
+    | undefined;
+  const emptyState: UpdateState = { runs: new Set(), turns: new Set() };
+  const noHead: StreamItem[] = [];
+  function quietProjection(input: PresentationInput, head: StreamItem[]) {
+    // Do not walk the retained history on every streamed token.
+    const sourceHead = input.isTurnActive || !head.length ? noHead : head;
+    const protectLatest = Boolean(input.isTurnActive || input.hasPendingRequest);
+    const state = input.updates ?? emptyState;
+    if (
+      !previousQuiet ||
+      previousQuiet.source !== historyRows ||
+      previousQuiet.head !== sourceHead ||
+      previousQuiet.state !== state ||
+      previousQuiet.protected !== protectLatest ||
+      previousQuiet.active !== input.activeTurnId
+    ) {
+      previousQuiet = {
+        source: historyRows,
+        head: sourceHead,
+        protected: protectLatest,
+        state,
+        active: input.activeTurnId,
+        result: groupUpdates(historyRows, sourceHead, state, protectLatest, input.activeTurnId),
+      };
+    }
+    return previousQuiet.result;
+  }
   let historySource: StreamItem[] | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
@@ -107,7 +149,7 @@ export function createStreamPresentation() {
   function collapse(
     projection: ToolCallDetailProjection,
     input: PresentationInput,
-  ): Omit<StreamPresentation, "readingRowReplacements"> {
+  ): Omit<StreamPresentation, "readingRowReplacements" | "hiddenUpdates"> {
     if (input.display !== "collapseTurns") {
       return { ...projection, turns: NO_COLLAPSED_TURNS };
     }
@@ -176,23 +218,24 @@ export function createStreamPresentation() {
       const blocks = presentRows(item);
       head.push(...blocks);
     }
+    const quiet = quietProjection(input, head);
     if (
-      preparedTail !== historyRows ||
+      preparedTail !== quiet.tail ||
       preparedLevel !== level ||
       preparedAutoExpandReasoning !== input.autoExpandReasoning
     ) {
-      preparedHistory = prepareToolCallHistory(level, historyRows, input.autoExpandReasoning);
+      preparedHistory = prepareToolCallHistory(level, quiet.tail, input.autoExpandReasoning);
       historyGroupHosts = preparedHistory
         ? groupedRowHosts(preparedHistory.grouped.tail, preparedHistory.grouped.groupsByHostId)
         : new Map();
-      preparedTail = historyRows;
+      preparedTail = quiet.tail;
       preparedLevel = level;
       preparedAutoExpandReasoning = input.autoExpandReasoning;
     }
     const projection = projectToolCallDetailLevel({
       level,
-      tail: historyRows,
-      head,
+      tail: quiet.tail,
+      head: input.isTurnActive ? head : quiet.head,
       preparedHistory,
       isTurnActive: input.isTurnActive,
     });
@@ -207,8 +250,14 @@ export function createStreamPresentation() {
     const retainedGroupHosts = historyGroupHosts;
     return {
       ...result,
+      hiddenUpdates: quiet.hidden,
       readingRowReplacements: {
         get(id) {
+          const target = quiet.hidden.get(id);
+          if (target) {
+            const host = target.run.open ? target.promptId : target.run.ids[0];
+            return host === id ? undefined : host;
+          }
           if (result.turns.nestedItemIds.has(id)) return undefined;
           const groupHost = liveGroupHosts.get(id) ?? retainedGroupHosts.get(id) ?? id;
           return (

@@ -18,7 +18,7 @@ describe("requestWorkspaceDraftAgent", () => {
     const { client, createAgent } = fakeClient();
     await requestWorkspaceDraftAgent(client, { ...base, role: "implementation" });
     expect(createAgent).toHaveBeenCalledWith(
-      expect.objectContaining({ labels: { "fulcra.role": "implementation" } }),
+      expect.objectContaining({ fromComposer: true, labels: { "fulcra.role": "implementation" } }),
     );
   });
 
