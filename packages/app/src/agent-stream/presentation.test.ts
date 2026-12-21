@@ -1,4 +1,4 @@
-import { groupUpdates } from "./quiet";
+import { groupUpdates, updateLabel, updateTime } from "./quiet";
 import { updateSender } from "@getpaseo/protocol/agent-message";
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { runPluginClientBundle, type PluginClientRuntime } from "@/plugins/evaluate";
@@ -847,22 +847,38 @@ describe("chat updates", () => {
     ).toBe("Script");
     expect(updateSender({ ...row("a"), sender: { id: "source", title: "Build" } })).toBe("Build");
   });
-  it("folds at both ends, preserves requests and opens across a page boundary", () => {
-    const tail = [
-      row("a"),
-      row("b"),
-      row("c", "Decision needed"),
-      row("d", "FOR OWNER"),
-      row("e", "Blocked on owner"),
-      row("f"),
-    ];
-    const head = [row("g")];
+  it.each([
+    ["[from script on atlas] Archive complete.", "Script"],
+    ["[from script on atlas] [relayed from Cedar, not Quinn's words] Done.", "Script"],
+    [
+      "[Image: original 1x1, displayed at 1x1. Multiply coordinates by 1.9 to map to original image.]",
+      "Image service",
+    ],
+    ["[Image: source: /sample/report.png]", "Image service"],
+    ["From the Lantern lead (ab12cd34): Finished.", "Lantern lead"],
+    ["From Main with a report", undefined],
+    ["Quoted: From the Lantern lead (ab12cd34) Ready.", undefined],
+    ["[Image: source: /sample/report.png] What is this?", undefined],
+  ])("classifies a legacy header in %s", (text, label) => {
+    expect(updateSender({ text: text!, clientMessageId: "old" })).toBe(label);
+    expect(updateSender({ text: text!, promptOrigin: "owner" })).toBeUndefined();
+  });
+  it("joins silent and routine turns across pages regardless of prompt wording", () => {
+    const start = new Date(2026, 0, 1, 8, 12);
+    const end = new Date(2026, 0, 1, 9, 40);
+    const tail = [{ ...row("a", "Decision: For Quinn. Reply now?"), timestamp: start }];
+    const head = [{ ...row("b"), timestamp: end }, reply("answer", "No action is needed.")];
     const folded = groupUpdates(tail, head, closed);
-    expect(folded.tail.map((item) => item.id)).toEqual(["a", "c", "d", "e", "f"]);
-    expect(folded.hidden.get("g")?.run.ids).toEqual(["f", "g"]);
     expect(folded.head).toEqual([]);
-    const opened = groupUpdates(tail, [...head, row("h")], { ...closed, runs: new Set(["g"]) });
-    expect(opened.head.map((item) => item.id)).toEqual(["g", "h"]);
+    const run = folded.hidden.get("b")!.run!;
+    expect(run.ids).toEqual(["a", "b"]);
+    expect(updateLabel(start, run)).toContain(updateTime(start) + " to " + updateTime(end));
+    expect(updateLabel(start, { ...run, end: new Date(start.getTime() + 5000) })).not.toContain(
+      " to ",
+    );
+    const opened = groupUpdates(tail, head, { ...closed, runs: new Set(["b"]) });
+    expect(opened.tail[0]).toMatchObject({ update: { kind: "silent" } });
+    expect(opened.head[0]).toMatchObject({ update: { kind: "routine" } });
     expect(tail[0]?.update).toBeUndefined();
   });
   const closed = { runs: new Set<string>(), turns: new Set<string>() };
@@ -876,9 +892,9 @@ describe("chat updates", () => {
     const input = [
       row("first"),
       toolCall("check", "Read"),
-      reply("answer", "The build passed. I saved the report."),
+      reply("answer", "The build passed. No action needed."),
       row("second"),
-      reply("next", "The report arrived."),
+      reply("next", "Nothing is needed from you."),
     ];
     const folded = groupUpdates(input, [], closed);
     expect(folded.tail).toHaveLength(1);
@@ -911,7 +927,8 @@ describe("chat updates", () => {
         isTurnActive: false,
       });
       expect(projected.tail.map((item) => item.id)).toContain("early");
-      expect(projected.hiddenUpdates.size).toBe(0);
+      expect(projected.hiddenUpdates.has("early")).toBe(false);
+      expect(projected.hiddenUpdates.has("note")).toBe(!text.startsWith("[System Error]"));
     }
   });
   it("folds a standalone image note but leaves an interactive copy alone", () => {
@@ -921,30 +938,83 @@ describe("chat updates", () => {
     const result = groupUpdates([note, owner], [], closed);
     expect([...result.hidden.keys()]).toEqual(["note"]);
   });
-  it("keeps 40 labelled turns in view", () => {
-    const examples: [string, StreamItem[], boolean?][] = [];
+  it.each([
+    "No action needed",
+    "No action is needed",
+    "You do not need to do anything",
+    "You don't need to do anything",
+    "You don’t need to do anything",
+    "Nothing needed from you",
+    "Nothing is needed from you",
+    "Nothing for you",
+    "No action needed on the earlier decision",
+  ])("folds the marker %s", (marker) => {
+    const result = groupUpdates(
+      [row("p"), reply("a", "Saved. " + marker + ". All files match.")],
+      [],
+      closed,
+    );
+    expect(result.hidden.has("a")).toBe(true);
+  });
+  it.each([
+    "?",
+    "Reply",
+    "Urgent",
+    "Choose",
+    "Pick",
+    "Decide",
+    "Decision",
+    "Approve",
+    "Confirm",
+    "Tell me",
+    "Still open",
+    "Waiting for you",
+    "Your call",
+    "Your choice",
+    "Your approval",
+    "Your OK",
+    "Your yes",
+    "Your go",
+    "Your answer",
+    "Your input",
+    "Needs you",
+    "Needs your attention",
+    "Up to you",
+    "You must",
+    "You should",
+    "You can now",
+    "A or B",
+    "A, B or C",
+    "Failed",
+    "Failure",
+    "Blocked",
+    "Urgent, today: check the release. Reply A, B or C.",
+  ])("preserves news when a request follows the marker: %s", (sign) => {
+    const answer = reply("a", "No action needed. " + sign);
+    const result = groupUpdates([row("p"), answer], [], closed);
+    expect(result.tail[0]).toMatchObject({ update: { kind: "news", full: false } });
+    expect(result.tail[1]).toBe(answer);
+  });
+  it("opens only the news prompt and preserves all answers", () => {
+    const prompt = row("p", "Blocked: decide today.");
     for (const text of [
-      "Which file?",
-      "For you, the draft is ready.",
-      "Please choose a date.",
-      "We need a decision.",
-      "Alex: read this.",
-      "Done.\nAlex, take a look.",
-      "Can you check?",
-      "Your approval is needed.",
-    ])
-      examples.push([text, [row("p"), reply("a", text)]]);
-    for (const text of [
-      "FOR OWNER",
-      "Blocked on owner",
-      "Decision required",
-      "Need input",
-      "Please confirm",
-      "Your choice",
-      "Choose one?",
-      "Needs approval",
-    ])
-      examples.push([text, [row("p", text), reply("a", "Ready.")]]);
+      "The build is ready.",
+      "Choose one. Nothing for you.",
+      "x".repeat(200) + " No action needed.",
+      "No action needed?",
+    ]) {
+      const answer = reply("a", text);
+      const folded = groupUpdates([prompt, answer], [], closed);
+      expect(folded.tail[1]).toBe(answer);
+      expect(folded.hidden.has("p")).toBe(true);
+      const opened = groupUpdates([prompt, answer], [], { ...closed, turns: new Set(["p"]) });
+      expect(opened.tail[0]).toMatchObject({ update: { kind: "news", full: true } });
+      expect(opened.tail[1]).toBe(answer);
+    }
+  });
+  it("keeps protected turns intact and ignores individual tool retries", () => {
+    const prompt = row("p");
+    const done = reply("a", "No action needed.");
     for (const name of [
       "AskUserQuestion",
       "permission",
@@ -953,69 +1023,68 @@ describe("chat updates", () => {
       "question_form",
       "Ask_User",
       "RequestPermission",
-      "heartbeat",
-    ])
-      examples.push([name, [row("p"), toolCall("tool", name), reply("a", "Ready.")]]);
+    ]) {
+      const items = [prompt, toolCall("tool", name), done];
+      expect(groupUpdates(items, [], closed).tail).toEqual(items);
+    }
     for (const status of ["failed", "running", "canceled", "completed"] as const) {
       const tool = toolCall("tool", "Read");
       tool.payload.data.status = status;
-      if (status === "completed") tool.payload.data.error = "Missing file";
-      examples.push([status, [row("p"), tool, reply("a", "Ready.")]]);
+      tool.payload.data.error = "Retry";
+      expect(groupUpdates([prompt, tool, done], [], closed).hidden.has("a")).toBe(true);
     }
-    for (const level of ["error", "warning", "info"] as const)
-      examples.push([
-        level,
-        [
-          row("p"),
-          {
-            kind: "notification",
-            id: "n",
-            sourceType: "notification",
-            level,
-            message: "Check",
-            timestamp: new Date(0),
-          },
-        ],
-      ]);
-    for (const text of ["Done.", "In progress.", "Reading files."])
-      examples.push(["active " + text, [row("p"), reply("a", text)], true]);
-    for (const text of ["Could you review this?", "FOR OWNER", "Decision needed"])
-      examples.push(["early " + text, [row("p"), reply("a", text), reply("b", "Ready.")]]);
-    for (const text of ["Send the report", "Check the date", "Read the file"])
-      examples.push([
-        "mixed " + text,
-        [
-          { ...row("owner", text), turnId: "shared", promptOrigin: "owner" },
-          { ...row("p"), turnId: "shared" },
-          reply("a", "Ready."),
-        ],
-      ]);
-    expect(examples).toHaveLength(40);
-    for (const [label, items, active] of examples)
-      expect(groupUpdates(items, [], closed, active).hidden.size, label).toBe(0);
+    expect(groupUpdates([prompt, done], [], closed, true).tail).toEqual([prompt, done]);
+    const failed: StreamItem = {
+      kind: "notification",
+      id: "n",
+      sourceType: "error",
+      level: "error",
+      message: "Stopped",
+      timestamp: new Date(0),
+    };
+    expect(groupUpdates([prompt, failed], [], closed).tail).toEqual([prompt, failed]);
   });
-  it("reduces the 400-turn transcript without hiding personal turns", () => {
-    const items: StreamItem[] = [];
-    const personal = new Set<string>();
-    const text = "The archive is ready. " + "The checks found no missing documents. ".repeat(15);
-    for (let i = 0; i < 400; i++) {
-      const machine = i < 20 || (i - 20) % 38 >= 8;
+  it("keeps all personal and news answers in a 412-turn mix", () => {
+    const input: StreamItem[] = [];
+    const expected: StreamItem[] = [];
+    // Interleave the four groups with a fixed permutation.
+    for (let i = 0; i < 412; i++) {
+      const rank = (i * 73) % 412;
+      const owner = rank >= 334;
       const prompt: UserMessageItem = {
-        ...row("p" + i),
-        clientMessageId: "submission" + i,
-        promptOrigin: machine ? undefined : "owner",
-        text: "[from Build lead (abcdef12), test] Ready",
+        ...row("prompt" + i, "[from script on atlas] Check complete."),
+        clientMessageId: "submitted" + i,
+        promptOrigin: owner ? "owner" : undefined,
       };
-      items.push(prompt);
-      if (!machine) {
-        personal.add(prompt.id);
-        personal.add("a" + i);
-      }
-      if (!machine || (i - personal.size / 2) % 8 !== 0) items.push(reply("a" + i, text));
+      input.push(prompt);
+      if (owner) expected.push(prompt);
+      if (rank < 41) continue;
+      const answer = reply(
+        "answer" + i,
+        rank < 104 ? "No action needed." : "The new version is ready.",
+      );
+      input.push(answer);
+      if (rank >= 104) expected.push(answer);
     }
-    const result = groupUpdates(items, [], closed);
-    expect([...personal].filter((id) => result.hidden.has(id))).toEqual([]);
-    expect(items).toHaveLength(760);
-    expect(result.tail).toHaveLength(171);
+    const result = groupUpdates(input, [], closed);
+    expect(input).toHaveLength(783);
+    expect(expected).toHaveLength(386);
+    expect(
+      result.tail.filter(
+        (item) =>
+          item.kind === "assistant_message" || (item.kind === "user_message" && !item.update),
+      ),
+    ).toEqual(expected);
+    expect(
+      result.tail.filter((item) => item.kind === "user_message" && item.update?.kind === "news"),
+    ).toHaveLength(230);
+  });
+  it("preserves a mixed turn with a personal prompt and a shared turn ID", () => {
+    const input = [
+      { ...row("owner"), turnId: "shared", promptOrigin: "owner" as const },
+      { ...row("p"), turnId: "shared" },
+      reply("a", "Nothing for you."),
+    ];
+    expect(groupUpdates(input, [], closed).tail).toEqual(input);
   });
 });

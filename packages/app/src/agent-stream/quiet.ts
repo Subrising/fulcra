@@ -8,9 +8,10 @@ export interface UpdateRun {
 }
 
 export interface UpdateRow {
+  kind: "silent" | "routine" | "news";
   sender: string;
   run?: UpdateRun;
-  summary: string;
+  summary?: string;
   full: boolean;
 }
 
@@ -20,18 +21,42 @@ export interface UpdateState {
 }
 
 export interface HiddenUpdate {
-  run: UpdateRun;
+  run?: UpdateRun;
   promptId: string;
 }
 
-function needsReply(text: string) {
+const routineMarker =
+  /\b(?:no action (?:is )?needed|you (?:do not|don['’]t) need to do anything|nothing (?:is )?needed from you|nothing for you)\b/i;
+const requestSign =
+  /[?？]|\b(?:reply|urgent|choose|pick|decide|decision|approve|confirm|tell me|still open|waiting for you|your (?:call|choice|approval|ok|yes|go|answer|input)|needs (?:you|your)|up to you|you (?:must|should|can now)|a(?:,\s*b,?)? or [bc]|failed|failure|blocked)\b/i;
+
+function routineAnswer(text: string) {
+  const match = routineMarker.exec(text.slice(0, 200));
+  if (!match) return false;
+  // A marker sentence can mention a past decision. Never discard a question
+  // or a second clause that qualifies the marker.
+  const before = text.slice(0, match.index);
+  const after = text.slice(match.index + match[0].length);
+  const prefix = before.split(/[.!?？\n]/).at(-1)!;
+  const suffix = after.split(/[.!?？\n]/, 1)[0]!;
+  if (/\b(?:but|unless|except|until)\b|[;—]/i.test(suffix)) return false;
+  const remainder =
+    before.slice(0, before.length - prefix.length) + " " + after.slice(suffix.length);
+  return !requestSign.test(remainder.replace(/\s+/g, " "));
+}
+
+export function updateTime(date: Date) {
+  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+export function updateLabel(timestamp: Date, run: UpdateRun) {
+  const start = updateTime(timestamp);
+  const count = run.ids.length;
+  const sameMinute =
+    Math.floor(run.end.getTime() / 60000) === Math.floor(timestamp.getTime() / 60000);
+  const range = count > 1 && !sameMinute ? start + " to " + updateTime(run.end) : start;
   return (
-    /[?？]|\b(?:decision|blocked|for you|your (?:call|choice|approval|input)|please (?:choose|confirm|approve|decide)|needs? (?:your |\w+['’]s )?(?:approval|input)|failed|failure|permission required)\b/i.test(
-      text,
-    ) ||
-    /\b(?:FOR|For|for)\s+[A-Z][A-Za-z-]+\b|(?:^|\s)[A-Z][a-z]+:(?=\s|$)|(?:^|\n|[.!]\s+)\s*[*#>\s-]*[A-Z][a-z]+[:,]/.test(
-      text,
-    )
+    (run.open ? "Hide " : "Show ") + count + (count === 1 ? " update" : " updates") + " · " + range
   );
 }
 
@@ -43,15 +68,13 @@ function senderOf(prompt: StreamItem) {
 function safeRow(row: StreamItem) {
   switch (row.kind) {
     case "assistant_message":
-      return !row.text.startsWith("[System Error]") && !needsReply(row.text);
+      return !row.text.trimStart().startsWith("[System Error]");
     case "thought":
-      return row.status === "ready";
+      return true;
     case "tool_call": {
       const { data } = row.payload;
       const name = "name" in data ? data.name : data.toolName;
       return (
-        data.status === "completed" &&
-        data.error == null &&
         !/question|permission|approval|ask_user|request_user_input|heartbeat/i.test(name) &&
         !("agentMessage" in data && data.agentMessage) &&
         !("detail" in data && /question|permission|approval/.test(data.detail.type))
@@ -63,19 +86,25 @@ function safeRow(row: StreamItem) {
 }
 
 interface UpdateTurn {
+  kind: "silent" | "routine";
   prompt: UserMessageItem;
   rows: StreamItem[];
   sender: string;
   summary: string;
 }
 
-function summarize(rows: StreamItem[]) {
-  const answer = rows.findLast((row) => row.kind === "assistant_message" && row.text.trim());
-  if (answer?.kind !== "assistant_message") return "No reply";
-  const text = answer.text.trim().replace(/\s+/g, " ");
-  return text.match(/^.*?[.!](?=\s|$)/)?.[0] ?? text;
+function classify(rows: StreamItem[]) {
+  const answers = rows.filter((row) => row.kind === "assistant_message");
+  if (!answers.length) return { kind: "silent" as const, summary: "No reply" };
+  const text = answers[0]!.text;
+  if (answers.length !== 1 || !routineAnswer(text)) return { kind: "news" as const };
+  const line = text.trim().replace(/\s+/g, " ");
+  return { kind: "routine" as const, summary: line.match(/^.*?[.!](?=\s|$)/)?.[0] ?? line };
 }
 
+function protectedTurn(prompt: StreamItem, activeId: string | null | undefined, latest: boolean) {
+  return latest || Boolean(activeId && prompt.turnId === activeId);
+}
 function mixedTurn(all: StreamItem[], i: number, end: number, rows: StreamItem[]) {
   const prompt = all[i]!;
   return Boolean(
@@ -108,12 +137,12 @@ export function groupUpdates(
       open: ids.some((id) => state.runs.has(id)),
       end: batch[batch.length - 1]!.prompt.timestamp,
     };
-    for (const { prompt, rows, sender, summary } of batch) {
+    for (const { prompt, rows, sender, summary, kind } of batch) {
       const full = run.open && state.turns.has(prompt.id);
       const target = { run, promptId: prompt.id };
       if (!full) for (const item of rows) hidden.set(item.id, target);
       if (!run.open && prompt.id !== ids[0]) continue;
-      const update = { sender, summary, full, run: prompt.id === ids[0] ? run : undefined };
+      const update = { sender, summary, kind, full, run: prompt.id === ids[0] ? run : undefined };
       emit({ ...prompt, update }, prompt);
       if (full) for (const item of rows.slice(1)) emit(item, item);
     }
@@ -133,12 +162,17 @@ export function groupUpdates(
       prompt.kind === "user_message" &&
       sender &&
       !mixedTurn(all, i, end, rows) &&
-      !(protectLatest && end === all.length) &&
-      !(activeId && prompt.turnId === activeId) &&
-      !needsReply(prompt.text) &&
+      !protectedTurn(prompt, activeId, protectLatest && end === all.length) &&
       rows.slice(1).every(safeRow)
     ) {
-      batch.push({ prompt, rows, sender, summary: summarize(rows) });
+      const result = classify(rows);
+      if (result.kind === "news") {
+        flush();
+        const full = state.turns.has(prompt.id);
+        if (!full) hidden.set(prompt.id, { promptId: prompt.id });
+        emit({ ...prompt, update: { kind: "news", sender, full } }, prompt);
+        for (const item of rows.slice(1)) emit(item, item);
+      } else batch.push({ prompt, rows, sender, ...result });
     } else {
       flush();
       for (const item of rows) emit(item, item);

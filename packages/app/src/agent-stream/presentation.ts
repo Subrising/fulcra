@@ -255,7 +255,7 @@ export function createStreamPresentation() {
         get(id) {
           const target = quiet.hidden.get(id);
           if (target) {
-            const host = target.run.open ? target.promptId : target.run.ids[0];
+            const host = target.run && !target.run.open ? target.run.ids[0] : target.promptId;
             return host === id ? undefined : host;
           }
           if (result.turns.nestedItemIds.has(id)) return undefined;

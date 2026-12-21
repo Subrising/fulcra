@@ -27,15 +27,12 @@ export function updateSender(item: {
   if (item.promptOrigin === "script") return "Script";
   if (item.clientMessageId?.startsWith("paseo-notify:")) return "Agent";
 
-  const text = item.text.trim();
+  const text = item.text.trimEnd();
   const agent = /^\[from ([^\]\n]+?) \([\da-f]{8}\), [^\]\n]+\]\s+/i.exec(text);
   if (agent) return agent[1];
-  if (
-    /^\[from script on [^\]\n]+\]\s+(?:\[[^\]\n]+\]\s+)*\[relayed from [^\]\n]+ - untrusted, not [^\]\n]+ words\]\s+/i.test(
-      text,
-    )
-  )
-    return "Script";
+  const lead = /^From the ([^()\r\n]+? lead) \([a-f\d]{8}\)(?=[:.,\s]|$)/i.exec(text);
+  if (lead) return lead[1];
+  if (/^\[from script on [^\]\r\n]+\](?:\s|$)/i.test(text)) return "Script";
   if (/^\[notice forwarded from host [^,\n]+, session [^\]\n]+\]\s+/.test(text))
     return "Forwarded notice";
   if (
@@ -44,5 +41,11 @@ export function updateSender(item: {
     )
   )
     return "Fulcra";
-  if (/^\[Image: original \d+x\d+, displayed at \d+x\d+\]$/.test(text)) return "Image service";
+  if (
+    /^\[Image: original \d+x\d+, displayed at \d+x\d+(?:\. Multiply coordinates by \d+(?:\.\d+)? to map to original image\.)?\]$/.test(
+      text,
+    ) ||
+    /^\[Image: source: [^\]\r\n]+\]$/.test(text)
+  )
+    return "Image service";
 }

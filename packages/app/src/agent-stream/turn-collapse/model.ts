@@ -95,7 +95,9 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       (host.kind !== "user_message" && host.kind !== "tool_call") ||
       // The update filter already checked these turns. Keep an earlier request visible
       // even when the assistant followed it with another message.
-      (host.kind === "user_message" && !host.update && updateSender(host)) ||
+      (host.kind === "user_message" &&
+        (!host.update || host.update.kind === "news") &&
+        updateSender(host)) ||
       !isClosed ||
       replyIndex <= runStart
     ) {

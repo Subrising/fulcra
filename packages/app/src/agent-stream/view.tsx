@@ -68,7 +68,7 @@ import {
   useExpandedToolCallGroups,
 } from "@/tool-calls/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
-import type { UpdateRow, UpdateRun, UpdateState } from "./quiet";
+import { updateTime, updateLabel, type UpdateRow, type UpdateRun, type UpdateState } from "./quiet";
 import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
@@ -666,7 +666,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const revealUpdate = useStableEvent((id: string) => {
       const target = presentation.hiddenUpdates.get(id);
       if (!target) return revealLoadedHistory(id);
-      toggleUpdates(target.run.ids, true, target.promptId);
+      toggleUpdates(target.run?.ids ?? [], true, target.promptId);
       return true;
     });
     const chatOutline = useChatOutline({
@@ -1858,9 +1858,6 @@ function useUpdateControls(
   return { updates, reserveJumpSpace, toggleUpdates };
 }
 type ToggleUpdates = (ids: string[], open: boolean, turn?: string) => void;
-function updateTime(date: Date) {
-  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-}
 function TurnPreview({
   update,
   id,
@@ -1885,8 +1882,10 @@ function TurnPreview({
       onPress={onPress}
     >
       <Text style={stylesheet.updateText}>
-        {update.sender} · {updateTime(timestamp)} ·{" "}
-        <Text style={stylesheet.updateSummary}>{update.summary}</Text>
+        {update.sender} · {updateTime(timestamp)}
+        {update.kind === "news" ? null : (
+          <Text style={stylesheet.updateSummary}> · {update.summary}</Text>
+        )}
       </Text>
     </Pressable>
   );
@@ -1909,19 +1908,13 @@ function UpdateButton({
       style={stylesheet.updateButton}
       onPress={onPress}
     >
-      <Text style={stylesheet.updateText}>
-        {run.open ? "Hide" : "Show"} {run.ids.length} {run.ids.length === 1 ? "update" : "updates"}{" "}
-        · {updateTime(timestamp)}
-        {run.ids.length > 1 && updateTime(run.end) !== updateTime(timestamp)
-          ? " to " + updateTime(run.end)
-          : ""}
-      </Text>
+      <Text style={stylesheet.updateText}>{updateLabel(timestamp, run)}</Text>
     </Pressable>
   );
 }
 const stylesheet = StyleSheet.create((theme) => ({
-  sideJump: { alignItems: "flex-start" },
-  updateGutter: { paddingLeft: 48 },
+  sideJump: { alignItems: "flex-end" },
+  updateGutter: { paddingRight: 48 },
   updateButton: {
     minHeight: 48,
     minWidth: 48,
@@ -1934,7 +1927,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     minHeight: 48,
     justifyContent: "center",
     paddingVertical: theme.spacing[2],
-    paddingLeft: theme.spacing[3],
   },
   updateSummary: { color: theme.colors.foreground },
   updateText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
