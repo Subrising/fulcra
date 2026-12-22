@@ -45,6 +45,7 @@ export function createPrivateFileIfMissing(filePath: string): void {
 export function writePrivateFileAtomicSync(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
+  options?: { durable?: boolean },
 ): void {
   ensurePrivateDirectory(path.dirname(filePath));
   const destination = resolveSymlinkedFile(filePath);
@@ -53,7 +54,7 @@ export function writePrivateFileAtomicSync(
     `.${path.basename(destination)}.${process.pid}.${randomUUID()}`,
   );
   try {
-    writeFileSync(temporary, data, { mode: PRIVATE_FILE_MODE });
+    writeFileSync(temporary, data, { mode: PRIVATE_FILE_MODE, flush: options?.durable === true });
     renameSync(temporary, destination);
     ensurePrivateFile(destination);
   } catch (error) {

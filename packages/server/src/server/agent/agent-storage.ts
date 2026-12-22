@@ -305,6 +305,10 @@ export class AgentStorage {
     }
   }
 
+  getCached(id: string): StoredAgentRecord | null {
+    return this.cache.get(id) ?? null;
+  }
+
   async listAll(): Promise<StoredAgentRecord[]> {
     await this.load();
     return Array.from(this.cache.values());

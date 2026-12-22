@@ -79,6 +79,9 @@ export interface CreateAgentFromSessionInput {
 }
 
 export interface CreateAgentFromMcpInput {
+  /** Internal ledger reservation. Never accepted from the MCP request schema. */
+  dispatchAgentId?: string;
+  creationAdmission?: (prepared: AgentSessionConfig) => void;
   kind: "mcp";
   provider: string;
   title: string;
@@ -199,9 +202,10 @@ export async function createAgentCommand(
       [PARENT_AGENT_ID_LABEL]: subscriber,
     };
   }
+  if (input.kind === "mcp") input.creationAdmission?.(resolved.config);
   const snapshot = await dependencies.agentManager.createAgent(
     resolved.config,
-    input.kind === "session" ? input.agentId : undefined,
+    input.kind === "session" ? input.agentId : input.dispatchAgentId,
     resolved.createOptions,
   );
 

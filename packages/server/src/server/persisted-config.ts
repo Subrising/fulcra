@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { ProjectDispatchMapSchema } from "./ledger-routing/project-dispatch.js";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -329,6 +330,9 @@ const FulcraConfigSchema = z
       .strict()
       .optional(),
     idleLeadNudgeMinIntervalMinutes: z.number().int().positive().optional(),
+    idleLeadNudge: z.boolean().optional(),
+    ledgerDispatchEnabled: z.boolean().optional(),
+    projectDispatch: ProjectDispatchMapSchema.optional(),
     autoResumeOnLimit: z.boolean().optional(),
     recoverIdleTurns: z.boolean().optional(),
     autoArchiveClosedAfterHours: z.number().min(0).max(8760).optional(),
@@ -351,6 +355,9 @@ function migrateFulcraConfig(value: unknown): boolean {
   for (const key of [
     "memoryGuard",
     "idleLeadNudgeMinIntervalMinutes",
+    "idleLeadNudge",
+    "ledgerDispatchEnabled",
+    "projectDispatch",
     "autoResumeOnLimit",
     "autoArchiveClosedAfterHours",
   ] as const) {

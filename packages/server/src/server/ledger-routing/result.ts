@@ -1,5 +1,8 @@
 import { z } from "zod";
-const ResultSchema = z.object({ state: z.enum(["DONE", "BLOCKED", "DECISION"]), line: z.string() });
+export const ResultSchema = z.object({
+  state: z.enum(["DONE", "BLOCKED", "DECISION"]),
+  line: z.string(),
+});
 export type WorkerResult = z.infer<typeof ResultSchema>;
 export function parseWorkerResult(text: string | null | undefined): WorkerResult | null {
   const line = text?.trim().split(/\r?\n/).at(-1)?.trim();

@@ -8,6 +8,7 @@ import {
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { startLimitResume } from "./limit-resume/start.js";
+import { startLedgerDispatch } from "./ledger-routing/start.js";
 import { workerRecovery } from "./idle-turn-recovery.js";
 import { storedCostLabel } from "./agent/fulcra-state.js";
 import { WorkAcceptanceStore, liveCandidateId } from "./agent/work-acceptance.js";
@@ -866,6 +867,7 @@ async function assemblePaseoDaemon({
   });
   let wsServer: VoiceAssistantWebSocketServer | null = null;
   let stopArchive: (() => void) | undefined;
+  let stopLedger: (() => Promise<void>) | undefined;
   let scriptHealthMonitor!: ScriptHealthMonitor;
   const emitScriptStatus = createScriptStatusEmitter({
     sessions: () =>
@@ -2441,6 +2443,20 @@ async function assemblePaseoDaemon({
             // Restore PR watches before subscriptions evaluate whether targets have settled.
             await changeRequestWatches.start();
             await agentSubscriptions.start();
+            try {
+              stopLedger = startLedgerDispatch({
+                daemonHome: config.paseoHome,
+                hostId: serverId,
+                agentManager,
+                agentStorage,
+                createAgent,
+                ensureWorkspace: ensureWorkspaceForCreateAndBroadcastExternal,
+                messages: wsServer.agentMessages,
+                logger,
+              });
+            } catch {
+              logger.error("Ledger dispatch disabled. Check the configuration and claim file.");
+            }
             await mcpServer.start().catch((error) => {
               logger.error({ err: error }, "MCP Server failed to start");
             });
@@ -2572,6 +2588,7 @@ async function assemblePaseoDaemon({
       // Freeze both ingress and registration before taking the agent closure snapshot.
       wsServer?.prepareForShutdown();
       stopArchive?.();
+      await stopLedger?.();
       limitResume.stop();
       await changeRequestWatches.close();
       await agentSubscriptions.close();

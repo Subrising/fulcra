@@ -1443,9 +1443,22 @@ export class AgentManager {
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly recoveryAccounts = new WeakMap<AgentSession, string>();
+  private readonly launchAccounts = new WeakMap<AgentSession, { id: string; name: string }>();
+
+  matchesDispatchAccount(id: string, wanted: string): boolean {
+    const session = this.agents.get(id)?.session;
+    const account = session && this.launchAccounts.get(session);
+    return (
+      !!account &&
+      !!wanted &&
+      [account.id, account.name].some((value) => value.toLowerCase() === wanted.toLowerCase())
+    );
+  }
 
   private rememberRecoveryAccount(session: AgentSession, launch: AgentLaunchContext) {
     const id = launch.env?.FULCRA_ACCOUNT_ID;
+    if (id && !launch.wrap)
+      this.launchAccounts.set(session, { id, name: launch.env?.FULCRA_ACCOUNT_NAME ?? "" });
     if (
       id &&
       !launch.wrap &&
@@ -5552,9 +5565,14 @@ export class AgentManager {
     }
   }
 
-  async checkPromptReceipt(agentId: string, clientMessageId: string): Promise<void> {
+  async hasPromptReceipt(agentId: string, clientMessageId: string): Promise<boolean> {
     const receipt = await this.timeline.findSubmittedPrompt({ agentId }, clientMessageId);
-    if (receipt && !receipt.rejected) throw new Error("This prompt already has a receipt.");
+    return !!receipt && !receipt.rejected;
+  }
+
+  async checkPromptReceipt(agentId: string, clientMessageId: string): Promise<void> {
+    if (await this.hasPromptReceipt(agentId, clientMessageId))
+      throw new Error("This prompt already has a receipt.");
   }
 
   private async startPendingForegroundTurn(params: {
