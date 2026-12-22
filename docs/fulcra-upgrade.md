@@ -14,18 +14,86 @@ This is a procedure for the rollout lead. A build does not authorize a rollout.
 Do not start a second connected copy of a daemon identity. Block relay access, provider programs, schedules and queued sends in the harness.
 Keep automatic archive off. Do not print chat contents, pairing data or account values.
 
-## Check the copy
+Build all workspace dependencies from the same revision. Stock packages lack the import and device checks.
 
-- Verify Node 22.16 or later in the packaged server runtime before it opens the database.
-- Check `config.json`. The migration removes a null `app.baseUrl` and moves known daemon settings into `fulcra`.
-- Check the open chat count. For each imported chat compare the messages in sequence, including the sender of each message.
-- Append one test message per chat only in a disposable copy. Check the prior messages again.
-- Reopen an archived worker and an archived lead. Verify that recall finds both. Compare the original journal files byte for byte.
-- Check old and new peers in both directions for sends, steers, queued messages and one finish notice per turn.
-- Verify access from an existing phone before changing another host. Never use the compatibility path for a new pairing.
+Disable startup resume, idle recovery, dispatch and automatic archive in the working copy.
+Set `FULCRA_LIMIT_RESUME=off`, `FULCRA_AUTO_ARCHIVE=off`, `FULCRA_EXISTING_DEVICES=0` and `PASEO_RELAY_ENABLED=false`.
+Leave `FULCRA_LEDGER_DISPATCH` and `FULCRA_ROLLOUT_SENDS` unset. Do not use the stock workaround that deletes config fields.
+
+## Read-only copy checks
+
+Run these commands inside the harness with network access and file writes denied.
+Set `COPY` to the restored daemon home and `SERVER` to the built server package directory.
+The first command needs the original identity files in the copy. It does not enable a device login.
+
+```sh
+node "$SERVER/scripts/verify-fulcra-copy.mjs" --copied-devices "$COPY" "$SERVER"
+node "$SERVER/scripts/verify-fulcra-copy.mjs" --restored-copy "$COPY" "$SERVER"
+```
+
+The device check tests the saved identity and the permissions of each registered device.
+It prints only a success flag and device count. A successful check does not prove a phone connection.
+
+The history check uses disposable SQLite databases in memory. It prints one row per open chat with a short identifier.
+Check that the counts agree, order and senders match, and the final count increases by one.
+The extra message stays in memory. A second import must leave the result unchanged.
+The check opens an archived worker and an archived lead through the history loader without a provider.
+
+Exit 1 means the check failed. Exit 2 means evidence is incomplete.
+Investigate missing journals individually. Do not count an absent source as a successful import.
+Keep only the count reports. Never put private chat, device or account data in a report.
+
+## Start the isolated build
+
+Use the copy harness with the built supervisor entry point and CLI. Omit the old PID file.
+Keep the sandbox restrictions in force. Confirm the listening address belongs to the copy.
+
+- Check that startup removes a null `app.baseUrl` and moves recognized daemon settings into `fulcra`.
+  Check the memory guard and idle lead interval. Invalid values must still fail validation.
+- Check the session count and the retained costs, notice history, results and interrupted turns.
+  Check the conversion from features to controls.
+- Check the open histories in `paseo.db` against the read-only results. Check receipt handling after a restart of the copy.
+  A failed receipt read must not cause another order.
+- Check that recall finds archived chats. Open one archived lead and one archived worker.
+  Compare original journal files before and after the check. Do not unarchive them.
+- Inspect the sidebar and Leads at 375, 768 and 1440 pixels and at 812 by 375.
+  Check clipping, overlap, horizontal scroll and touch targets. Keep screenshots inside the approved location.
+- Use only test accounts and isolated endpoints for switching, steering, queues and finish notices.
+  Test both directions between versions. Check a busy lead and an idle lead. Check a repeated message ID.
+
+## Controls for the release lead
+
+| Control | Effect |
+| --- | --- |
+| `fulcraStart` | Defaults to `for-you`. Select `home` for Home and Inbox. |
+| `fulcraLayout` | Defaults to `compact`. Select `detailed` for more labels. Leads stay first. |
+| `fulcraContext` | Defaults to `hide`. Select `show` for context from the loaded chat. |
+| `sendBehavior` | Defaults to `steer`. Check the saved preference. |
+| `agents.resumeOnStartup` | Enable after the copy checks. At most two agents resume at once. |
+| `agents.idleRuntimeCleanup` | Check that idle cleanup leaves agents with background work alone. |
+| `fulcra.autoResumeOnLimit` | Set to false to stop limit recovery. The environment switch can also stop recovery. |
+| `fulcra.recoverIdleTurns` | Off by default. Only eligible pool workers can continue. |
+| `fulcra.autoArchiveFinishedWorkers` | Off by default. At most one eligible worker per pass. No deletion. |
+| `fulcra.ledgerDispatchEnabled` | Also requires `FULCRA_LEDGER_DISPATCH=1` and a POSIX lease. Keep off during copy tests. |
+| `FULCRA_ROLLOUT_SENDS=1` | Allows the temporary remote notice route for a verified reporting line. Inspect uncertain receipts before any retry. |
+
+## Security review and phone continuity
+
+Review the existing-device bridge, host forwarding, account and plugin permissions, work tools and automatic archive together.
+The work tools take the caller from the authenticated session. Only the local owner path may perform owner actions.
+
+The temporary bridge defaults to off. Set `fulcra.existingDevices` only for a host with verified existing pairings.
+`FULCRA_EXISTING_DEVICES=1` enables the bridge and `0` disables it. The environment overrides the setting.
+The bridge requires the saved host identity. It reads the original device registry without changing it.
+It rejects new pairing and logs use. Direct compatibility also requires relay access and permits a separate disable with `PASEO_DIRECT_DEVICE_LOGIN=0`.
+
+Before switching any host, prove the old client can reconnect without user action.
+Check phone chat and dictation. Keep the previous working host available while testing another host.
+Keep existing routes during the transition. Verify each connected host before retiring its old route.
 
 ## Changes that affect recovery
 
+- Stock upstream removes `agent-timelines/`. This candidate keeps it.
 - Startup creates `projects/workspaces.v2.json`. The old file stops receiving workspace changes.
 - An open chat with a native journal and no stored timeline gets a timeline in `paseo.db`. The source files stay in place.
 - An existing database timeline takes precedence on restart. This importer skips archived records.
