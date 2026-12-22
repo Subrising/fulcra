@@ -259,7 +259,7 @@ card then says what is running and links to the commit and the app.
   type the environment's name; deleting a cache or database says that its data goes too.
 - **Roll back** prepares a plan back to the deployment before the current one. It is previewed and confirmed like any
   other.
-- **Sessions** can prepare a plan but never deploy one. The plan waits on Home under **Needs you** until you open it
+- **Sessions** can prepare a plan but never deploy one. The plan waits under **Environments** until you open it
   and confirm. From the project's folder, a session runs `node <Command Centre folder>/deploy-plan.mjs --environment
 Test [--ref branch:main | pr:12 | commit:<sha>] --as "Release helper"`.
 
@@ -270,7 +270,7 @@ removed. Logs drop your home folder and that private folder.
 
 To check it end to end, run `screens/deploy-live/bridge.mjs` on a Mac with Docker, tunnel its port, and run
 `node verify-deploy-live.mjs <tooling folder> <output folder>`. It drives the real screens through connect, two
-deploys, a session's plan on Home and a rollback on a local k3d cluster, taking desktop and phone screenshots.
+deploys, a session's plan under Environments and a rollback on a local k3d cluster, taking desktop and phone screenshots.
 
 Disconnecting forgets an environment and its Keychain item. It never deletes a cluster; remove a local one with
 `k3d cluster delete fulcra-<name>`.
