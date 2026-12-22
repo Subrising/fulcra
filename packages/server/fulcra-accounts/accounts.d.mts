@@ -37,13 +37,22 @@ export interface RiskNotice {
   at: string;
   sent: boolean;
 }
+export interface Rotation {
+  session: string;
+  provider: string;
+  at: string;
+  from: string;
+  to: string | null;
+  stopId?: string | null;
+  reason?: string;
+}
 export interface AccountState {
   v: 1;
   policy: "priority" | "spread";
   rotateOnLimit: boolean;
   accounts: Account[];
   assignments: Record<string, { accountId: string; provider: string; at: string; ended: boolean }>;
-  rotations: any[];
+  rotations: Rotation[];
   riskNotices: RiskNotice[];
   defaults: Record<"claude" | "codex", string | null>;
 }
@@ -95,7 +104,7 @@ export function assign(
   sessionId: string,
   provider: string,
   now?: number,
-): Promise<any>;
+): Promise<{ account: Account; allLimited: boolean; earliestReset?: string | null } | null>;
 export function sessionEnded(root: string, sessionId: string): Promise<null>;
 export function rotate(
   root: string,
@@ -116,7 +125,7 @@ export function rotate(
     kind?: string | null;
   },
   now?: number,
-): Promise<any>;
+): Promise<Rotation | null>;
 export function markAccountRevoked(
   root: string,
   accountId: string,
@@ -134,8 +143,8 @@ export function markAccountLimited(
   limitedUntil: string | null;
   limitKind: string | null;
 } | null>;
-export function rotationFor(root: string, stopId: string): any;
-export function publicView(s: AccountState, now?: number): any;
+export function rotationFor(root: string, stopId: string): Rotation | null;
+export function publicView(s: AccountState, now?: number): Record<string, unknown>;
 export function accountOf(
   s: AccountState,
   sessionId: string,
@@ -170,12 +179,14 @@ export function codexLogin(
 export function codexSignedIn(root: string, id: string): boolean;
 export function sessionOpenHook(o: {
   root: () => string;
-  keychain?: any;
+  keychain?: Pick<ReturnType<typeof createKeychain>, "get">;
   now?: () => number;
   env?: NodeJS.ProcessEnv;
-  onAllLimited?: (x: any) => void;
-  onRisk?: (x: any) => void;
-}): (input: { request: any }) => Promise<any>;
+  onAllLimited?: (x: { provider: string; session: string; earliestReset?: string | null }) => void;
+  onRisk?: (x: { session: string }) => void;
+}): (input: {
+  request: { agentId: string; provider: string; purpose: string; env: Record<string, string> };
+}) => Promise<{ env: Record<string, string> }>;
 export function setDefaultAccount(
   root: string,
   provider: string,
@@ -203,7 +214,7 @@ export type TakeOver = (
   o?: { reason: "manual" },
 ) => Promise<{ ok: boolean; message?: string | null } | null | undefined>;
 export function controllerTakeOver(
-  call: (method: string, input?: unknown) => Promise<any>,
+  call: (method: string, input?: unknown) => Promise<unknown>,
 ): TakeOver;
 export function switchSession(
   root: string,
@@ -214,17 +225,6 @@ export function switchSession(
 
 export function isApiAccount(a: Account): boolean;
 export function credentialKind(token: string): "api-key" | "subscription";
-export function confirmAccountLimit(input: {
-  root: string;
-  accountId: string;
-  now?: () => number;
-  keychain?: { get(id: string): Promise<string | null> };
-  spawnClaude?: (options: any) => Promise<any>;
-}): Promise<
-  | { accountId: string; limited: false }
-  | { accountId: string; resetAt: string | null; kind: string }
-  | null
->;
 
 export function publicAccountText(value: unknown, fallback: string): string;
 export function launchEnv(

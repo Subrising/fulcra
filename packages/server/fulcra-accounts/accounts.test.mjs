@@ -40,7 +40,7 @@ import {
 } from "./accounts.mjs";
 import { markAccountRevoked, accountStatus } from "./accounts.mjs";
 
-// Pool state tests inject a fresh confirmation. The live ask boundary has separate integration tests.
+// Pool state tests inject a fresh confirmation.
 const rotate = (root, session, provider, options = {}, now) =>
   rotateAccount(
     root,
@@ -59,6 +59,14 @@ const rotate = (root, session, provider, options = {}, now) =>
 
 const T0 = Date.parse("2026-10-01T00:00:00Z");
 const scratch = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "fulcra-accounts-")));
+test("a stored Claude stop alone cannot rotate an account or start a provider", async () => {
+  const root = scratch();
+  await addAccount(root, { provider: "claude", name: "Primary" }, T0);
+  await assign(root, "session", "claude", T0);
+  const before = readAccounts(root);
+  assert.equal(await rotateAccount(root, "session", "claude", { stopId: "old" }, T0), null);
+  assert.deepEqual(readAccounts(root), before);
+});
 const S = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 test("a new launch takes an account by priority, keeps it on resume, and the pool is empty until an account is added", async () => {

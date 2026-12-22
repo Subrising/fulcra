@@ -748,36 +748,8 @@ export async function markAccountLimited(
     return { id: a.id, name: a.name, limitedUntil: a.limitedUntil, limitKind: a.limitKind };
   });
 }
-// A saved stop is only a hint. A new, pinned ask must confirm a Claude subscription limit.
-export async function confirmAccountLimit({
-  root,
-  accountId,
-  now = Date.now,
-  keychain = createKeychain(),
-  spawnClaude,
-}) {
-  const { askOnce } = await import("./ask.mjs");
-  try {
-    await askOnce({
-      root,
-      keychain,
-      spawnClaude,
-      now,
-      limitProbe: true,
-      input: {
-        account: accountId,
-        model: "claude-haiku-5-5",
-        prompt: "Reply OK.",
-        timeoutMs: 15000,
-      },
-    });
-    return { accountId, limited: false };
-  } catch (error) {
-    if (error.code === "CONFIRMED_LIMIT" && error.confirmedLimit?.accountId === accountId)
-      return error.confirmedLimit;
-  }
-  return null;
-}
+// A stored stop cannot authorize an account change. Only a caller with a fresh,
+// account-bound confirmation may rotate a Claude subscription.
 function stopAccount(s, sessionId, provider, accountId, stoppedAt) {
   const cur = s.assignments[sessionId];
   if (cur?.takeover) return null;
@@ -810,7 +782,7 @@ export async function rotate(
     accountId = null,
     stoppedAt = null,
     firstTurn = false,
-    confirmLimit = confirmAccountLimit,
+    confirmLimit,
   } = {},
   now = Date.now(),
 ) {
@@ -824,7 +796,7 @@ export async function rotate(
   if (!source || (stopId && snapshot.rotations.some((r) => r.stopId === stopId))) return null;
   accountId = source.id;
   if (provider === "claude" && kind !== "revoked") {
-    if (isApiAccount(source)) return null;
+    if (isApiAccount(source) || typeof confirmLimit !== "function") return null;
     const claim = await update(root, (s) => {
       s.limitChecks ??= {};
       const prior = stopId && s.limitChecks[stopId];

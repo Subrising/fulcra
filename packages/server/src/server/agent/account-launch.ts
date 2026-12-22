@@ -25,6 +25,6 @@ export function createAccountLaunch(home: string) {
     if (env.FULCRA_ACCOUNT_REQUEST && !result.env.FULCRA_ACCOUNT_ID) {
       throw new Error("The requested account is unavailable");
     }
-    return result.env as Record<string, string>;
+    return result.env;
   };
 }

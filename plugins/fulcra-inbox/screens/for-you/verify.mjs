@@ -4,8 +4,9 @@ import path from "node:path";
 import { bundleForYou, THEMES, page } from "./bundle.mjs";
 import { fixtureCards } from "./fixtures.mjs";
 const output = path.resolve(process.argv[2]);
+const centre = process.argv[3] === "--centre";
 fs.mkdirSync(output, { recursive: true });
-const card = fixtureCards("https://example.org/files").decide;
+const question = fixtureCards("https://example.org/files").decide;
 const script = await bundleForYou(process.cwd());
 const browser = await chromium.launch({
   headless: true,
@@ -29,34 +30,89 @@ try {
       route.fulfill({ status: 200, contentType: "text/html", body: page("") }),
     );
     await tab.goto("http://127.0.0.1:48710");
-    await tab.evaluate(
-      ({ themes, card }) => {
+    if (centre) {
+      await tab.evaluate((themes) => {
         window.__forYou = {
           themes,
+          centre: true,
+          reads: 0,
           call: async (method) => {
-            if (method.endsWith(".list"))
-              return {
-                cards: [card],
-                waiting: 0,
-                more: 0,
-                unclear: 0,
-                needDevice: 0,
-                gap: null,
-                observedAt: new Date().toISOString(),
-              };
-            if (method.endsWith(".finished")) return { items: [], gap: null };
-            throw new Error("Unexpected host operation");
+            if (method !== "organization.centre") throw new Error("Unexpected request");
+            window.__forYou.reads++;
+            return {
+              accounts: [
+                { slot: 1, provider: "codex", status: "ok", weekly: 42, sessions: 2 },
+                { slot: 2, provider: "claude", status: "limited", weekly: null, sessions: 0 },
+              ],
+              sessions: [
+                {
+                  id: "lead",
+                  title: "Release planning",
+                  main: true,
+                  lead: true,
+                  status: "idle",
+                  reportsTo: null,
+                },
+                {
+                  id: "worker",
+                  title: "Check the import of open chats and compare the order of messages",
+                  main: false,
+                  lead: false,
+                  status: "running",
+                  reportsTo: "lead",
+                },
+              ],
+            };
           },
         };
-      },
-      { themes: THEMES, card },
-    );
-    await tab.addScriptTag({ content: script });
-    await tab
-      .getByText(card.question, { exact: true })
-      .first()
-      .waitFor({ timeout: 5000 })
-      .catch(() => errors.push("question"));
+      }, THEMES);
+      await tab.addScriptTag({ content: script });
+      await tab.getByText("42% used this week", { exact: false }).waitFor({ timeout: 5000 });
+      await tab.getByText("Refresh").click();
+      await tab.waitForFunction(() => window.__forYou.reads === 2);
+      await tab.getByText("For you").click();
+      await tab.getByText("running · Reports to Release planning").click();
+      if (
+        !(await tab.evaluate(
+          () => window.__forYou.opened === "worker" && window.__forYou.screen === "for-you",
+        ))
+      )
+        errors.push("navigation");
+      await tab.evaluate(() =>
+        document.querySelectorAll("#root *").forEach((e) => {
+          e.scrollTop = 0;
+        }),
+      );
+    } else {
+      await tab.evaluate(
+        ({ themes, card }) => {
+          window.__forYou = {
+            themes,
+            call: async (method) => {
+              if (method.endsWith(".list"))
+                return {
+                  cards: [card],
+                  waiting: 0,
+                  more: 0,
+                  unclear: 0,
+                  needDevice: 0,
+                  gap: null,
+                  observedAt: new Date().toISOString(),
+                };
+              if (method.endsWith(".finished")) return { items: [], gap: null };
+              throw new Error("Unexpected host operation");
+            },
+          };
+        },
+        { themes: THEMES, card: question },
+      );
+      await tab.addScriptTag({ content: script });
+      await tab
+        .getByText(question.question, { exact: true })
+        .first()
+        .waitFor({ timeout: 5000 })
+        .catch(() => errors.push("question"));
+    }
     await tab.evaluate(() => document.fonts.ready);
     const stats = await tab.evaluate(() => {
       const buttons = [...document.querySelectorAll('[role="button"],button,input,textarea')]
@@ -99,7 +155,9 @@ try {
       errors.length
     )
       process.exitCode = 1;
-    await tab.screenshot({ path: path.join(output, "for-you-" + width + "x" + height + ".png") });
+    await tab.screenshot({
+      path: path.join(output, (centre ? "centre-" : "for-you-") + width + "x" + height + ".png"),
+    });
     await tab.close();
   }
 } finally {

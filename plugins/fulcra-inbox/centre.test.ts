@@ -1,0 +1,88 @@
+import { it, expect } from "vitest";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { compileDirectoryPlugin } from "../../packages/server/src/server/plugins/compiler-build.js";
+import { evaluateBundle } from "../../packages/server/src/server/plugins/bundle-evaluator.js";
+import { poolSummary, sessionSummary } from "./server/centre.js";
+import { centreRpc } from "./shared/centre.js";
+
+function fixture() {
+  const root = mkdtempSync(path.join(tmpdir(), "centre-"));
+  mkdirSync(path.join(root, "accounts"));
+  return {
+    root: () => root,
+    save: (name: string, value: unknown) =>
+      writeFileSync(path.join(root, "accounts", name + ".json"), JSON.stringify(value)),
+  };
+}
+
+it("exposes only the state and counts, and omits expired or invalid usage", async () => {
+  const { root, save } = fixture();
+  save("accounts", {
+    v: 1,
+    accounts: ["a", "b", "c"].map((id) => ({
+      id,
+      provider: "codex",
+      enabled: true,
+      name: "private",
+      revoked: { reason: "private" },
+    })),
+    assignments: { one: { accountId: "a" }, two: { accountId: "a", ended: true } },
+  });
+  save("usage", {
+    accounts: {
+      a: { weeklyUsedPct: 35 },
+      b: { weeklyUsedPct: 17, weeklyResetsAt: "2020-01-01" },
+      c: { weeklyUsedPct: 102 },
+    },
+  });
+  const rows = await poolSummary(root);
+  expect(rows).toEqual(
+    [35, null, null].map((weekly, i) => ({
+      provider: "codex",
+      status: "revoked",
+      slot: i + 1,
+      sessions: i === 0 ? 1 : 0,
+      weekly,
+    })),
+  );
+  expect(centreRpc.output.safeParse({ accounts: rows, sessions: [] }).success).toBe(true);
+  expect(centreRpc.input.safeParse({ root: "elsewhere" }).success).toBe(false);
+});
+
+it("separates empty, unknown and unreadable pools", async () => {
+  const { root, save } = fixture();
+  expect(await poolSummary(root)).toEqual([]);
+  save("accounts", { v: 1, accounts: [{ id: "other", provider: "other" }] });
+  expect(await poolSummary(root)).toBeNull();
+  save("accounts", { v: 2 });
+  expect(await poolSummary(root)).toBeNull();
+});
+
+it("recognizes Main and shows only the reporting relation", () => {
+  expect(
+    sessionSummary({
+      id: "m",
+      status: "idle",
+      labels: { "fulcra.seat": "main-assistant", other: "private" },
+    }),
+  ).toEqual({
+    id: "m",
+    status: "idle",
+    title: "Main assistant",
+    lead: true,
+    main: true,
+    reportsTo: null,
+  });
+  expect(
+    sessionSummary({ id: "w", status: "running", labels: { "fulcra.reports-to": "m@remote" } })
+      .reportsTo,
+  ).toBe("m");
+});
+
+it("loads the centre through the built-in plugin compiler", async () => {
+  const result = await compileDirectoryPlugin(import.meta.dirname, "0.22.2", "fulcra-inbox");
+  expect(typeof evaluateBundle(result.serverBundle!)).toBe("function");
+  expect(result.clientBundle?.includes("command-centre")).toBe(true);
+}, 30000);

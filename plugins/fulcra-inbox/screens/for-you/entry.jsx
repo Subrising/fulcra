@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ForYouSurface } from "../../client/for-you";
+import { Centre } from "../../client/centre";
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 const setup = window.__forYou;
@@ -26,13 +27,20 @@ function Page() {
   const colors = setup.themes[dark.matches ? "dark" : "light"];
   document.documentElement.style.background = colors.surface0;
   const props = {
+    navigation: {
+      openAgent: ({ agentId }) => {
+        setup.opened = agentId;
+      },
+    },
+    openScreen: ({ screenId }) => {
+      setup.screen = screenId;
+    },
     theme: { colors },
     layout: { compact: isCompact(), platform: "web" },
     host: { id: "preview", label: "This computer" },
   };
-  return (
-    <ForYouSurface {...props} savedOnly={setup.savedOnly} />
-  );
+  if (setup.centre) return <Centre {...props} />;
+  return <ForYouSurface {...props} savedOnly={setup.savedOnly} />;
 }
 createRoot(document.getElementById("root")).render(
   <QueryClientProvider client={client}>

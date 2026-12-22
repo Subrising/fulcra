@@ -101,6 +101,7 @@ function PluginSidebarItemHost({
   const start = useSettings((settings) => settings.fulcraStart);
   if (
     target.plugin.id === "fulcra-inbox" &&
+    target.item.id !== "command-centre" &&
     (target.item.id === "for-you") !== (start === "for-you")
   )
     return null;

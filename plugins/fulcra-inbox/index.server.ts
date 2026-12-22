@@ -1,4 +1,6 @@
 import path from "node:path";
+import { centreRpc } from "./shared/centre.js";
+import { poolSummary, sessionSummary } from "./server/centre.js";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { createForYouStore, type ForYouStore } from "./server/for-you/store.mjs";
 import { ownerMessage } from "./shared/for-you/card.mjs";
@@ -20,6 +22,15 @@ function stateRoot() {
 }
 
 export function registerInbox(server: PluginServerContext, store: ForYouStore) {
+  server.handle(centreRpc, async (_, { paseo }) => {
+    const { entries } = await paseo.agents.list();
+    return {
+      accounts: await poolSummary(stateRoot),
+      sessions: entries.flatMap(({ agent }) =>
+        agent && !agent.background && !agent.archivedAt ? [sessionSummary(agent)] : [],
+      ),
+    };
+  });
   const running = new Set<string>();
   const counts = () => ({
     waiting: store.due().length,
@@ -30,7 +41,9 @@ export function registerInbox(server: PluginServerContext, store: ForYouStore) {
     observedAt: new Date().toISOString(),
     cards: store
       .cards()
-      .map(({ owner, source: _source, ...card }) => ({ ...card, owner: { name: owner.name } })),
+      .map(({ owner, source: _source, ...card }) =>
+        Object.assign(card, { owner: { name: owner.name } }),
+      ),
     more: 0,
     needDevice: 0,
     ...counts(),
