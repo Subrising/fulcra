@@ -1455,6 +1455,19 @@ export class AgentManager {
     );
   }
 
+  private readonly usageSources = new WeakMap<AgentStreamEvent, AgentSession>();
+  usageAccountId(id: string, event: Parameters<UsageObservedListener>[1]): string | null {
+    const agent = this.agents.get(id);
+    if (
+      !agent?.session ||
+      agent.provider !== event.provider ||
+      this.activeProviderSwitches.has(id) ||
+      this.usageSources.get(event) !== agent.session
+    )
+      return null;
+    return this.launchAccounts.get(agent.session)?.id ?? null;
+  }
+
   private rememberRecoveryAccount(session: AgentSession, launch: AgentLaunchContext) {
     const id = launch.env?.FULCRA_ACCOUNT_ID;
     if (id && !launch.wrap)
@@ -7880,8 +7893,12 @@ export class AgentManager {
       return;
     }
     const agentId = agent.id;
-    const unsubscribe = agent.session.subscribe(
-      (event, delivery) => this.enqueueSessionEvent(agentId, event, delivery),
+    const session = agent.session;
+    const unsubscribe = session.subscribe(
+      (event, delivery) => {
+        if (event.type === "usage_observed") this.usageSources.set(event, session);
+        this.enqueueSessionEvent(agentId, event, delivery);
+      },
       { timelineOwner: true },
     );
     agent.unsubscribeSession = unsubscribe;

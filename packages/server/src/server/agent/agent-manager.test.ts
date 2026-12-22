@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import {createTempDirSync,removeTempDirSync} from "../../test-utils/temp-dir.js";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { randomUUID } from "node:crypto";
 
 import pino from "pino";
@@ -778,6 +778,53 @@ test("a completed OpenCode model switch does not depend on another session read"
     await manager.flush();
     await client.shutdown();
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("pool usage belongs only to the launch that emitted the event", async () => {
+  const cwd = createTempDirSync("usage-binding-");
+  const client = new TestAgentClient();
+  const sessions = [
+    new TestAgentSession({ provider: "codex", cwd }),
+    new TestAgentSession({ provider: "codex", cwd }),
+  ];
+  vi.spyOn(client, "createSession")
+    .mockResolvedValueOnce(sessions[0])
+    .mockResolvedValueOnce(sessions[1]);
+  const launch = randomUUID();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    accountLaunch: async () => ({ FULCRA_ACCOUNT_ID: launch }),
+  });
+  const first = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  const other = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  const event = {
+    type: "usage_observed",
+    provider: "codex",
+    sourceId: "codex",
+    windows: [],
+  } as const;
+  const results: boolean[] = [];
+  const off = manager.onUsageObserved((id, observation) => {
+    results.push(
+      manager.usageAccountId(id, observation) === launch,
+      manager.usageAccountId(other.id, observation) === null,
+      manager.usageAccountId(id, { ...observation }) === null,
+    );
+  });
+  try {
+    sessions[0].pushEvent({ ...event, windows: [] });
+    await manager.flush();
+    expect(results).toEqual([true, true, true]);
+  } finally {
+    off();
+    await manager.closeAgent(first.id);
+    await manager.closeAgent(other.id);
   }
 });
 

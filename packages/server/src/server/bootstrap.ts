@@ -11,6 +11,7 @@ import { startLimitResume } from "./limit-resume/start.js";
 import { startLedgerDispatch } from "./ledger-routing/start.js";
 import { workerRecovery } from "./idle-turn-recovery.js";
 import { storedCostLabel } from "./agent/fulcra-state.js";
+import { recordPoolUsage } from "./agent/pool-usage.js";
 import { WorkAcceptanceStore, liveCandidateId } from "./agent/work-acceptance.js";
 import { watchFinishedWorkers, archiveHours } from "./auto-archive-idle.js";
 import { authenticatedWorkActor, type WorkActor } from "./agent/work-actions.js";
@@ -1276,9 +1277,18 @@ async function assemblePaseoDaemon({
   };
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
-  const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) =>
-    pluginRuntime.observeUsage(agentId, observation),
-  );
+  const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) => {
+    pluginRuntime.observeUsage(agentId, observation);
+    if (daemonConfigStore.get().usage?.enabled === false) return;
+    const accountId = agentManager.usageAccountId(agentId, observation);
+    if (accountId)
+      void recordPoolUsage(
+        path.join(config.paseoHome, "command-centre"),
+        agentId,
+        accountId,
+        observation,
+      ).catch(() => logger.warn("fulcra_pool_usage_write_failed"));
+  });
 
   const detachAgentStoragePersistence = attachAgentStoragePersistence(
     logger,
