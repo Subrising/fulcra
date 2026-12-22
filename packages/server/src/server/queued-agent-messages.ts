@@ -1012,10 +1012,17 @@ export class QueuedAgentMessages {
       });
       markDelivered();
     } catch (error) {
-      if (
-        hasFinalInputHandoff(this.attempts.get(attemptId)) ||
-        (await agentManager.hasSubmittedFinishMessage(agentId, batchId))
-      ) {
+      const receipt = await this.submissionReceipt(agentId, batchId);
+      if (receipt === "unknown") {
+        for (const record of eligible) {
+          record.state = "uncertain";
+          record.reason = "Could not check delivery after the send failed.";
+        }
+        await this.save();
+        await this.tellUncertain(eligible);
+        return;
+      }
+      if (receipt === "present") {
         markDelivered();
         return;
       }
@@ -1125,6 +1132,18 @@ export class QueuedAgentMessages {
     return null;
   }
 
+  private async submissionReceipt(agentId: string, messageId: string): Promise<InputReceipt> {
+    if (hasFinalInputHandoff(this.attempts.get(`${agentId}:${messageId}`))) return "present";
+    try {
+      return (await this.deps.agentManager.hasSubmittedFinishMessage(agentId, messageId))
+        ? "present"
+        : "absent";
+    } catch (err) {
+      this.deps.logger.warn({ err, agentId }, "Could not check the queued message receipt");
+      return "unknown";
+    }
+  }
+
   private async recoveryReceipt(
     record: Record,
     receiver: ManagedAgent,
@@ -1134,12 +1153,9 @@ export class QueuedAgentMessages {
     const messageId = record.batchId ?? record.request.messageId ?? record.id;
     const check = this.attempts.get(`${receiver.id}:${messageId}`);
     const manager = this.deps.agentManager;
-    if (
-      hasFinalInputHandoff(check) ||
-      (await manager.hasSubmittedFinishMessage(receiver.id, messageId)) ||
-      submitted.has(messageId)
-    )
-      return "present";
+    if (submitted.has(messageId)) return "present";
+    const receiptState = await this.submissionReceipt(receiver.id, messageId);
+    if (receiptState !== "absent") return receiptState;
     if (
       !record.nativeReceipt ||
       manager.hasInFlightRun(receiver.id) ||

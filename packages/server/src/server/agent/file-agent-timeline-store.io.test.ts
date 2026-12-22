@@ -585,3 +585,19 @@ test("sparse sequences keep their order and replace cached prompts on older page
     rmSync(f.directory, { recursive: true, force: true });
   }
 });
+
+test("live tail review: first count refreshes an absent sidecar for the next reader", async () => {
+  const f = fixture();
+  try {
+    const writer = f.open();
+    await seed(writer, 4);
+    await writer.flushIndex("agent");
+    rmSync(join(f.directory, "index"), { recursive: true });
+    expect(await f.open().getProjectedCount("agent")).toBe(4);
+    const reads = f.reads();
+    expect(await f.open().getProjectedCount("agent")).toBe(4);
+    expect(f.reads()).toBe(reads);
+  } finally {
+    rmSync(f.directory, { recursive: true, force: true });
+  }
+});

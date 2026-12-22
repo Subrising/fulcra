@@ -54,7 +54,7 @@ import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import { toAgentPayload } from "./agent-projections.js";
 import { projectTimelineRows } from "./timeline-projection.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { startAgentRun } from "./agent-prompt.js";
+import { startAgentRun, waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 import { getClaudeManifestModels } from "./providers/claude/model-manifest.js";
@@ -168,6 +168,10 @@ class RecordingTimelineStore implements AgentTimelineStore {
   ): Promise<AgentTimelineFetchResult> {
     this.ensure(agentId);
     return this.memory.fetch(agentId, options);
+  }
+
+  getLiveTail(agentId: string) {
+    return this.fetchCommitted(agentId, { limit: 128 });
   }
 
   async getLatestCommittedSeq(agentId: string): Promise<number> {
@@ -18032,9 +18036,11 @@ test("FU-441: a failed rebuild keeps the old rows and leaves the timeline writab
   try {
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     await manager.appendTimelineItem(agent.id, assistantText("kept"));
-    vi.spyOn(store, "getCommittedRows").mockRejectedValueOnce(new Error("disk read failed"));
+    vi.spyOn(store, "bulkInsert").mockRejectedValueOnce(new Error("rebuild write failed"));
     const internal = manager as unknown as TimelineReplayInternals;
-    await expect(internal.resetTimelineForReplay(agent.id, [])).rejects.toThrow("disk read failed");
+    await expect(
+      internal.resetTimelineForReplay(agent.id, [{ item: assistantText("replacement") }]),
+    ).rejects.toThrow("rebuild write failed");
     await expect(
       manager.appendTimelineItem(agent.id, assistantText("after failure")),
     ).resolves.toEqual({ seq: expect.any(Number), epoch: expect.any(String) });
@@ -19004,3 +19010,199 @@ test("a large durable resume reads a tail and resolves old receipts and merges f
     rmSync(directory, { recursive: true, force: true });
   }
 }, 30000);
+
+async function coldReceiptFixture(damaged = false) {
+  const { createHash } = await import("node:crypto");
+  const directory = mkdtempSync(join(tmpdir(), "receipt-read-"));
+  const id = randomUUID();
+  const name = createHash("sha256").update(id).digest("hex");
+  const file = join(directory, name + ".jsonl");
+  const header = JSON.stringify({ version: 1, agentId: id, epoch: randomUUID() });
+  const lines = Array.from({ length: 180 }, (_, i) =>
+    JSON.stringify({
+      op: "append",
+      rows: [
+        {
+          seq: i + 1,
+          timestamp: "2026-01-01T00:00:00Z",
+          item: { type: "user_message", text: "x".repeat(6200) },
+        },
+      ],
+    }),
+  );
+  if (damaged) lines[3] = "{";
+  writeFileSync(file, [header, ...lines, ""].join("\n"));
+  const entered = deferred<void>(),
+    release = deferred<void>();
+  let hold = false;
+  const store = new FileAgentTimelineStore(directory, {
+    onStep: async (step) => {
+      if (hold && step === "history-segment-opened") {
+        entered.resolve();
+        await release.promise;
+      }
+    },
+  });
+  const session = new TestAgentSession({ provider: "codex", cwd: directory });
+  const start = vi.spyOn(session, "startTurn");
+  const client = new TestAgentClient();
+  vi.spyOn(client, "resumeSession").mockResolvedValue(session);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    durableTimelineStore: store,
+    logger,
+  });
+  await manager.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: session.id },
+    { cwd: directory },
+    id,
+  );
+  await manager.hydrateTimelineFromProvider(id);
+  return {
+    manager,
+    store,
+    id,
+    session,
+    start,
+    file,
+    directory,
+    entered,
+    release,
+    hold: () => {
+      hold = true;
+    },
+    async close() {
+      release.resolve();
+      await manager.closeAgent(id).catch(() => undefined);
+      await store.flushIndex(id).catch(() => undefined);
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+test("live tail review: reload preserves a faulted journal and rebuilds from provider history", async () => {
+  const f = await coldReceiptFixture();
+  try {
+    const { appendFileSync, readdirSync } = await import("node:fs");
+    await f.store.getLatestCommittedSeq(f.id);
+    appendFileSync(f.file, "{");
+    const damaged = readFileSync(f.file);
+    await expect(f.manager.appendTimelineItem(f.id, assistantText("refused"))).rejects.toThrow(
+      "changed",
+    );
+    vi.spyOn(f.session, "streamHistory").mockImplementation(async function* () {
+      yield { type: "timeline", provider: "codex", item: assistantText("restored") } as const;
+    });
+    await f.manager.hydrateTimelineFromProvider(f.id, { force: true });
+    const saved = readdirSync(f.directory).find((name) => name.includes(".orphaned-"));
+    expect(saved).toBeDefined();
+    expect(readFileSync(join(f.directory, saved!)).equals(damaged)).toBe(true);
+    await f.manager.appendTimelineItem(f.id, assistantText("next"));
+    expect((await f.store.getCommittedRows(f.id)).map((row) => row.item)).toEqual([
+      assistantText("restored"),
+      assistantText("next"),
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("live tail review: damage before the tail refuses both attempts before provider start", async () => {
+  const f = await coldReceiptFixture(true);
+  try {
+    const original = readFileSync(f.file);
+    for (const attempt of [1, 2]) {
+      const run = f.manager.streamAgent(f.id, "request", { clientMessageId: "request-" + attempt });
+      await expect(run.next()).rejects.toThrow();
+      expect(f.start).not.toHaveBeenCalled();
+      expect(f.manager.hasInFlightRun(f.id)).toBe(false);
+    }
+    expect(readFileSync(f.file).equals(original)).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("live tail review: first receipt replay precedes the provider start timeout", async () => {
+  const f = await coldReceiptFixture();
+  const wait = vi.spyOn(f.manager, "waitForAgentRunStart");
+  try {
+    f.hold();
+    const dispatch = startAgentRun(f.manager, f.id, "request", logger, {
+      runOptions: { clientMessageId: "request" },
+    }).then(() => waitForAgentRunStartWithTimeout(f.manager, f.id));
+    await f.entered.promise;
+    const waiting = { provider: f.start.mock.calls.length, timeout: wait.mock.calls.length };
+    f.release.resolve();
+    await dispatch;
+    await f.manager.flush();
+    expect(waiting).toEqual({ provider: 0, timeout: 0 });
+    expect(f.start).toHaveBeenCalledTimes(1);
+    expect(await f.manager.hasSubmittedFinishMessage(f.id, "request")).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
+test("live tail review: delayed steer receipt and early echo commit one prompt", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "steer-receipt-"));
+  const store = new FileAgentTimelineStore(directory);
+  const entered = deferred<void>(),
+    release = deferred<void>();
+  const lookup = store.getSubmission.bind(store);
+  vi.spyOn(store, "getSubmission").mockImplementation(async (id, key) => {
+    if (key === "steered") {
+      entered.resolve();
+      await release.promise;
+    }
+    return lookup(id, key);
+  });
+  const session = new SteeringTestSession({ provider: "codex", cwd: directory });
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    durableTimelineStore: store,
+    logger,
+  });
+  const { id } = await manager.createAgent({ provider: "codex", cwd: directory }, undefined, {});
+  try {
+    const stream = manager.streamAgent(id, "begin");
+    await stream.next();
+    const steer = manager.steerAgentRun(id, "follow up", { clientMessageId: "steered" });
+    await entered.promise;
+    // An event from the provider can arrive while the first lookup is still pending.
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      item: {
+        type: "user_message",
+        text: "follow up",
+        clientMessageId: "steered",
+        messageId: "provider-steered",
+      },
+    });
+    release.resolve();
+    await steer;
+    await manager.flush();
+    const rows = await store.getCommittedPromptRows(id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      providerMessageId: "provider-steered",
+      item: { clientMessageId: "steered" },
+    });
+    await stream.return(undefined);
+  } finally {
+    release.resolve();
+    await manager.closeAgent(id);
+    await store.flushIndex(id);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("live tail review: held write fixture uses a bounded seed", async () => {
+  const store: AgentTimelineStore = new RecordingTimelineStore();
+  for (let i = 0; i < 150; i++)
+    await store.appendCommitted("sample", { type: "user_message", text: String(i) });
+  expect((await store.getLiveTail?.("sample"))?.rows).toHaveLength(128);
+});

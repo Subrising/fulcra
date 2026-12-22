@@ -260,9 +260,15 @@ import { FINISH_NOTIFICATION_MESSAGE_PREFIX } from "./agent-prompt.js";
 import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 
+class TimelineInputError extends Error {}
+
 /** A start that ends with no turn to fail: a stale provider session, or an input a final check withdrew (FU-422). */
 function endsWithoutFailedTurn(error: unknown): error is Error {
-  return error instanceof FinalInputWithdrawnError || isStaleProviderSessionError(error);
+  return (
+    error instanceof TimelineInputError ||
+    error instanceof FinalInputWithdrawnError ||
+    isStaleProviderSessionError(error)
+  );
 }
 import {
   PASEO_MCP_SERVER_NAME,
@@ -1633,6 +1639,22 @@ export class AgentManager {
       this.durableTimelineStore?.hasLoadedSubmission?.(parentId, messageId) ||
       this.timelineStore.getSubmittedUserMessage(parentId, messageId) !== null
     );
+  }
+
+  /** A tail can skip a damaged record. Build the pinned receipt index before
+   * handing input to the provider, outside the provider startup timeout. */
+  async prepareTimelineInput(id: string, messageId?: string): Promise<void> {
+    const store = this.durableTimelineStore;
+    if (!store?.getLiveTail) return;
+    try {
+      this.assertTimelineHealthy(id);
+      if (messageId && store.getSubmission) await store.getSubmission(id, messageId);
+      else await store.getLatestCommittedSeq(id);
+    } catch (cause) {
+      throw new TimelineInputError("Cannot verify timeline receipts before sending input", {
+        cause,
+      });
+    }
   }
 
   private async findSubmission(id: string, messageId: string): Promise<AgentTimelineRow | null> {
@@ -3373,6 +3395,10 @@ export class AgentManager {
   async getTimelineSize(id: string): Promise<number> {
     this.requireAgent(id);
     return this.durableTimelineStore?.getProjectedCount?.(id) ?? this.timelineStore.count(id);
+  }
+
+  getTimelinePosition(id: string) {
+    return { epoch: this.getTimelineEpoch(id), seq: this.timelineStore.getNextSeq(id) - 1 };
   }
 
   getTimelineEpoch(id: string): string {
@@ -6802,6 +6828,8 @@ export class AgentManager {
         };
         const task = (async () => {
           try {
+            if (this.durableTimelineStore?.getLiveTail)
+              await this.prepareTimelineInput(agent.id, options?.clientMessageId);
             if (options?.clientMessageId) {
               await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted");
               this.emitState(agent);
@@ -7179,6 +7207,8 @@ export class AgentManager {
         }
         turnOptions = { ...options, [CODEX_TURN_ADMISSION]: admission };
       }
+      if (this.durableTimelineStore?.getLiveTail)
+        await this.prepareTimelineInput(agentId, options?.clientMessageId);
       await this.recoverCostAccounting(agent);
       validate();
       const result = await this.withInput(
@@ -7599,27 +7629,32 @@ export class AgentManager {
         if (!expectedTurnId || !agent.session.steerActiveTurn) {
           return { status: "unavailable" };
         }
-        const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await nativeDispatch(
-            () => (
-              assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
-              agent.session.steerActiveTurn!(prompt, {
-                ...options,
-                expectedTurnId,
-              })
-            ),
-          );
-          if (admission.status === "accepted") {
-            await this.recordAcceptedSteer(
-              agent,
-              prompt,
-              options?.clientMessageId,
-              expectedTurnId,
-              admission.providerMessageId,
+        const result = await this.runSteerAdmission(
+          agent,
+          expectedTurnId,
+          options?.clientMessageId,
+          async () => {
+            const admission = await nativeDispatch(
+              () => (
+                assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
+                agent.session.steerActiveTurn!(prompt, {
+                  ...options,
+                  expectedTurnId,
+                })
+              ),
             );
-          }
-          return admission;
-        });
+            if (admission.status === "accepted") {
+              await this.recordAcceptedSteer(
+                agent,
+                prompt,
+                options?.clientMessageId,
+                expectedTurnId,
+                admission.providerMessageId,
+              );
+            }
+            return admission;
+          },
+        );
         // An unavailable answer is only safe to fall back from while this admission
         // still owns the active turn. Never let an A admission replace a later B.
         if (result.status === "unavailable" && agent.activeTurnId !== expectedTurnId) {
@@ -7667,27 +7702,32 @@ export class AgentManager {
         }
 
         const result = agent.session.steerActiveTurn
-          ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-              const admission = await nativeDispatch(
-                () => (
-                  assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
-                  agent.session.steerActiveTurn!(prompt, {
-                    ...options,
-                    expectedTurnId,
-                  })
-                ),
-              );
-              if (admission.status === "accepted") {
-                await this.recordAcceptedSteer(
-                  agent,
-                  prompt,
-                  options?.clientMessageId,
-                  expectedTurnId,
-                  admission.providerMessageId,
+          ? await this.runSteerAdmission(
+              agent,
+              expectedTurnId,
+              options?.clientMessageId,
+              async () => {
+                const admission = await nativeDispatch(
+                  () => (
+                    assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
+                    agent.session.steerActiveTurn!(prompt, {
+                      ...options,
+                      expectedTurnId,
+                    })
+                  ),
                 );
-              }
-              return admission;
-            })
+                if (admission.status === "accepted") {
+                  await this.recordAcceptedSteer(
+                    agent,
+                    prompt,
+                    options?.clientMessageId,
+                    expectedTurnId,
+                    admission.providerMessageId,
+                  );
+                }
+                return admission;
+              },
+            )
           : { status: "unavailable" as const };
         if (result.status === "accepted") {
           return { status: "steered" };
@@ -7727,6 +7767,7 @@ export class AgentManager {
   private async runSteerAdmission<T>(
     agent: ActiveManagedAgent,
     expectedTurnId: string,
+    messageId: string | undefined,
     operation: () => Promise<T>,
   ): Promise<T> {
     return this.runForegroundMutation(agent.id, async () => {
@@ -7739,6 +7780,9 @@ export class AgentManager {
       const barrier: SteerEventBarrier = { events: [] };
       this.steerEventBarriers.set(agent.id, barrier);
       try {
+        if (this.durableTimelineStore?.getLiveTail)
+          await this.prepareTimelineInput(agent.id, messageId);
+        this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
         return await operation();
       } finally {
         if (this.steerEventBarriers.get(agent.id) === barrier) {
@@ -8449,13 +8493,24 @@ export class AgentManager {
     const outcome = await this.queueTimelineWrite(
       agentId,
       async (): Promise<{ rows: AgentTimelineRow[] } | { error: unknown }> => {
-        let previousRows: AgentTimelineRow[] = [];
+        let previousRows: AgentTimelineRow[] | null = null;
         let deleted = false;
+        const store = this.durableTimelineStore;
         try {
-          if (this.durableTimelineStore)
-            previousRows = await this.durableTimelineStore.getCommittedRows(agentId);
-          await this.durableTimelineStore?.deleteAgent(agentId);
-          deleted = true;
+          if (store) {
+            try {
+              previousRows = await store.getCommittedRows(agentId);
+            } catch (error) {
+              if (!store.setAsideJournal) throw error;
+              await store.setAsideJournal(agentId);
+              this.logger.warn(
+                { err: error, agentId },
+                "Moved unreadable timeline aside before rebuilding",
+              );
+            }
+            if (previousRows) await store.deleteAgent(agentId);
+            deleted = true;
+          }
           const seed = await this.loadCommittedTimelineSeed(agentId, new Date());
           this.timelineStore.delete(agentId);
           this.timelineStore.initialize(agentId, seed);
@@ -8471,8 +8526,10 @@ export class AgentManager {
           return { rows };
         } catch (error) {
           // Put the old rows back, so the next write does not meet an empty durable timeline.
-          if (deleted && this.durableTimelineStore) {
-            await this.durableTimelineStore.bulkInsert(agentId, previousRows);
+          if (deleted && store) {
+            // A failed rebuild with no readable backup must keep writes fenced.
+            if (!previousRows) throw error;
+            await store.bulkInsert(agentId, previousRows);
             this.timelineStore.initialize(
               agentId,
               await this.loadCommittedTimelineSeed(agentId, new Date()),
@@ -10803,12 +10860,14 @@ export class AgentManager {
     item: AgentTimelineItem,
     options?: { providerMessageId?: string; turnId?: string },
   ): Promise<void> {
-    if (
-      item.type === "user_message" &&
-      item.clientMessageId &&
-      (await this.findSubmission(agent.id, item.clientMessageId))
-    )
-      return;
+    if (item.type === "user_message" && item.clientMessageId) {
+      // Admission has already populated the pinned index. Do not start a
+      // second disk lookup after provider acceptance.
+      const duplicate = this.durableTimelineStore?.hasLoadedSubmission
+        ? this.hasSubmittedFinishMessageNow(agent.id, item.clientMessageId)
+        : await this.findSubmission(agent.id, item.clientMessageId);
+      if (duplicate) return;
+    }
     this.touchUpdatedAt(agent);
     if (item.type === "user_message") agent.lastUserMessageAt = new Date();
     await this.recordAndDispatchTimelineItem(

@@ -73,6 +73,7 @@ function fixture() {
   const manager = {
     getAgent: () => live,
     getLiveTimeline: () => items.slice(-128),
+    getTimelinePosition: () => ({ epoch: "sample", seq: items.length }),
     fetchTimeline: async (
       _id: string,
       { cursor, limit }: { cursor?: { seq: number }; limit: number },
@@ -211,4 +212,20 @@ test("FU-611: a real failure of an allowed continuation still sends BLOCKED", as
   await new IdleTurnRecovery(f.deps).handle("worker");
   expect(f.blocked).toHaveBeenCalledTimes(1);
   expect(f.blocked.mock.calls[0]![1]).toContain("could not be continued safely");
+});
+
+test("live tail review: equal tail lengths distinguish new sequences and epochs", async () => {
+  const f = fixture();
+  const recovery = new IdleTurnRecovery(f.deps);
+  f.setItems([user(), ...Array(127).fill(tool)]);
+  for (const [epoch, seq] of [
+    ["first", 300],
+    ["first", 428],
+    ["second", 428],
+  ]) {
+    Object.assign(f.manager, { getTimelinePosition: () => ({ epoch, seq }) });
+    await recovery.handle("worker");
+    await recovery.handle("worker");
+  }
+  expect(f.manager.runAgent).toHaveBeenCalledTimes(3);
 });

@@ -50,6 +50,7 @@ export type AgentRunController = Pick<
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
 > & {
+  prepareTimelineInput?: AgentManager["prepareTimelineInput"];
   reloadAgentSession(...args: Parameters<AgentManager["reloadAgentSession"]>): Promise<unknown>;
 };
 
@@ -223,6 +224,10 @@ async function startAgentRunInner(
   options?: StartAgentRunOptions,
 ): Promise<{ disposition: PromptDispatchDisposition }> {
   const finishCheck = options && finishDispatchChecks.get(options);
+  finishCheck?.();
+  // The provider startup clock starts after dispatch. A cold receipt replay
+  // belongs to admission and must finish before selecting or replacing a run.
+  await agentManager.prepareTimelineInput?.(agentId, options?.runOptions?.clientMessageId);
   finishCheck?.();
   const snapshot = agentManager.getAgent(agentId);
   const steered = await steerOrReplaceActiveRun(agentManager, agentId, prompt, options);

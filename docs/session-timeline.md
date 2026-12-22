@@ -50,14 +50,19 @@ Never use it to answer a history request or to decide that a message was never s
 
 The manager keeps the active turn until its observers finish. When idle, it cuts the live list
 back to 128 display rows after it passes 256. Metrics count the resident rows. For an exact
-history size, use the projected count in the validated index file. Older index files lack
-this count, so the first size request can still require a journal scan.
+history size, use the projected count in the validated index file. If the count is missing,
+the first size request can scan the journal and save the count for the next start.
+Use the epoch and last sequence number to identify a turn ending. Different turns can
+have the same number of live rows.
 
-Client pages and receipt checks use the journal. The first write or lookup of an older
-message can build the full index. It includes receipts for user prompts, agent messages
-and heartbeat notices. A failed write stops publication before the live list can advance.
-Explicit replacement still needs the old rows for recovery. A session without a durable
-store keeps its full history in memory.
+The first prompt can build the full journal index. Check receipts before calling the
+provider or starting its timeout. Damage before the live sample can first appear here.
+If a send fails and its receipt is unreadable, keep delivery uncertain to prevent a second send.
+A failed write stops publication before the live list can advance.
+
+An explicit reload needs the old rows for recovery. If the journal cannot be read,
+the daemon moves its segments aside with a shared `.orphaned-<id>` suffix before rebuilding.
+Keep those files for recovery. A session without a durable store keeps its full history in memory.
 
 A tail fetch or a `before` page (no turn or whole-turn expansion, limit 1 to 1,000) of an unloaded journal of 1 MiB or
 more does not open the journal: it reads records backward from the end of the last segment, at

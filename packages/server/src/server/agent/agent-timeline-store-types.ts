@@ -95,6 +95,8 @@ export interface AgentTimelineStore {
   getCommittedPromptRows?(agentId: string): Promise<AgentTimelineRow[]>;
   getLastItem(agentId: string): Promise<AgentTimelineItem | null>;
   getLastAssistantMessage(agentId: string): Promise<string | null>;
+  /** Preserve every segment of an unreadable journal before an explicit rebuild. */
+  setAsideJournal?(agentId: string): Promise<void>;
   deleteAgent(agentId: string): Promise<void>;
   bulkInsert(agentId: string, rows: readonly AgentTimelineRow[]): Promise<void>;
   updateCommittedRow(agentId: string, row: AgentTimelineRow): Promise<void>;

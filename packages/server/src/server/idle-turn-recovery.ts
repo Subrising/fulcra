@@ -99,14 +99,25 @@ export class IdleTurnRecovery {
     const live = this.idleWorker(id);
     if (!live) return false;
     let items = manager.getLiveTimeline?.(id) ?? [];
+    if (!items.length) return false;
+    const { epoch, seq } = manager.getTimelinePosition(id);
     // A long turn can hide its recovery prompt or WAITING line beyond the live tail.
     if (!items.some(isTurnPrompt) && unfinishedIdleTurn(items)) {
-      const turn = await this.readLastTurn(id);
+      const turn = await this.readLastTurn(id).catch((err) => {
+        this.deps.logger.warn(
+          { err, agentId: id },
+          "Could not read the unfinished turn. Continue with finish reporting.",
+        );
+        return null;
+      });
       if (!turn) return false;
       items = turn;
       const current = this.idleWorker(id);
+      if (!current) return false;
+      const position = manager.getTimelinePosition(id);
       if (
-        !current ||
+        position.epoch !== epoch ||
+        position.seq !== seq ||
         current.instanceId !== live.instanceId ||
         current.lastUserMessageAt !== live.lastUserMessageAt
       )
@@ -114,7 +125,7 @@ export class IdleTurnRecovery {
     }
     const unfinished = unfinishedIdleTurn(items);
     if (!unfinished) return false;
-    const stamp = JSON.stringify([live.instanceId, live.lastUserMessageAt, items.length]);
+    const stamp = JSON.stringify([live.instanceId, live.lastUserMessageAt, epoch, seq]);
     if (this.handled.get(id) === stamp) return true;
     this.handled.set(id, stamp);
     if (unfinished.retried) {

@@ -1366,11 +1366,19 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
 
   getProjectedCount(id: string) {
     return this.serialize(id, async () => {
-      if (!this.journals.has(id) && !this.faults.has(id) && !(await this.pendingDelete(id))) {
+      const cold =
+        !this.journals.has(id) && !this.faults.has(id) && !(await this.pendingDelete(id));
+      if (cold) {
         const sidecar = await this.readCurrentSidecar(id);
         if (sidecar?.projectedCount !== undefined) return sidecar.projectedCount;
       }
-      return (await this.readable(id)).memory.count(id);
+      const journal = await this.readable(id);
+      if (cold && journal.owner === this) {
+        await this.writeIndex(id).catch((error) =>
+          this.logger?.warn({ err: error }, "Could not save the timeline count"),
+        );
+      }
+      return journal.memory.count(id);
     });
   }
 
@@ -1458,6 +1466,32 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       return item?.type === "assistant_message" ? item.text : null;
     });
   }
+  setAsideJournal(id: string): Promise<void> {
+    return this.serialize(id, async () => {
+      await this.reconcileRetention(id);
+      if (await this.pendingDelete(id)) throw new Error(PENDING_DELETE_MESSAGE);
+      this.clearIndexTimer(id);
+      const suffix = ".orphaned-" + randomUUID();
+      // Keep the first segment until all later segments are safe. Never unlink
+      // unreadable history or substitute the live suffix for a backup.
+      const numbers = await this.segmentNumbers(id);
+      if (!numbers.length)
+        throw new TimelineJournalIntegrityError("Timeline journal segment missing");
+      try {
+        for (const number of numbers.toReversed()) {
+          const file = this.file(id, number);
+          await fsp.rename(file, file + suffix);
+        }
+        await syncDirectory(this.directory);
+      } catch (error) {
+        this.faults.set(id, error);
+        throw error;
+      }
+      this.forget(id);
+      this.faults.delete(id);
+    });
+  }
+
   /** Removes the live journal and its index. Retained history is untouched; see `purgeAgent`. */
   deleteAgent(id: string): Promise<void> {
     return this.serialize(id, async () => {
