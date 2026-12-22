@@ -98,12 +98,14 @@ function fixture(
   const byId = new Map(chats.map((chat) => [chat.id, chat]));
   const pending = new Map<string, Map<string, { id: string }>>();
   const delivered: Array<{ leadId: string; prompt: string }> = [];
+  let sequence = 0;
   const manager = {
     getAgent: (id: string) => byId.get(id) ?? null,
     listAgents: () => [...byId.values()],
     hasInFlightRun: (id: string) => byId.get(id)?.lifecycle === "running",
     getPendingPermissions: (id: string) => [...(pending.get(id)?.values() ?? [])],
     getLastAssistantMessage: async (id: string) => byId.get(id)?.lastMessage ?? null,
+    getTimelinePosition: () => ({ epoch: "sample", seq: sequence }),
     nativeReportOwnsFinish: () => false,
     archiveLedgerTransferOffer: async () => options.transferOffer ?? "",
   } as unknown as AgentManager;
@@ -155,6 +157,7 @@ function fixture(
     }
     if (permission.type === "permission_resolved")
       pending.get(agentId)?.delete(permission.requestId!);
+    if (permission.type === "timeline") sequence++;
     service.onEvent({ type: "agent_stream", agentId, event } as AgentManagerEvent);
   };
   const turn = (agentId: string, userMessage: object = { text: "do the task" }) => {
@@ -276,7 +279,7 @@ describe("report-up", () => {
       recordFinalInputHandoff(options[FINAL_INPUT_CHECK]);
     });
     Object.assign(f.manager, {
-      getTimeline: () => items,
+      getLiveTimeline: () => items,
       canRunUnscopedLimitResume: () => true,
       runAgent: run,
     });
@@ -308,7 +311,7 @@ describe("report-up", () => {
     const remote = mock.fn(async () => true);
     const f = nativeFixture([lead, worker()], { remoteNotice: remote, enabled: false });
     Object.assign(f.manager, {
-      getTimeline: () => [
+      getLiveTimeline: () => [
         { type: "user_message", text: IDLE_TURN_PROMPT },
         {
           type: "tool_call",
@@ -333,6 +336,42 @@ describe("report-up", () => {
       expect(f.delivered).toEqual([]);
     } finally {
       f.cleanup();
+    }
+  });
+
+  test("live tail review: an older page fault still reports BLOCKED", async () => {
+    const chat = { ...worker(), lastMessage: "BLOCKED missing input" };
+    const f = fixture([lead, chat]);
+    try {
+      const read = mock.fn(async () => {
+        throw new Error("read failed");
+      });
+      Object.assign(f.manager, {
+        getLiveTimeline: () => [{ type: "tool_call", name: "read" }],
+        fetchTimeline: read,
+      });
+      f.turn(WORKER);
+      await f.settle();
+      expect(read).toHaveBeenCalledOnce();
+      expect(f.delivered).toHaveLength(1);
+      expect(f.delivered[0]?.prompt).toContain("BLOCKED missing input");
+    } finally {
+      f.service.stop();
+    }
+  });
+
+  test("live tail review: a finished worker reports an unreadable answer", async () => {
+    const f = fixture([lead, worker()]);
+    try {
+      f.manager.getLastAssistantMessage = async () => {
+        throw new Error("read failed");
+      };
+      f.turn(WORKER);
+      await f.settle();
+      expect(f.delivered).toHaveLength(1);
+      expect(f.delivered[0]?.prompt).toContain("last answer could not be read");
+    } finally {
+      f.service.stop();
     }
   });
 
@@ -1233,6 +1272,20 @@ describe("idle-lead nudge", () => {
     ...worker(),
     lastMessage: "Tests pass.",
     lifecycle: "idle",
+  });
+
+  test("live tail review: an unreadable lead answer suppresses a nudge", async () => {
+    const f = fixture([lead, idleWorker()], { ledger: owned });
+    try {
+      f.manager.getLastAssistantMessage = async () => {
+        throw new Error("read failed");
+      };
+      f.turn(LEAD);
+      await f.settle();
+      expect(f.delivered).toHaveLength(0);
+    } finally {
+      f.service.stop();
+    }
   });
 
   test("the lead gets one short message that lists its open items and idle workers", async () => {
@@ -3389,7 +3442,7 @@ describe("FU-424 a lost finish notice reaches the lead once", () => {
       archiveLedgerTransferOffer: async () => "",
       nativeFinishReceiptStatus: async () => "missing",
       // The lead's timeline holds every notice that reached it.
-      hasSubmittedFinishMessageNow: (leadId: string, messageId: string) =>
+      hasSubmittedFinishMessage: async (leadId: string, messageId: string) =>
         input.leadHasMessage === true ||
         delivered.some((item) => item.leadId === leadId && item.messageId === messageId),
     } as unknown as AgentManager;

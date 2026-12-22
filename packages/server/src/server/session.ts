@@ -2235,7 +2235,11 @@ export class Session {
     this.unsubscribeAgentEvents = this.agentManager.subscribe(
       (event) => {
         if (event.type === "timeline_replacement") {
-          this.deliverTimelineReplacement(event.agentId, this.rewindInitiators.get(event.agentId));
+          this.deliverTimelineReplacement(
+            event.agentId,
+            event,
+            this.rewindInitiators.get(event.agentId),
+          );
           return;
         }
 
@@ -6174,8 +6178,8 @@ export class Session {
         await this.agentUpdates.forwardLiveAgent(resumed);
         return resumed;
       });
-      const timelineSize = this.agentManager.getTimeline(snapshot.id).length;
       if (requestId) {
+        const timelineSize = await this.agentManager.getTimelineSize(snapshot.id);
         const agentPayload = await this.buildAgentPayload(snapshot);
         this.emit({
           type: "status",
@@ -6426,8 +6430,8 @@ export class Session {
       }
       await this.agentManager.hydrateTimelineFromProvider(agentId, { broadcast: true });
       await this.agentUpdates.forwardLiveAgent(snapshot);
-      const timelineSize = this.agentManager.getTimeline(agentId).length;
       if (requestId) {
+        const timelineSize = await this.agentManager.getTimelineSize(agentId);
         this.emit({
           type: "status",
           payload: {
@@ -6553,10 +6557,13 @@ export class Session {
     }
   }
 
-  private deliverTimelineReplacement(agentId: string, initiatingSource?: object): void {
+  private deliverTimelineReplacement(
+    agentId: string,
+    timeline: Pick<AgentTimelineFetchResult, "epoch" | "rows">,
+    initiatingSource?: object,
+  ): void {
     const agent = this.agentManager.getAgent(agentId);
     if (!agent) return;
-    const timeline = this.agentManager.fetchTimeline(agentId, { limit: 0 });
     const epoch = timeline.epoch;
 
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
@@ -9705,7 +9712,7 @@ export class Session {
     const agent = await this.buildAgentPayload(snapshot);
     const timeline = msg.turnId
       ? await this.agentManager.fetchTimelineTurn(msg.agentId, msg.turnId, options)
-      : this.agentManager.fetchTimeline(msg.agentId, options);
+      : await this.agentManager.fetchTimeline(msg.agentId, options);
     return { timeline, provider: snapshot.provider, agent, retained: false };
   }
 
@@ -9736,15 +9743,9 @@ export class Session {
         logger: this.sessionLogger,
       });
       const rows = await this.agentManager.getTimelineRows(msg.agentId);
-      const { epoch } = this.agentManager.fetchTimeline(msg.agentId, {
-        direction: "tail",
-        limit: 1,
-      });
+      const epoch = this.agentManager.getTimelineEpoch(msg.agentId);
       const result = await searchTimeline({ rows, query: msg.query, cursor: msg.cursor });
-      if (
-        this.agentManager.fetchTimeline(msg.agentId, { direction: "tail", limit: 1 }).epoch !==
-        epoch
-      ) {
+      if (this.agentManager.getTimelineEpoch(msg.agentId) !== epoch) {
         throw new Error("History changed; search again");
       }
       this.emitForSource(
@@ -10108,7 +10109,7 @@ export class Session {
         logger: this.sessionLogger,
       });
       const agentPayload = await this.buildAgentPayload(snapshot);
-      const timeline = this.agentManager.fetchTimeline(msg.agentId, {
+      const timeline = await this.agentManager.fetchTimeline(msg.agentId, {
         direction: "tail",
         limit: 0,
       });

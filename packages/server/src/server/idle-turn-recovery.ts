@@ -65,24 +65,67 @@ export class IdleTurnRecovery {
     },
   ) {}
 
+  private async readLastTurn(id: string): Promise<AgentTimelineItem[] | null> {
+    const manager = this.deps.agentManager;
+    const pages: AgentTimelineItem[][] = [];
+    let page = await manager.fetchTimeline(id, { limit: 256 });
+    for (;;) {
+      const entries = page.rows.map((row) => row.item);
+      pages.push(entries);
+      if (entries.some(isTurnPrompt) || !page.hasOlder || page.startSeq === null) break;
+      const cursor = { epoch: page.epoch, seq: page.startSeq };
+      page = await manager.fetchTimeline(id, { direction: "before", cursor, limit: 256 });
+      if (page.reset || (page.startSeq !== null && page.startSeq >= cursor.seq)) return null;
+    }
+    return pages.toReversed().flat();
+  }
+
+  private idleWorker(id: string) {
+    const agent = this.deps.agentManager.getAgent(id);
+    return !this.deps.stopped() &&
+      agent &&
+      !agent.internal &&
+      !agent.archivedAt &&
+      agent.lifecycle === "idle"
+      ? agent
+      : null;
+  }
+
   /** One action per observed idle turn. The recovery prompt in history prevents a second continuation. */
   async handle(id: string): Promise<boolean> {
     // A terminal event precedes the manager's run cleanup. Let that cleanup finish first.
     await new Promise<void>((resolve) => setImmediate(resolve));
     const { agentManager: manager } = this.deps;
-    const live = manager.getAgent(id);
-    if (
-      this.deps.stopped() ||
-      !live ||
-      live.internal ||
-      live.archivedAt ||
-      live.lifecycle !== "idle"
-    )
-      return false;
-    const items = manager.getTimeline?.(id) ?? [];
+    const live = this.idleWorker(id);
+    if (!live) return false;
+    let items = manager.getLiveTimeline?.(id) ?? [];
+    if (!items.length) return false;
+    const { epoch, seq } = manager.getTimelinePosition(id);
+    // A long turn can hide its recovery prompt or WAITING line beyond the live tail.
+    if (!items.some(isTurnPrompt) && unfinishedIdleTurn(items)) {
+      const turn = await this.readLastTurn(id).catch((err) => {
+        this.deps.logger.warn(
+          { err, agentId: id },
+          "Could not read the unfinished turn. Continue with finish reporting.",
+        );
+        return null;
+      });
+      if (!turn) return false;
+      items = turn;
+      const current = this.idleWorker(id);
+      if (!current) return false;
+      const position = manager.getTimelinePosition(id);
+      if (
+        position.epoch !== epoch ||
+        position.seq !== seq ||
+        current.instanceId !== live.instanceId ||
+        current.lastUserMessageAt !== live.lastUserMessageAt
+      )
+        return false;
+    }
     const unfinished = unfinishedIdleTurn(items);
     if (!unfinished) return false;
-    const stamp = JSON.stringify([live.instanceId, live.lastUserMessageAt, items.length]);
+    const stamp = JSON.stringify([live.instanceId, live.lastUserMessageAt, epoch, seq]);
     if (this.handled.get(id) === stamp) return true;
     this.handled.set(id, stamp);
     if (unfinished.retried) {

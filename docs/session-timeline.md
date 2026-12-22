@@ -40,9 +40,31 @@ objects that garbage collection must visit in a long chat. The turn and file ind
 
 A display row can cover several source records. The daemon keeps their sequence ranges in numeric
 arrays and reads only the contributing records from disk. An update replaces the cached row at its
-original position. The journal remains authoritative. Active sessions can still keep their displayed timeline.
+original position. The journal remains authoritative.
 
-A tail fetch or a `before` page (no turn, limit 1 to 1,000) of an unloaded journal of 1 MiB or
+## Live sessions
+
+On resume, the manager needs the epoch, the next sequence number and a recent sample for live events.
+It can read these from the start and end of a large journal. The sample can start inside a message.
+Never use it to answer a history request or to decide that a message was never sent.
+
+The manager keeps the active turn until its observers finish. When idle, it cuts the live list
+back to 128 display rows after it passes 256. Metrics count the resident rows. For an exact
+history size, use the projected count in the validated index file. If the count is missing,
+the first size request can scan the journal and save the count for the next start.
+Use the epoch and last sequence number to identify a turn ending. Different turns can
+have the same number of live rows.
+
+The first prompt can build the full journal index. Check receipts before calling the
+provider or starting its timeout. Damage before the live sample can first appear here.
+If a send fails and its receipt is unreadable, keep delivery uncertain to prevent a second send.
+A failed write stops publication before the live list can advance.
+
+An explicit reload needs the old rows for recovery. If the journal cannot be read,
+the daemon moves its segments aside with a shared `.orphaned-<id>` suffix before rebuilding.
+Keep those files for recovery. A session without a durable store keeps its full history in memory.
+
+A tail fetch or a `before` page (no turn or whole-turn expansion, limit 1 to 1,000) of an unloaded journal of 1 MiB or
 more does not open the journal: it reads records backward from the end of the last segment, at
 most 8 MiB. Tool calls and plugin rows merge with earlier rows of the same identity, so the tail
 read falls back to a full load when the page holds one whose start it has not read. A `before`

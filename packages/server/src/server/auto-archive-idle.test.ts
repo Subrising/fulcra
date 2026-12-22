@@ -179,6 +179,26 @@ describe("FU-752 protection", () => {
     const archive = vi.fn().mockResolvedValue("archived");
     expect(await runAutoArchivePass({ ...base(), archive })).toBe(doneWorker().id);
   });
+  test("waits for a journal reply and rechecks the worker after the read", async () => {
+    const archive = vi.fn().mockResolvedValue("archived");
+    let status = "idle";
+    const deps = { ...base(), archive, lifecycleOf: () => status };
+    expect(await runAutoArchivePass({ ...deps, lastMessageOf: async () => "BLOCKED" })).toBeNull();
+    expect(
+      await runAutoArchivePass({
+        ...deps,
+        lastMessageOf: async () => {
+          status = "running";
+          return "DONE";
+        },
+      }),
+    ).toBeNull();
+    expect(archive).not.toHaveBeenCalled();
+    status = "idle";
+    expect(await runAutoArchivePass({ ...deps, lastMessageOf: async () => "DONE finished" })).toBe(
+      doneWorker().id,
+    );
+  });
   test("a done-idle worker with a pending heartbeat is not archived", async () => {
     const archive = vi.fn().mockResolvedValue("archived");
     const scheduledAgentIds = async () => new Set([doneWorker().id]);

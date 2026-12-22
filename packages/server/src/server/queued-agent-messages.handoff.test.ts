@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { QueuedAgentMessages, handoffRetryDelay } from "./queued-agent-messages.js";
@@ -67,8 +67,38 @@ describe("a final notice handoff that timed out", () => {
       timers: Map<string, NodeJS.Timeout>;
     };
     await internal.load();
-    return { internal, told };
+    return { internal, told, heldMessagesPath };
   }
+
+  test("live tail review: failed dispatch and failed receipt persist uncertainty", async () => {
+    const { internal, heldMessagesPath } = await queue("queued");
+    const batch = internal as unknown as {
+      deps: { agentManager: { trustedPlugins: unknown; hasSubmittedFinishMessage: unknown } };
+      records: Array<{ state: string }>;
+      dispatchBatch(
+        id: string,
+        records: unknown[],
+        batch: string,
+        checks: Map<unknown, unknown>,
+      ): Promise<void>;
+    };
+    const record = batch.records[0]!;
+    record.state = "dispatching";
+    let attempts = 0;
+    batch.deps.agentManager.trustedPlugins = {
+      agentInput: async () => {
+        attempts++;
+        throw new Error("send failed");
+      },
+    };
+    batch.deps.agentManager.hasSubmittedFinishMessage = async () => {
+      throw new Error("read failed");
+    };
+    await batch.dispatchBatch(LANE, [record], "m1", new Map());
+    expect(attempts).toBe(1);
+    expect(record.state).toBe("uncertain");
+    expect(JSON.parse(readFileSync(heldMessagesPath, "utf8"))[0].state).toBe("uncertain");
+  });
 
   test("is checked again three times before a chat is told", async () => {
     const { internal, told } = await queue("Final notice handoff timed out");

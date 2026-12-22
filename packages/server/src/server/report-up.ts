@@ -358,9 +358,16 @@ interface NudgeState {
   deferred?: boolean;
 }
 
+const UNREADABLE_ANSWER = "The last answer could not be read.";
+
 /** FU-434: a final message the lead must act on now. An unreadable message counts as urgent. */
 function urgentResult(lastMessage: string | null | undefined): boolean {
-  return lastMessage === null || lastMessage === undefined || URGENT_RESULT_LINE.test(lastMessage);
+  return (
+    lastMessage === null ||
+    lastMessage === undefined ||
+    lastMessage === UNREADABLE_ANSWER ||
+    URGENT_RESULT_LINE.test(lastMessage)
+  );
 }
 
 export class ReportUpService {
@@ -692,7 +699,7 @@ export class ReportUpService {
       .catch(() => "missing" as const);
     if (
       receipt === "delivered" ||
-      agentManager.hasSubmittedFinishMessageNow(notice.parentId, notice.messageId)
+      (await agentManager.hasSubmittedFinishMessage(notice.parentId, notice.messageId))
     ) {
       await agentStorage.resolveUnknownFinishNotice(childId, notice.messageId, {
         status: "delivered",
@@ -758,14 +765,40 @@ export class ReportUpService {
     this.timers.add(timer);
   }
 
+  /** Preserve the distinction between no answer and a failed journal read. */
+  private async readLastAnswer(id: string): Promise<string | null> {
+    try {
+      return await this.deps.agentManager.getLastAssistantMessage(id);
+    } catch (err) {
+      this.deps.logger.warn({ err, agentId: id }, "Could not read the last answer");
+      return UNREADABLE_ANSWER;
+    }
+  }
+
   private onTurnEnd(input: ReportTurnEnd): void {
     if (this.stopped) return;
     const { agentId } = input;
     if (input.failed) this.stopNudge(agentId);
     else this.nudgeStopped.delete(agentId);
     this.checkIdleLeads();
-    void (input.failed ? Promise.resolve(false) : this.idleTurns.handle(agentId))
-      .then((handled) => handled || this.handleRoutedFinish(input))
+    void (
+      input.failed
+        ? Promise.resolve(false)
+        : this.idleTurns.handle(agentId).catch((err) => {
+            this.deps.logger.warn(
+              { err, agentId },
+              "Idle recovery failed. Continue with finish reporting.",
+            );
+            return false;
+          })
+    )
+      .then(async (handled) => {
+        if (handled) return true;
+        // Keep one observation across routing, limit detection and notice delivery.
+        if (input.lastAssistant === undefined && !input.failed)
+          input = { ...input, lastAssistant: await this.readLastAnswer(agentId) };
+        return this.handleRoutedFinish(input);
+      })
       .then((handled) => handled || this.handleOwnedFinish(input))
       .then((handled) => {
         if (!handled) this.onUnownedTurnEnd(input);
@@ -812,7 +845,7 @@ export class ReportUpService {
     if (!worker) return false;
     const text =
       input.lastAssistant === undefined
-        ? await this.deps.agentManager.getLastAssistantMessage(input.agentId).catch(() => null)
+        ? await this.readLastAnswer(input.agentId)
         : input.lastAssistant;
     const routed = await routing.observeEnd({
       worker,
@@ -944,7 +977,7 @@ export class ReportUpService {
       held.reason !== "finished" ||
       urgentResult(
         input.lastAssistant === undefined
-          ? await this.deps.agentManager.getLastAssistantMessage(input.agentId).catch(() => null)
+          ? await this.readLastAnswer(input.agentId)
           : input.lastAssistant,
       );
     if (
@@ -979,11 +1012,8 @@ export class ReportUpService {
     observed: string | null | undefined,
     leadId: string | null,
   ): Promise<boolean> {
-    const text =
-      observed === undefined
-        ? await this.deps.agentManager.getLastAssistantMessage(workerId).catch(() => null)
-        : observed;
-    if (finishNoticeWanted(text)) return false;
+    const text = observed === undefined ? await this.readLastAnswer(workerId) : observed;
+    if (text === UNREADABLE_ANSWER || finishNoticeWanted(text)) return false;
     this.deps.logger.info(
       { childId: workerId, parentId: leadId },
       "Finish notice held: no result line",
@@ -1206,10 +1236,7 @@ export class ReportUpService {
     let lastMessage = record?.finishNoticeResults?.[notice.messageId];
     if (lastMessage === undefined) {
       lastMessage = observedLast;
-      if (lastMessage === undefined)
-        lastMessage = await this.deps.agentManager
-          .getLastAssistantMessage(worker.id)
-          .catch(() => null);
+      if (lastMessage === undefined) lastMessage = await this.readLastAnswer(worker.id);
     }
     const result =
       notice.reason === "finished" && this.deps.routing?.enabledForLead(notice.parentId)
@@ -1398,6 +1425,13 @@ export class ReportUpService {
     return hold !== "paused" && hold !== "blocked" && hold !== "done";
   }
 
+  private async lastAnswerAllowsNudge(id: string) {
+    const last = await this.readLastAnswer(id);
+    if (last === UNREADABLE_ANSWER) return false;
+    const stop = classifyEndingAssistantMessage(last, this.now());
+    return !stop || stop.kind === "network";
+  }
+
   private nudgeSuppressed(leadId: string): boolean {
     return Boolean(
       this.deps.isDispatchLead?.(leadId) ||
@@ -1429,9 +1463,7 @@ export class ReportUpService {
       this.cancelNudge(leadId, "Idle nudge receiver opted out");
       return;
     }
-    const last = await this.deps.agentManager.getLastAssistantMessage(leadId).catch(() => null);
-    const stop = classifyEndingAssistantMessage(last, this.now());
-    if (stop && stop.kind !== "network") return;
+    if (!(await this.lastAnswerAllowsNudge(leadId))) return;
     const workers = await this.idleWorkersOf(leadId);
     const owned = this.ownedReadyRows(lead, rows);
     if (!(await this.rearmStoppedNudge(leadId, owned, ledgerRevision))) return;
@@ -1848,10 +1880,9 @@ export class ReportUpService {
     const now = this.now();
     let last: string | null = null;
     if (!failed)
-      last =
-        observedLast === undefined
-          ? await this.deps.agentManager.getLastAssistantMessage(workerId).catch(() => null)
-          : observedLast;
+      last = observedLast === undefined ? await this.readLastAnswer(workerId) : observedLast;
+    // Unknown evidence cannot lift a prior limit.
+    if (last === UNREADABLE_ANSWER) return false;
     const stop = failed ? classifyFailedTurn(text, now) : classifyEndingAssistantMessage(last, now);
     if (!stop || stop.kind === "network") {
       if (this.limited.delete(workerId)) {
@@ -2051,9 +2082,7 @@ export class ReportUpService {
     const quiet = await this.leadToMainQuietReason(workerId, leadAgent, failed);
     if (quiet) return skip(quiet);
     const lastMessage =
-      observedLast === undefined
-        ? await this.deps.agentManager.getLastAssistantMessage(workerId).catch(() => null)
-        : observedLast;
+      observedLast === undefined ? await this.readLastAnswer(workerId) : observedLast;
     // A failed turn is sent at once. A finished turn is combined with the lead's other finished workers (FU-115).
     if (failed) {
       const prompt = formatSystemNotificationPrompt(
@@ -2191,9 +2220,7 @@ export class ReportUpService {
   private async relayUnseenResult({ worker, observedLast, startedAt }: UnseenTurn): Promise<void> {
     if (!looksLikeWorker(worker) || (await this.hasWorkers(worker.id))) return;
     const lastMessage =
-      observedLast === undefined
-        ? await this.deps.agentManager.getLastAssistantMessage(worker.id).catch(() => null)
-        : observedLast;
+      observedLast === undefined ? await this.readLastAnswer(worker.id) : observedLast;
     if (
       !lastMessage ||
       !(
@@ -2291,9 +2318,7 @@ export class ReportUpService {
     const line = reportsTo(worker);
     if (line !== "role:main-assistant" || !this.deps.remoteNotice) return false;
     const lastMessage =
-      observedLast === undefined
-        ? await this.deps.agentManager.getLastAssistantMessage(worker.id).catch(() => null)
-        : observedLast;
+      observedLast === undefined ? await this.readLastAnswer(worker.id) : observedLast;
     // FU-454: a lead on another computer that reports to the main assistant gets the same FU-439 filter.
     if (!failed && (await this.finishHeld(worker.id, lastMessage, line))) return true;
     const prompt = formatSystemNotificationPrompt(
@@ -2608,6 +2633,13 @@ export class ReportUpService {
             : `${FINISH_NOTIFICATION_MESSAGE_PREFIX}report-up:${randomUUID()}`),
         systemNotice: true,
         runOptions: { [FINAL_INPUT_CHECK]: finalCheck },
+        beforeDispatch: async () => {
+          if (
+            ownedMessageId &&
+            (await agentManager.hasSubmittedFinishMessage(leadId, ownedMessageId))
+          )
+            throw new OwnedFinishAlreadyDelivered();
+        },
         ...(kind === "idle-nudge"
           ? { queuedOnly: true }
           : { activeTurnBehavior: "steer" as const, steerOnly: true }),

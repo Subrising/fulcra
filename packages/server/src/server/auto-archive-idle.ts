@@ -91,7 +91,10 @@ function idleSince(record: StoredAgentRecord): number {
   return Number.isFinite(stamp) ? stamp : Number.POSITIVE_INFINITY;
 }
 
-function closedReason(record: StoredAgentRecord, input: AutoArchiveInput): boolean {
+function closedReason(
+  record: StoredAgentRecord,
+  input: Pick<AutoArchiveInput, "now" | "closedAfterHours">,
+): boolean {
   // A finish notice that is still on its way to the lead is work in progress.
   const status = record.finishNotice?.status;
   if (status && status !== "delivered" && status !== "cancelled") return false;
@@ -101,18 +104,25 @@ function closedReason(record: StoredAgentRecord, input: AutoArchiveInput): boole
   );
 }
 
-function doneReason(record: StoredAgentRecord, input: AutoArchiveInput): boolean {
+function doneReason(record: StoredAgentRecord, input: Pick<AutoArchiveInput, "now">): boolean {
   const notice = record.finishNotice;
   if (notice?.status !== "delivered") return false;
   // New work after the finish: a user message newer than the notice means the lead sent more.
   const lastUser = record.lastUserMessageAt ? Date.parse(record.lastUserMessageAt) : 0;
   if (notice.endedAt !== undefined && lastUser > notice.endedAt) return false;
-  if (input.now - idleSince(record) < DONE_IDLE_MS) return false;
-  return parseWorkerResult(input.lastMessageOf(record.id))?.state === "DONE";
+  return input.now - idleSince(record) >= DONE_IDLE_MS;
 }
 
 /** The sessions that are due, oldest idle first. The caller archives one. */
 export function pickAutoArchive(input: AutoArchiveInput): AutoArchiveCandidate[] {
+  return archiveCandidates(input).filter(
+    ({ id, reason }) =>
+      reason === "closed-idle" || parseWorkerResult(input.lastMessageOf(id))?.state === "DONE",
+  );
+}
+
+// Check the final reply only for eligible workers. Reading it can open an old journal.
+function archiveCandidates(input: Omit<AutoArchiveInput, "lastMessageOf">): AutoArchiveCandidate[] {
   const due: Array<AutoArchiveCandidate & { since: number }> = [];
   const targets = reportTargets(input.records);
   for (const record of input.records) {
@@ -141,7 +151,7 @@ export interface AutoArchiveIdleDeps {
   logger: Logger;
   loadedRecords: () => readonly StoredAgentRecord[];
   lifecycleOf: (id: string) => string | null;
-  lastMessageOf: (id: string) => string | null;
+  lastMessageOf: (id: string) => string | null | Promise<string | null>;
   readOpenLedgerRows: () => Promise<LedgerRow[]>;
   protectedIds?: () => ReadonlySet<string>;
   /** FU-752: ids of sessions with a pending heartbeat or schedule aimed at them (async: the store is read). */
@@ -163,18 +173,22 @@ export async function runAutoArchivePass(deps: AutoArchiveIdleDeps): Promise<str
   const stamps = new Map(records.map((r) => [r.id, r.lastActivityAt ?? r.updatedAt]));
   const scheduled = (await deps.scheduledAgentIds?.()) ?? new Set<string>();
   const direct = deps.protectedIds?.();
-  const candidates = pickAutoArchive({
+  const candidates = archiveCandidates({
     records,
     now: (deps.now ?? Date.now)(),
     closedAfterHours: deps.closedAfterHours(),
     lifecycleOf: deps.lifecycleOf,
-    lastMessageOf: deps.lastMessageOf,
     openLedgerText: openLedgerTextOf(await deps.readOpenLedgerRows()),
     protectedIds: new Set([...(direct ?? []), ...scheduled]),
   });
   for (const candidate of candidates) {
     if (refused.get(candidate.id) === stamps.get(candidate.id)) continue;
     try {
+      if (candidate.reason === "done-idle") {
+        const last = await deps.lastMessageOf(candidate.id);
+        if (parseWorkerResult(last)?.state !== "DONE" || deps.lifecycleOf(candidate.id) !== "idle")
+          continue;
+      }
       if ((await deps.archive(candidate)) === "skipped") continue;
       deps.logger.info(
         { agentId: candidate.id, reason: candidate.reason },

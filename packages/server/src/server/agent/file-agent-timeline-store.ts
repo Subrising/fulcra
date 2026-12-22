@@ -24,7 +24,7 @@ import {
   readLinesBackward,
 } from "./journal-tail.js";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
-import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
+import { InMemoryAgentTimelineStore, submittedToolMessageId } from "./agent-timeline-store.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type {
   AgentTimelineStore,
@@ -63,6 +63,7 @@ const IndexSidecar = z.object({
   epoch: z.string(),
   cwd: z.string().nullable(),
   segments: z.array(z.object({ size: z.number(), inode: z.number() })),
+  projectedCount: z.number().int().nonnegative().optional(),
   index: z.custom<TimelineIndexData>(
     (value) =>
       typeof value === "object" &&
@@ -124,6 +125,25 @@ interface JournalRow {
 class JournalRows {
   private readonly entries = new JournalPages<JournalRow>();
   private readonly sparse = new Map<number, number>();
+  private readonly submissions = new Map<string, Set<number>>();
+  private readonly messages = new Map<number, string>();
+
+  submission(id: string): JournalRow | undefined {
+    const orders = this.submissions.get(id);
+    if (!orders?.size) return undefined;
+    let first = Infinity;
+    for (const order of orders) first = Math.min(first, order);
+    return this.entries.at(first);
+  }
+
+  hasSubmission(id: string): boolean {
+    return this.submissions.has(id);
+  }
+
+  submissionIds(): Set<string> {
+    return new Set([...this.submissions.keys(), ...this.messages.values()]);
+  }
+
   private readonly prompts = new Set<number>();
   private readonly prefix = randomUUID();
   private first = 0;
@@ -143,7 +163,23 @@ class JournalRows {
     return entry?.row.seq === seq ? entry : undefined;
   }
 
-  set(entry: JournalRow): void {
+  set(entry: JournalRow, previous?: JournalRow): void {
+    const oldId = previous && submissionId(previous.row.item);
+    if (oldId != null) {
+      const orders = this.submissions.get(oldId);
+      orders?.delete(entry.order);
+      if (!orders?.size) this.submissions.delete(oldId);
+    }
+    const item = entry.row.item;
+    const id = submissionId(item);
+    if (id) {
+      const orders = this.submissions.get(id) ?? new Set<number>();
+      orders.add(entry.order);
+      this.submissions.set(id, orders);
+    }
+    if (item.type === "user_message" && item.messageId)
+      this.messages.set(entry.order, item.messageId);
+    else if (previous) this.messages.delete(entry.order);
     const { row, order } = entry;
     if (!this.size) this.first = row.seq;
     if (row.seq - this.first !== order) this.sparse.set(row.seq, order);
@@ -151,6 +187,10 @@ class JournalRows {
     else this.prompts.delete(order);
     if (order === this.size) this.entries.push(entry);
     else this.entries.set(order, entry);
+  }
+
+  recent(limit: number): JournalRow[] {
+    return this.entries.slice(Math.max(0, this.size - limit));
   }
 
   promptRows(): JournalRow[] {
@@ -613,7 +653,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       const cacheBytes = rowCharge(row, order);
       journal.cacheBytes += cacheBytes - (previous?.cacheBytes ?? 0);
       if (previous) this.rowCache.delete(journal.rows.key(order));
-      journal.rows.set({ row, location, order, cacheBytes });
+      journal.rows.set({ row, location, order, cacheBytes }, previous);
       if (record.op === "append") {
         if (!rebuildProjection && !("seqStart" in row) && row.seq === journal.memory.getNextSeq(id))
           journal.memory.append(id, row.item, row);
@@ -874,6 +914,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
   private async fetchTail(
     id: string,
     options?: AgentTimelineFetchOptions,
+    live = false,
   ): Promise<AgentTimelineFetchResult | null> {
     const limit = tailLimit(options);
     if (limit === null || this.journals.has(id) || this.faults.has(id)) return null;
@@ -902,7 +943,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       let result: AgentTimelineFetchResult | null = null;
       for (let number = segments.length - 1; number >= 0 && !result; number--) {
         const { handle, stat } = segments[number]!;
-        result = await this.scanTail(id, head.epoch, reader(handle), stat.size, window);
+        result = await this.scanTail(id, head.epoch, reader(handle), stat.size, window, live);
       }
       result ??= window.page(true)!;
       logHistoryLoad(
@@ -974,6 +1015,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     read: (offset: number, bytes: number) => Promise<Buffer>,
     size: number,
     window: JournalTailWindow,
+    live: boolean,
   ): Promise<AgentTimelineFetchResult | null> {
     for await (const line of readLinesBackward(read, size, TAIL_READ_CHUNK_BYTES)) {
       if (!line.text.trim()) throw new TimelineJournalIntegrityError("Invalid timeline journal");
@@ -985,7 +1027,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       }
       if (!window.add(Record.parse(JSON.parse(line.text))))
         throw new TimelineJournalIntegrityError("Timeline sequence must advance");
-      const page = window.provenPage();
+      const page = live ? window.liveSuffix() : window.provenPage();
       if (page) return page;
     }
     return null;
@@ -1103,6 +1145,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       epoch: journal.epoch,
       cwd: journal.index.cwd,
       segments: journal.segments.map(({ size, inode }) => ({ size, inode })),
+      projectedCount: journal.memory.count(id),
       index: journal.index.toData(),
     };
     const file = this.indexFile(id),
@@ -1128,7 +1171,9 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
    * The sidecar answers only while every segment still has the size and inode it recorded and it
    * was built for the cwd this store now places paths with.
    */
-  private async readCurrentSidecar(id: string): Promise<AgentTimelineIndexSnapshot | null> {
+  private async readCurrentSidecar(
+    id: string,
+  ): Promise<(AgentTimelineIndexSnapshot & { projectedCount?: number }) | null> {
     const sidecar = await this.readIndexSidecar(id);
     if (!sidecar || sidecar.cwd !== (this.cwds.get(id) ?? null)) return null;
     const numbers = await this.segmentNumbers(id);
@@ -1139,7 +1184,12 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       if (!stat || !recorded || stat.size !== recorded.size || stat.ino !== recorded.inode)
         return null;
     }
-    return { epoch: sidecar.epoch, cwd: sidecar.cwd, index: sidecar.index };
+    return {
+      epoch: sidecar.epoch,
+      cwd: sidecar.cwd,
+      index: sidecar.index,
+      projectedCount: sidecar.projectedCount,
+    };
   }
   private async hasJournal(id: string): Promise<boolean> {
     return (await this.segmentNumbers(id)).length > 0;
@@ -1296,6 +1346,60 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       return structuredClone(row);
     });
   }
+  getLiveTail(id: string) {
+    return this.serialize(id, async () => {
+      const options = { limit: 128 };
+      const suffix = await this.fetchTail(id, options, true);
+      if (suffix) return { ...suffix, rows: suffix.rows.slice(-options.limit) };
+      const journal = await this.readable(id);
+      // Limit source records. A single merged display row can span the entire journal.
+      const selected = journal.rows.recent(options.limit);
+      const projection = new TimelineProjection(await this.materialize(id, journal, selected));
+      const nextSeq = journal.memory.getNextSeq(id);
+      return {
+        epoch: journal.epoch,
+        window: { nextSeq },
+        rows: structuredClone(projection.getRows()),
+      };
+    });
+  }
+
+  getProjectedCount(id: string) {
+    return this.serialize(id, async () => {
+      const cold =
+        !this.journals.has(id) && !this.faults.has(id) && !(await this.pendingDelete(id));
+      if (cold) {
+        const sidecar = await this.readCurrentSidecar(id);
+        if (sidecar?.projectedCount !== undefined) return sidecar.projectedCount;
+      }
+      const journal = await this.readable(id);
+      if (cold && journal.owner === this) {
+        await this.writeIndex(id).catch((error) =>
+          this.logger?.warn({ err: error }, "Could not save the timeline count"),
+        );
+      }
+      return journal.memory.count(id);
+    });
+  }
+
+  hasLoadedSubmission(id: string, messageId: string): boolean {
+    return this.journals.get(id)?.rows.hasSubmission(messageId) ?? false;
+  }
+
+  getSubmissionIds(id: string) {
+    return this.serialize(id, async () => (await this.readable(id)).rows.submissionIds());
+  }
+
+  getSubmission(id: string, messageId: string) {
+    return this.serialize(id, async () => {
+      const journal = await this.readable(id);
+      const entry = journal.rows.submission(messageId);
+      if (!entry) return null;
+      const [row] = await this.materialize(id, journal, [entry]);
+      return structuredClone(row ?? null);
+    });
+  }
+
   fetchCommitted(id: string, options?: AgentTimelineFetchOptions) {
     return this.serialize(id, () =>
       this.cachedRead(
@@ -1362,6 +1466,32 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       return item?.type === "assistant_message" ? item.text : null;
     });
   }
+  setAsideJournal(id: string): Promise<void> {
+    return this.serialize(id, async () => {
+      await this.reconcileRetention(id);
+      if (await this.pendingDelete(id)) throw new Error(PENDING_DELETE_MESSAGE);
+      this.clearIndexTimer(id);
+      const suffix = ".orphaned-" + randomUUID();
+      // Keep the first segment until all later segments are safe. Never unlink
+      // unreadable history or substitute the live suffix for a backup.
+      const numbers = await this.segmentNumbers(id);
+      if (!numbers.length)
+        throw new TimelineJournalIntegrityError("Timeline journal segment missing");
+      try {
+        for (const number of numbers.toReversed()) {
+          const file = this.file(id, number);
+          await fsp.rename(file, file + suffix);
+        }
+        await syncDirectory(this.directory);
+      } catch (error) {
+        this.faults.set(id, error);
+        throw error;
+      }
+      this.forget(id);
+      this.faults.delete(id);
+    });
+  }
+
   /** Removes the live journal and its index. Retained history is untouched; see `purgeAgent`. */
   deleteAgent(id: string): Promise<void> {
     return this.serialize(id, async () => {
@@ -1509,7 +1639,7 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
       if (loaded)
         return { epoch: loaded.epoch, cwd: loaded.index.cwd, index: loaded.index.toData() };
       const sidecar = await this.readCurrentSidecar(id);
-      if (sidecar) return sidecar;
+      if (sidecar) return { epoch: sidecar.epoch, cwd: sidecar.cwd, index: sidecar.index };
       if (!(await this.hasJournal(id))) return null;
       const journal = await this.load(id);
       return { epoch: journal.epoch, cwd: journal.index.cwd, index: journal.index.toData() };
@@ -1543,6 +1673,17 @@ export class FileAgentTimelineStore implements AgentTimelineStore {
     const input = structuredClone(row);
     return this.serialize(id, () => this.commit(id, { op: "update", row: input }));
   }
+}
+
+function toolReceipt(item: Extract<AgentTimelineItem, { type: "tool_call" }>) {
+  const name = item.name === "heartbeat" || item.name === "agent_message" ? item.name : "";
+  const submittedMessageId = item.metadata?.submittedMessageId;
+  if (typeof submittedMessageId === "string") return { name, metadata: { submittedMessageId } };
+  return { name };
+}
+
+function submissionId(item: AgentTimelineItem) {
+  return item.type === "user_message" ? item.clientMessageId : submittedToolMessageId(item);
 }
 
 function rowCharge(row: AgentTimelineRow, order: number): number {
@@ -1605,7 +1746,12 @@ function compactJournalRow(row: AgentTimelineRow): AgentTimelineRow {
       compact = { type: item.type, text: "" };
       break;
     case "user_message":
-      compact = { type: item.type, text: "" };
+      compact = {
+        type: item.type,
+        text: "",
+        clientMessageId: item.clientMessageId,
+        messageId: item.messageId,
+      };
       break;
     case "tool_call": {
       let detail: Extract<AgentTimelineItem, { type: "tool_call" }>["detail"] = {
@@ -1642,7 +1788,7 @@ function compactJournalRow(row: AgentTimelineRow): AgentTimelineRow {
       compact = {
         type: item.type,
         callId: item.callId,
-        name: "",
+        ...toolReceipt(item),
         status: "running",
         error: null,
         detail,
@@ -1681,13 +1827,19 @@ function pageRequestKey(options?: AgentTimelineFetchOptions): string {
     options?.cursor ?? null,
     options?.limit ?? null,
     options?.turn ?? null,
+    options?.wholeTurns ?? false,
   ]);
 }
 /** The page size of a tail fetch or a fetch before a cursor, or null for any other fetch. */
 function tailLimit(options?: AgentTimelineFetchOptions): number | null {
   const limit = options?.limit ?? 0;
   const direction = options?.direction ?? "tail";
-  if (options?.turn || direction === "after" || (direction === "tail" && options?.cursor))
+  if (
+    options?.wholeTurns ||
+    options?.turn ||
+    direction === "after" ||
+    (direction === "tail" && options?.cursor)
+  )
     return null;
   return limit >= 1 && limit <= TAIL_READ_MAX_LIMIT ? limit : null;
 }

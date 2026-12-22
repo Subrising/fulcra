@@ -136,7 +136,9 @@ async function fixture(terminalFailure = false) {
   const inspect = async () => {
     const live = manager.getAgent(agent.id)!;
     const sequence = host.requireSequence(agent.id);
-    const users = manager.getTimeline(agent.id).filter((item) => item.type === "user_message");
+    const users = (await manager.getTimeline(agent.id)).filter(
+      (item) => item.type === "user_message",
+    );
     const last = users.at(-1);
     const raw =
       last?.type === "user_message" ? (last.clientMessageId ?? last.messageId ?? null) : null;
@@ -186,7 +188,7 @@ async function fixture(terminalFailure = false) {
   const limitTail = async () => {
     await manager.waitForFailedRunSettlement(agent.id);
     const live = manager.getAgent(agent.id)!;
-    const page = manager.fetchTimeline(agent.id, { limit: 4 });
+    const page = await manager.fetchTimeline(agent.id, { limit: 4 });
     return {
       provider: live.provider,
       status: manager.hasInFlightRun(agent.id) ? "running" : "idle",

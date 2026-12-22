@@ -72,7 +72,21 @@ function fixture() {
   const blocked = vi.fn(async (_id: string, _reason: string) => {});
   const manager = {
     getAgent: () => live,
-    getTimeline: () => items,
+    getLiveTimeline: () => items.slice(-128),
+    getTimelinePosition: () => ({ epoch: "sample", seq: items.length }),
+    fetchTimeline: async (
+      _id: string,
+      { cursor, limit }: { cursor?: { seq: number }; limit: number },
+    ) => {
+      const end = cursor ? cursor.seq - 1 : items.length;
+      const start = Math.max(0, end - limit);
+      return {
+        epoch: "sample",
+        rows: items.slice(start, end).map((item) => ({ item })),
+        hasOlder: start > 0,
+        startSeq: start + 1,
+      };
+    },
     hasInFlightRun: () => false,
     canRunUnscopedLimitResume: () => allowed,
     getPendingPermissions: () => pending,
@@ -105,6 +119,14 @@ function fixture() {
     },
   };
 }
+
+test("a recovery prompt outside the live tail still prevents another continuation", async () => {
+  const f = fixture();
+  f.setItems([user(IDLE_TURN_PROMPT), ...Array(320).fill(tool)]);
+  expect(await new IdleTurnRecovery(f.deps).handle(f.live.id)).toBe(true);
+  expect(f.blocked).toHaveBeenCalledTimes(1);
+  expect(f.manager.runAgent).not.toHaveBeenCalled();
+});
 
 test("handle continues once, ignores duplicate endings, and retains the retry fence through service recreation", async () => {
   const f = fixture();
@@ -190,4 +212,20 @@ test("FU-611: a real failure of an allowed continuation still sends BLOCKED", as
   await new IdleTurnRecovery(f.deps).handle("worker");
   expect(f.blocked).toHaveBeenCalledTimes(1);
   expect(f.blocked.mock.calls[0]![1]).toContain("could not be continued safely");
+});
+
+test("live tail review: equal tail lengths distinguish new sequences and epochs", async () => {
+  const f = fixture();
+  const recovery = new IdleTurnRecovery(f.deps);
+  f.setItems([user(), ...Array(127).fill(tool)]);
+  for (const [epoch, seq] of [
+    ["first", 300],
+    ["first", 428],
+    ["second", 428],
+  ]) {
+    Object.assign(f.manager, { getTimelinePosition: () => ({ epoch, seq }) });
+    await recovery.handle("worker");
+    await recovery.handle("worker");
+  }
+  expect(f.manager.runAgent).toHaveBeenCalledTimes(3);
 });

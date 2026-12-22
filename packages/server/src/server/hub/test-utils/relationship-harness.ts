@@ -1045,7 +1045,7 @@ export class HubRelationshipHarness {
   } {
     const agent = this.daemon!.agentManager.getAgent(agentId);
     if (!agent) throw new Error(`Owned agent ${agentId} does not exist`);
-    const timeline = this.daemon!.agentManager.getTimeline(agentId);
+    const timeline = this.daemon!.agentManager.getLiveTimeline(agentId);
     const assistantText = timeline
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
       .join("");

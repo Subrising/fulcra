@@ -260,9 +260,15 @@ import { FINISH_NOTIFICATION_MESSAGE_PREFIX } from "./agent-prompt.js";
 import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
 
+class TimelineInputError extends Error {}
+
 /** A start that ends with no turn to fail: a stale provider session, or an input a final check withdrew (FU-422). */
 function endsWithoutFailedTurn(error: unknown): error is Error {
-  return error instanceof FinalInputWithdrawnError || isStaleProviderSessionError(error);
+  return (
+    error instanceof TimelineInputError ||
+    error instanceof FinalInputWithdrawnError ||
+    isStaleProviderSessionError(error)
+  );
 }
 import {
   PASEO_MCP_SERVER_NAME,
@@ -502,7 +508,12 @@ export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
   | { type: "agent_removed"; agentId: string; workspaceId?: string; internal: boolean }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
-  | { type: "timeline_replacement"; agentId: string; epoch: string }
+  | {
+      type: "timeline_replacement";
+      agentId: string;
+      epoch: string;
+      rows: AgentTimelineFetchResult["rows"];
+    }
   | {
       type: "agent_stream";
       agentId: string;
@@ -1624,13 +1635,53 @@ export class AgentManager {
 
   hasSubmittedFinishMessageNow(parentId: string, messageId: string): boolean {
     if (!this.agents.has(parentId)) return false;
-    return this.timelineStore.getSubmittedUserMessage(parentId, messageId) !== null;
+    return (
+      this.durableTimelineStore?.hasLoadedSubmission?.(parentId, messageId) ||
+      this.timelineStore.getSubmittedUserMessage(parentId, messageId) !== null
+    );
+  }
+
+  /** A tail can skip a damaged record. Build the pinned receipt index before
+   * handing input to the provider, outside the provider startup timeout. */
+  async prepareTimelineInput(id: string, messageId?: string): Promise<void> {
+    const store = this.durableTimelineStore;
+    if (!store?.getLiveTail) return;
+    try {
+      this.assertTimelineHealthy(id);
+      if (messageId && store.getSubmission) await store.getSubmission(id, messageId);
+      else await store.getLatestCommittedSeq(id);
+    } catch (cause) {
+      throw new TimelineInputError("Cannot verify timeline receipts before sending input", {
+        cause,
+      });
+    }
+  }
+
+  private async findSubmission(id: string, messageId: string): Promise<AgentTimelineRow | null> {
+    const local = this.timelineStore.getSubmittedUserMessage(id, messageId);
+    if (local || !this.durableTimelineStore?.getLiveTail) return local;
+    if (this.durableTimelineStore.getSubmission)
+      return this.durableTimelineStore.getSubmission(id, messageId);
+    // A store with a partial seed must never treat a local miss as absence.
+    const rows = await this.durableTimelineStore.getCommittedRows(id);
+    return (
+      rows.find(({ item }) =>
+        item.type === "user_message"
+          ? item.clientMessageId === messageId
+          : submittedToolMessageId(item) === messageId,
+      ) ?? null
+    );
+  }
+
+  async hasSubmittedFinishMessage(id: string, messageId: string): Promise<boolean> {
+    return this.agents.has(id) && !!(await this.findSubmission(id, messageId));
   }
 
   /** Queue recovery reads prompt identities without loading tool payloads or assistant text. */
   async getSubmittedMessageIds(agentId: string): Promise<Set<string>> {
     this.requireAgent(agentId);
     const store = this.durableTimelineStore;
+    if (store?.getSubmissionIds) return store.getSubmissionIds(agentId);
     const rows = store
       ? await (store.getCommittedPromptRows?.(agentId) ?? store.getCommittedRows(agentId))
       : this.timelineStore.getRows(agentId);
@@ -2907,7 +2958,7 @@ export class AgentManager {
         continue;
       }
 
-      const len = this.timelineStore.getItems(agent.id).length;
+      const len = this.timelineStore.count(agent.id);
       totalItems += len;
       if (len > maxItemsPerAgent) {
         maxItemsPerAgent = len;
@@ -3336,7 +3387,27 @@ export class AgentManager {
     await this.inFlightAgentCloses?.get(agentId)?.catch(() => undefined);
   }
 
-  getTimeline(id: string): AgentTimelineItem[] {
+  async getTimeline(id: string): Promise<AgentTimelineItem[]> {
+    if (!this.durableTimelineStore?.getLiveTail) return this.getLiveTimeline(id);
+    return (await this.getTimelineRows(id)).map((row) => row.item);
+  }
+
+  async getTimelineSize(id: string): Promise<number> {
+    this.requireAgent(id);
+    return this.durableTimelineStore?.getProjectedCount?.(id) ?? this.timelineStore.count(id);
+  }
+
+  getTimelinePosition(id: string) {
+    return { epoch: this.getTimelineEpoch(id), seq: this.timelineStore.getNextSeq(id) - 1 };
+  }
+
+  getTimelineEpoch(id: string): string {
+    this.requireAgent(id);
+    return this.timelineStore.getEpoch(id);
+  }
+
+  /** For synchronous lifecycle observers only. Never use this for history or a negative receipt. */
+  getLiveTimeline(id: string): AgentTimelineItem[] {
     this.requireAgent(id);
     return this.timelineStore.getItems(id);
   }
@@ -3372,8 +3443,16 @@ export class AgentManager {
     return buildTimelinePromptIndex(page.epoch, projectCommittedRows(rows));
   }
 
-  fetchTimeline(id: string, options?: AgentTimelineFetchOptions): AgentTimelineFetchResult {
+  async fetchTimeline(
+    id: string,
+    options?: AgentTimelineFetchOptions,
+  ): Promise<AgentTimelineFetchResult> {
     this.requireAgent(id);
+    if (this.durableTimelineStore?.getLiveTail) {
+      const page = await this.durableTimelineStore.fetchCommitted(id, options);
+      for (const row of page.rows) row.item = limitAgentTimelineItemContent(row.item);
+      return page;
+    }
     return this.timelineStore.fetch(id, options);
   }
 
@@ -6749,6 +6828,8 @@ export class AgentManager {
         };
         const task = (async () => {
           try {
+            if (this.durableTimelineStore?.getLiveTail)
+              await this.prepareTimelineInput(agent.id, options?.clientMessageId);
             if (options?.clientMessageId) {
               await this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted");
               this.emitState(agent);
@@ -7126,6 +7207,8 @@ export class AgentManager {
         }
         turnOptions = { ...options, [CODEX_TURN_ADMISSION]: admission };
       }
+      if (this.durableTimelineStore?.getLiveTail)
+        await this.prepareTimelineInput(agentId, options?.clientMessageId);
       await this.recoverCostAccounting(agent);
       validate();
       const result = await this.withInput(
@@ -7378,6 +7461,7 @@ export class AgentManager {
               this.runs.deleteWaiter(agent, turnStream.waiter);
             }
             this.runs.settleForegroundRun(agentId, pendingRun.token);
+            this.trimIdleTimeline(agentId);
             this.scheduleNativeMessages(agentId);
             if (!agent.activeForegroundTurnId) {
               await this.refreshRuntimeInfo(agent);
@@ -7545,27 +7629,32 @@ export class AgentManager {
         if (!expectedTurnId || !agent.session.steerActiveTurn) {
           return { status: "unavailable" };
         }
-        const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await nativeDispatch(
-            () => (
-              assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
-              agent.session.steerActiveTurn!(prompt, {
-                ...options,
-                expectedTurnId,
-              })
-            ),
-          );
-          if (admission.status === "accepted") {
-            await this.recordAcceptedSteer(
-              agent,
-              prompt,
-              options?.clientMessageId,
-              expectedTurnId,
-              admission.providerMessageId,
+        const result = await this.runSteerAdmission(
+          agent,
+          expectedTurnId,
+          options?.clientMessageId,
+          async () => {
+            const admission = await nativeDispatch(
+              () => (
+                assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
+                agent.session.steerActiveTurn!(prompt, {
+                  ...options,
+                  expectedTurnId,
+                })
+              ),
             );
-          }
-          return admission;
-        });
+            if (admission.status === "accepted") {
+              await this.recordAcceptedSteer(
+                agent,
+                prompt,
+                options?.clientMessageId,
+                expectedTurnId,
+                admission.providerMessageId,
+              );
+            }
+            return admission;
+          },
+        );
         // An unavailable answer is only safe to fall back from while this admission
         // still owns the active turn. Never let an A admission replace a later B.
         if (result.status === "unavailable" && agent.activeTurnId !== expectedTurnId) {
@@ -7613,27 +7702,32 @@ export class AgentManager {
         }
 
         const result = agent.session.steerActiveTurn
-          ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-              const admission = await nativeDispatch(
-                () => (
-                  assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
-                  agent.session.steerActiveTurn!(prompt, {
-                    ...options,
-                    expectedTurnId,
-                  })
-                ),
-              );
-              if (admission.status === "accepted") {
-                await this.recordAcceptedSteer(
-                  agent,
-                  prompt,
-                  options?.clientMessageId,
-                  expectedTurnId,
-                  admission.providerMessageId,
+          ? await this.runSteerAdmission(
+              agent,
+              expectedTurnId,
+              options?.clientMessageId,
+              async () => {
+                const admission = await nativeDispatch(
+                  () => (
+                    assertFinalInputCheck(options?.[FINAL_INPUT_CHECK]),
+                    agent.session.steerActiveTurn!(prompt, {
+                      ...options,
+                      expectedTurnId,
+                    })
+                  ),
                 );
-              }
-              return admission;
-            })
+                if (admission.status === "accepted") {
+                  await this.recordAcceptedSteer(
+                    agent,
+                    prompt,
+                    options?.clientMessageId,
+                    expectedTurnId,
+                    admission.providerMessageId,
+                  );
+                }
+                return admission;
+              },
+            )
           : { status: "unavailable" as const };
         if (result.status === "accepted") {
           return { status: "steered" };
@@ -7673,6 +7767,7 @@ export class AgentManager {
   private async runSteerAdmission<T>(
     agent: ActiveManagedAgent,
     expectedTurnId: string,
+    messageId: string | undefined,
     operation: () => Promise<T>,
   ): Promise<T> {
     return this.runForegroundMutation(agent.id, async () => {
@@ -7685,6 +7780,9 @@ export class AgentManager {
       const barrier: SteerEventBarrier = { events: [] };
       this.steerEventBarriers.set(agent.id, barrier);
       try {
+        if (this.durableTimelineStore?.getLiveTail)
+          await this.prepareTimelineInput(agent.id, messageId);
+        this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
         return await operation();
       } finally {
         if (this.steerEventBarriers.get(agent.id) === barrier) {
@@ -8173,25 +8271,25 @@ export class AgentManager {
       messageId,
       async (operationHandle) => {
         const agent = this.requireSessionAgent(agentId);
-        const submittedRow = this.timelineStore
-          .getRows(agentId)
-          .find(
-            (row) =>
-              row.item.type === "user_message" &&
-              row.item.messageId === messageId &&
-              row.item.clientMessageId === messageId,
-          );
-        if (submittedRow && !submittedRow.providerMessageId) {
-          throw new Error("Cannot rewind before the provider acknowledges the submitted prompt");
-        }
-        const providerMessageId = submittedRow?.providerMessageId ?? messageId;
-
-        if (this.hasInFlightRun(agentId)) {
-          await this.cancelAgentRunBefore(agentId, "rewind", operationHandle);
-        }
-
-        const lock = this.runs.createPendingRun(agentId);
+        // Reserve an idle session before the receipt lookup yields. A running session
+        // must keep its turn if the provider has not acknowledged the prompt yet.
+        let lock = this.hasInFlightRun(agentId) ? undefined : this.runs.createPendingRun(agentId);
         try {
+          const candidate = await this.findSubmission(agentId, messageId);
+          const submittedRow =
+            candidate?.item.type === "user_message" && candidate.item.messageId === messageId
+              ? candidate
+              : null;
+          if (submittedRow && !submittedRow.providerMessageId) {
+            throw new Error("Cannot rewind before the provider acknowledges the submitted prompt");
+          }
+          const providerMessageId = submittedRow?.providerMessageId ?? messageId;
+          if (!lock) {
+            if (this.hasInFlightRun(agentId))
+              await this.cancelAgentRunBefore(agentId, "rewind", operationHandle);
+            lock = this.runs.createPendingRun(agentId);
+          }
+
           this.logger.info(
             { agentId, provider: agent.provider, messageId, mode },
             "agent.rewind.start",
@@ -8208,6 +8306,7 @@ export class AgentManager {
             this.dispatch({
               type: "timeline_replacement",
               agentId,
+              rows: (await this.fetchTimeline(agentId, { limit: 0 })).rows,
               epoch: this.timelineStore.getEpoch(agentId),
             });
           }
@@ -8231,7 +8330,7 @@ export class AgentManager {
           );
           throw error;
         } finally {
-          this.runs.settleForegroundRun(agentId, lock.token);
+          if (lock) this.runs.settleForegroundRun(agentId, lock.token);
         }
       },
       commandPayload("rewind", { messageId, mode }),
@@ -8320,7 +8419,7 @@ export class AgentManager {
     const snapshot = await this.getTimelineIndex(agentId);
     const turn = snapshot ? findTimelineTurn(snapshot.index, turnId) : null;
     if (!turn) throw new Error(`Turn ${turnId} not found`);
-    return this.timelineStore.fetch(agentId, { ...options, turn });
+    return this.fetchTimeline(agentId, { ...options, turn });
   }
 
   /** Read unloaded journal-backed history without restoring a provider runtime. */
@@ -8394,13 +8493,24 @@ export class AgentManager {
     const outcome = await this.queueTimelineWrite(
       agentId,
       async (): Promise<{ rows: AgentTimelineRow[] } | { error: unknown }> => {
-        const previousRows = this.timelineStore.has(agentId)
-          ? this.timelineStore.getRows(agentId)
-          : [];
+        let previousRows: AgentTimelineRow[] | null = null;
         let deleted = false;
+        const store = this.durableTimelineStore;
         try {
-          await this.durableTimelineStore?.deleteAgent(agentId);
-          deleted = true;
+          if (store) {
+            try {
+              previousRows = await store.getCommittedRows(agentId);
+            } catch (error) {
+              if (!store.setAsideJournal) throw error;
+              await store.setAsideJournal(agentId);
+              this.logger.warn(
+                { err: error, agentId },
+                "Moved unreadable timeline aside before rebuilding",
+              );
+            }
+            if (previousRows) await store.deleteAgent(agentId);
+            deleted = true;
+          }
           const seed = await this.loadCommittedTimelineSeed(agentId, new Date());
           this.timelineStore.delete(agentId);
           this.timelineStore.initialize(agentId, seed);
@@ -8412,13 +8522,18 @@ export class AgentManager {
             ),
           );
           await this.durableTimelineStore?.bulkInsert(agentId, rows);
+          if (this.durableTimelineStore?.getLiveTail) this.timelineStore.trim(agentId);
           return { rows };
         } catch (error) {
           // Put the old rows back, so the next write does not meet an empty durable timeline.
-          if (deleted && previousRows.length > 0) {
-            await this.durableTimelineStore
-              ?.bulkInsert(agentId, previousRows)
-              .catch(() => undefined);
+          if (deleted && store) {
+            // A failed rebuild with no readable backup must keep writes fenced.
+            if (!previousRows) throw error;
+            await store.bulkInsert(agentId, previousRows);
+            this.timelineStore.initialize(
+              agentId,
+              await this.loadCommittedTimelineSeed(agentId, new Date()),
+            );
           }
           return { error };
         }
@@ -8475,6 +8590,8 @@ export class AgentManager {
   }
 
   private async getLastAssistantMessageFromStores(agentId: string): Promise<string | null> {
+    if (this.durableTimelineStore?.getLiveTail)
+      return this.durableTimelineStore.getLastAssistantMessage(agentId);
     const liveTimeline = this.timelineStore.getItems(agentId);
     const liveSegment = this.getLastAssistantMessageSegmentFromTimeline(liveTimeline);
     if (!this.durableTimelineStore) {
@@ -8495,6 +8612,8 @@ export class AgentManager {
   }
 
   private async getLastItemFromStores(agentId: string): Promise<AgentTimelineItem | null> {
+    if (this.durableTimelineStore?.getLiveTail)
+      return this.durableTimelineStore.getLastItem(agentId);
     const lastLiveItem = this.timelineStore.getLastItem(agentId);
     return lastLiveItem ?? (await this.durableTimelineStore?.getLastItem(agentId)) ?? null;
   }
@@ -8505,6 +8624,8 @@ export class AgentManager {
     messageId: string,
     signal: AbortSignal,
   ): Promise<WaitForAgentResult> {
+    signal.throwIfAborted();
+    const initial = this.agents.has(agentId) ? await this.findSubmission(agentId, messageId) : null;
     signal.throwIfAborted();
     return new Promise<WaitForAgentResult>((resolveResult, reject) => {
       let stop = () => {};
@@ -8520,7 +8641,7 @@ export class AgentManager {
         const agent = this.getAgent(agentId);
         if (!agent || agent.lifecycle === "closed")
           return finish(new Error("The message receiver is closed"));
-        const submitted = this.timelineStore.getSubmittedUserMessage(agentId, messageId);
+        const submitted = this.timelineStore.getSubmittedUserMessage(agentId, messageId) ?? initial;
         if (!submitted?.turnId) return;
         const result = this.messageTurnResults.get(JSON.stringify([agentId, submitted.turnId]));
         if (result) return finish(undefined, result);
@@ -8953,6 +9074,7 @@ export class AgentManager {
     }
     if (explicitTimelineSeed) {
       await this.durableTimelineStore?.bulkInsert(agentId, this.timelineStore.getRows(agentId));
+      if (this.durableTimelineStore?.getLiveTail) this.timelineStore.trim(agentId);
     }
     return { durableTimelineHasRows };
   }
@@ -9039,6 +9161,15 @@ export class AgentManager {
   ): Promise<SeedAgentTimelineOptions> {
     if (!this.durableTimelineStore) {
       return { timestamp: now.toISOString() };
+    }
+    if (this.durableTimelineStore.getLiveTail) {
+      const page = await this.durableTimelineStore.getLiveTail(agentId);
+      return {
+        rows: page.rows,
+        epoch: page.epoch,
+        nextSeq: page.window.nextSeq,
+        timestamp: now.toISOString(),
+      };
     }
     const page = await this.durableTimelineStore.fetchCommitted(agentId, { limit: 1 });
     return {
@@ -9774,6 +9905,8 @@ export class AgentManager {
       }
     }
 
+    // Terminal observers need the full current turn, including its first prompt.
+    if (isTurnTerminalEvent(event)) this.trimIdleTimeline(agent.id);
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
@@ -10727,12 +10860,14 @@ export class AgentManager {
     item: AgentTimelineItem,
     options?: { providerMessageId?: string; turnId?: string },
   ): Promise<void> {
-    if (
-      item.type === "user_message" &&
-      item.clientMessageId &&
-      this.timelineStore.getSubmittedUserMessage(agent.id, item.clientMessageId)
-    )
-      return;
+    if (item.type === "user_message" && item.clientMessageId) {
+      // Admission has already populated the pinned index. Do not start a
+      // second disk lookup after provider acceptance.
+      const duplicate = this.durableTimelineStore?.hasLoadedSubmission
+        ? this.hasSubmittedFinishMessageNow(agent.id, item.clientMessageId)
+        : await this.findSubmission(agent.id, item.clientMessageId);
+      if (duplicate) return;
+    }
     this.touchUpdatedAt(agent);
     if (item.type === "user_message") agent.lastUserMessageAt = new Date();
     await this.recordAndDispatchTimelineItem(
@@ -10751,7 +10886,7 @@ export class AgentManager {
   ): Promise<AgentTimelineRow | null> {
     const { clientMessageId, messageId } = item;
     if (!clientMessageId) return null;
-    let existing = this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId);
+    let existing = await this.findSubmission(agent.id, clientMessageId);
     if (!existing) {
       await this.recordSubmittedPromptItem(
         agent,
@@ -10761,7 +10896,7 @@ export class AgentManager {
           ...(turnId ? { turnId } : {}),
         },
       );
-      existing = this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId);
+      existing = await this.findSubmission(agent.id, clientMessageId);
     }
     if (!existing || existing.item.type !== "user_message") return null;
     if (messageId) {
@@ -10847,11 +10982,20 @@ export class AgentManager {
         timestamp: input.options?.timestamp ?? new Date().toISOString(),
       };
       await this.durableTimelineStore?.bulkInsert(agentId, [row]);
-      return this.timelineStore.append(agentId, input.item, {
+      const committed = this.timelineStore.append(agentId, input.item, {
         ...input.options,
         timestamp: row.timestamp,
       });
+      this.trimIdleTimeline(agentId);
+      return committed;
     });
+  }
+
+  private trimIdleTimeline(agentId: string): void {
+    if (!this.durableTimelineStore?.getLiveTail || !this.timelineStore.has(agentId)) return;
+    const agent = this.agents.get(agentId);
+    if (!agent?.activeTurnId && !agent?.activeForegroundTurnId && !this.hasInFlightRun(agentId))
+      this.timelineStore.trim(agentId);
   }
 
   private queueTimelineWrite<T>(agentId: string, operation: () => Promise<T>): Promise<T> {

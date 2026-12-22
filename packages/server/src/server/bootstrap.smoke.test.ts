@@ -169,7 +169,7 @@ describe("paseo daemon bootstrap", () => {
       });
       await daemonHandle.daemon.agentManager.flush();
       expect(await new FileAgentTimelineStore(nativeDirectory).fetchCommitted(agent.id)).toEqual(
-        daemonHandle.daemon.agentManager.fetchTimeline(agent.id),
+        await daemonHandle.daemon.agentManager.fetchTimeline(agent.id),
       );
 
       await expect(access(obsoleteTimelineDirectory)).rejects.toMatchObject({ code: "ENOENT" });

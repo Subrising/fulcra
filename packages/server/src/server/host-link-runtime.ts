@@ -67,7 +67,7 @@ export async function createHostLinkRuntime(input: HostLinkRuntimeInput) {
   for (const agent of agentManager.listAgents()) remember(agent);
   function lastWorkerMessage(agentId: string): string {
     const messages = agentManager
-      .getTimeline(agentId)
+      .getLiveTimeline(agentId)
       .filter((item) => item.type === "assistant_message");
     return messages.at(-1)?.text?.slice(0, 3000) ?? "";
   }
