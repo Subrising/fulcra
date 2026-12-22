@@ -209,12 +209,11 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { startWorkerTerminalManager } from "../terminal/worker-terminal-manager.js";
 import { withTerminalCreateHook } from "../terminal/terminal-create-hook.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
-import { daemonKeyFingerprint, loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import { daemonKeyFingerprint } from "./daemon-keypair.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { admitSecuredRelaySocket, existingDirectLogin } from "./websocket/secure-relay-ingress.js";
-import { existingDeviceSettings } from "./websocket/existing-device.js";
+import { loadStartupIdentity } from "./websocket/existing-device.js";
 import type { PushNotifications, PushNotificationSender } from "./push/index.js";
-import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
 import type {
@@ -830,8 +829,11 @@ async function assemblePaseoDaemon({
     },
   });
 
-  const serverId = getOrCreateServerId(config.paseoHome, { logger });
-  const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
+  const { serverId, daemonKeyPair, existingDevices } = await loadStartupIdentity(
+    config.paseoHome,
+    logger,
+    config.fulcra?.existingDevices,
+  );
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
   // Reconcile the helper-process ledger in the background so it never blocks the
   // daemon from coming up; terminating a live leftover can take a few seconds.
@@ -2323,11 +2325,6 @@ async function assemblePaseoDaemon({
               agentManager.setAppendSystemPrompt(typeof value === "string" ? value : "");
             });
             const relayEnabled = config.relayEnabled ?? true;
-            const existingDevices = existingDeviceSettings(
-              config.paseoHome,
-              serverId,
-              config.fulcra?.existingDevices,
-            );
             const directLogin = existingDirectLogin(
               {
                 existingDevices,

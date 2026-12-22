@@ -7,11 +7,20 @@ import { createRequire } from "node:module";
 let stage = "arguments";
 async function main() {
   const [option, copy, server] = process.argv.slice(2);
-  if (option !== "--restored-copy" || !copy || !server) throw new Error("Missing arguments");
+  if (!["--restored-copy", "--copied-devices"].includes(option) || !copy || !server)
+    throw new Error("Missing arguments");
   const home = await realpath(copy);
   const root = path.join(await realpath(server), "dist", "server", "server");
   const load = (file) => import(pathToFileURL(path.join(root, file)).href);
   stage = "modules";
+  if (option === "--copied-devices") {
+    const { checkCopiedDevices } = await load("websocket/existing-device.js");
+    stage = "devices";
+    const result = await checkCopiedDevices(home);
+    console.log(JSON.stringify(result));
+    if (!result.compatible) process.exitCode = 2;
+    return;
+  }
   const { parseStoredAgentRecord } = await load("agent/agent-storage.js");
   const { verifyCopiedJournal } = await load("agent/timeline/verify-legacy-copy.js");
   const logger = createRequire(path.join(root, "bootstrap.js"))("pino")({ level: "silent" });

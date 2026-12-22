@@ -19,6 +19,7 @@ import {
   type SharedKey,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
+export { matchesExistingIdentity } from "./crypto.js";
 
 export interface Transport {
   send(data: string | ArrayBuffer): void | Promise<void>;

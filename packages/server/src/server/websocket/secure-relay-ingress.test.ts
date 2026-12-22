@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
-import { existingDeviceSettings } from "./existing-device.js";
+import { existingDevicesEnabled } from "./existing-device.js";
 import { join } from "node:path";
 import { createClientChannel as connectExisting } from "@getpaseo/relay/existing-devices";
 import pino from "pino";
@@ -74,13 +74,11 @@ const allowLegacy = { requireProtectedMode: () => false };
 test("existing device compatibility defaults off and respects explicit disable", () => {
   vi.stubEnv("FULCRA_EXISTING_DEVICES", undefined);
   try {
-    expect(existingDeviceSettings("fixture", "id")).toBeUndefined();
-    expect(existingDeviceSettings("fixture", "id", true)).toEqual({
-      home: "fixture",
-      serverId: "id",
-    });
-    expect(existingDeviceSettings("fixture", "id", true, "0")).toBeUndefined();
-    expect(existingDeviceSettings("fixture", "id", true, "unknown")).toBeUndefined();
+    expect(existingDevicesEnabled()).toBe(false);
+    expect(existingDevicesEnabled(true)).toBe(true);
+    expect(existingDevicesEnabled(false, "1")).toBe(true);
+    expect(existingDevicesEnabled(true, "0")).toBe(false);
+    expect(existingDevicesEnabled(true, "unknown")).toBe(false);
   } finally {
     vi.unstubAllEnvs();
   }

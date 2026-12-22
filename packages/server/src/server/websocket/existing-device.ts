@@ -4,7 +4,11 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { exportPublicKey, importPublicKey } from "@getpaseo/relay/e2ee";
+import { exportPublicKey, importPublicKey, importSecretKey } from "@getpaseo/relay/e2ee";
+import { matchesExistingIdentity } from "@getpaseo/relay/existing-devices";
+import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
+import { getOrCreateServerId } from "../server-id.js";
+import type { Logger } from "pino";
 import { parseDaemonPermissions } from "../authorization/index.js";
 import type { SessionAdmission } from "../websocket-server.js";
 
@@ -32,19 +36,50 @@ const registry = z
   })
   .strict();
 
-export function existingDeviceSettings(
-  home: string,
-  serverId: string,
+export function existingDevicesEnabled(
   configured?: boolean,
   override = process.env.FULCRA_EXISTING_DEVICES,
 ) {
-  const enabled = override === undefined ? configured === true : override === "1";
-  return enabled ? { home, serverId } : undefined;
+  return override === undefined ? configured === true : override === "1";
 }
 
-async function readRegistry(home: string) {
+export async function loadStartupIdentity(home: string, logger: Logger, configured?: boolean) {
+  if (existingDevicesEnabled(configured))
+    return readStartupIdentity(home, process.env.PASEO_SERVER_ID);
+  const serverId = getOrCreateServerId(home, { logger });
+  const daemonKeyPair = await loadOrCreateDaemonKeyPair(home, logger);
+  return { serverId, daemonKeyPair, existingDevices: undefined };
+}
+
+// In compatibility mode, never let startup replace the identity a paired client trusts.
+async function readStartupIdentity(home: string, override?: string) {
+  try {
+    const serverId = (await stableRead(home, "server-id")).trim();
+    if (!serverId || (override?.trim() && override.trim() !== serverId)) throw new Error();
+    const data = JSON.parse(await stableRead(home, "daemon-keypair.json"));
+    if (data.v !== 2) throw new Error();
+    const keyPair = {
+      publicKey: importPublicKey(data.publicKeyB64),
+      secretKey: importSecretKey(data.secretKeyB64),
+    };
+    const publicKeyB64 = exportPublicKey(keyPair.publicKey);
+    if (data.publicKeyB64 !== publicKeyB64 || !matchesExistingIdentity(keyPair)) throw new Error();
+    return {
+      serverId,
+      daemonKeyPair: { keyPair, publicKeyB64 },
+      existingDevices: { home, serverId },
+    };
+  } catch {
+    throw new Error("Cannot confirm the saved daemon identity. Check the pre-upgrade backup.");
+  }
+}
+
+async function stableRead(
+  home: string,
+  name: "server-id" | "daemon-keypair.json" | "paired-devices.json",
+) {
   const refused = new Error("Existing device refused");
-  const file = path.join(home, "paired-devices.json");
+  const file = path.join(home, name);
   const before = await lstat(file, { bigint: true });
   if (!before.isFile()) throw refused;
   const handle = await open(
@@ -64,7 +99,8 @@ async function readRegistry(home: string) {
     if (!stat.isFile() || stat.size > 262144n) throw refused;
     if (
       process.platform !== "win32" &&
-      (Number(stat.uid) !== process.getuid?.() || (stat.mode & 0o022n) !== 0n)
+      (Number(stat.uid) !== process.getuid?.() ||
+        (stat.mode & (name === "daemon-keypair.json" ? 0o077n : 0o022n)) !== 0n)
     )
       throw refused;
     const buffer = Buffer.alloc(Number(stat.size) + 1);
@@ -78,9 +114,28 @@ async function readRegistry(home: string) {
       stat.ctimeNs !== current.ctimeNs
     )
       throw refused;
-    return registry.parse(JSON.parse(buffer.toString("utf8", 0, bytesRead)));
+    return buffer.toString("utf8", 0, bytesRead);
   } finally {
     await handle.close();
+  }
+}
+
+async function readRegistry(home: string) {
+  return registry.parse(JSON.parse(await stableRead(home, "paired-devices.json")));
+}
+
+// Only the sandbox verifier uses this. No transport, login or session is created.
+export async function checkCopiedDevices(home: string) {
+  try {
+    await readStartupIdentity(home);
+    const { devices } = await readRegistry(home);
+    for (const device of devices) {
+      const result = await existingDeviceAdmission(home, device.publicKeyB64);
+      if (result.principalId !== "device:" + device.deviceId) throw new Error();
+    }
+    return { identity: true, compatible: devices.length };
+  } catch {
+    throw new Error("Cannot validate copied device data");
   }
 }
 
