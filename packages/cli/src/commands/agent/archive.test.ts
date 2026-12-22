@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { archiveAgent, type AgentArchiveClient } from "./archive.js";
 import { reloadAgent, type AgentReloadClient } from "./reload.js";
+import { restoreAgent } from "./restore.js";
 import { detachAgent, type AgentDetachClient } from "./detach.js";
 
 function makeAgent(
@@ -20,6 +21,10 @@ function makeAgent(
 class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDetachClient {
   readonly archived: string[] = [];
   readonly refreshed: string[] = [];
+  readonly restored: string[] = [];
+  async unarchiveAgent(id: string) {
+    this.restored.push(id);
+  }
   readonly detached: string[] = [];
   readonly fetchAgentCalls: string[] = [];
   fetchAgentsCallCount = 0;
@@ -70,6 +75,31 @@ class FakeAgentClient implements AgentArchiveClient, AgentReloadClient, AgentDet
 describe("unlisted agent resolution", () => {
   const unlistedId = "9eac296c-4d60-4189-a0b5-ae71dd9c6ad9";
   const otherId = "c9a97e5d-4a92-4646-a016-53032146d0a1";
+
+  it("restores only the original archived ID without a provider reload", async () => {
+    const client = new FakeAgentClient(
+      [],
+      [makeAgent(unlistedId, { archivedAt: "2026-10-01T00:00:00Z" })],
+    );
+    await restoreAgent(unlistedId, {}, async () => client);
+    expect(client.restored).toEqual([unlistedId]);
+    expect(client.refreshed).toEqual([]);
+    expect(client.closed).toBe(true);
+  });
+  it("restore skips open sessions and rejects ambiguous prefixes", async () => {
+    const client = new FakeAgentClient([makeAgent(otherId)]);
+    await restoreAgent(otherId, {}, async () => client);
+    client.ambiguousPrefix = "shared";
+    await expect(restoreAgent("shared", {}, async () => client)).rejects.toThrow("Ambiguous");
+    expect(client.restored).toEqual([]);
+  });
+  it("restore refuses a title that matches a missing full ID", async () => {
+    const client = new FakeAgentClient([
+      makeAgent(otherId, { title: unlistedId, archivedAt: "2026-10-01T00:00:00Z" }),
+    ]);
+    await expect(restoreAgent(unlistedId, {}, async () => client)).rejects.toThrow("not found");
+    expect(client.restored).toEqual([]);
+  });
 
   it("archives an unlisted agent via fetchAgent without title collision", async () => {
     const unlisted = makeAgent(unlistedId, { title: "orphaned agent" });

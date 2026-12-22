@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import { runModeCommand } from "./mode.js";
 import { addArchiveOptions, runArchiveCommand } from "./archive.js";
+import { addRestoreOptions, runRestoreCommand } from "./restore.js";
 import { addDeleteOptions, runDeleteCommand } from "./delete.js";
 import { addLsOptions, runLsCommand } from "./ls.js";
 import { addRunOptions, runRunCommand } from "./run.js";
@@ -82,6 +83,10 @@ export function createAgentCommand(): Command {
   addJsonAndDaemonHostOptions(addArchiveOptions(agent.command("archive"))).action(
     withOutput(runArchiveCommand),
   );
+
+  addJsonAndDaemonHostOptions(
+    addRestoreOptions(agent.command("unarchive").alias("restore")),
+  ).action(withOutput(runRestoreCommand));
 
   addJsonAndDaemonHostOptions(addReloadOptions(agent.command("reload"))).action(
     withOutput(runReloadCommand),

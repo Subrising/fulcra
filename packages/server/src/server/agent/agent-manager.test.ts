@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import {createTempDirSync,removeTempDirSync} from "../../test-utils/temp-dir.js";
 import { randomUUID } from "node:crypto";
 
 import pino from "pino";
@@ -15841,6 +15842,37 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("tryRunOutOfBand declines an archived agent so normal dispatch can restore it (#10611)", async () => {
+  const workdir = createTempDirSync("agent-manager-archived-out-of-band-");
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const seenPrompts: AgentPromptInput[] = [];
+
+  class ProbeSession extends TestAgentSession {
+    override tryHandleOutOfBand(prompt: AgentPromptInput) {
+      seenPrompts.push(prompt);
+      return { run: async () => {} };
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig) {
+      return new ProbeSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  try {
+    await manager.archiveAgent(agent.id);
+    expect(await manager.tryRunOutOfBand(agent.id, "/handled")).toBe(false);
+    expect(seenPrompts).toEqual([]);
+  } finally {
+    await manager.closeAgent(agent.id).catch(() => undefined);
+    removeTempDirSync(workdir);
   }
 });
 
