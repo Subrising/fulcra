@@ -143,6 +143,11 @@ import {
   type AgentTimeline,
 } from "./agent/timeline/index.js";
 import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
+import {
+  createNoticeBridge,
+  relayEnabled as rolloutNoticesEnabled,
+  remoteLead,
+} from "./compat-finish.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
@@ -716,6 +721,24 @@ interface PaseoDaemonAssembly {
   timeline: AgentTimeline;
   agentMessageQueueStore: AgentMessageQueueStore;
   releaseProcessLauncher: () => Promise<void>;
+}
+
+function workerNoticeOptions(
+  config: PaseoDaemonAssembly["config"],
+  serverId: string,
+  agentStorage: AgentStorage,
+  agentManager: AgentManager,
+  logger: PaseoDaemonAssembly["logger"],
+) {
+  return {
+    forwardNotice: rolloutNoticesEnabled()
+      ? createNoticeBridge(config.paseoHome, serverId, (id) => agentStorage.get(id))
+      : undefined,
+    recoverIdle:
+      config.fulcra?.recoverIdleTurns === true
+        ? workerRecovery(agentManager, agentStorage, logger)
+        : undefined,
+  };
 }
 
 async function assemblePaseoDaemon({
@@ -1737,10 +1760,7 @@ async function assemblePaseoDaemon({
   });
 
   const agentSubscriptions = createAgentSubscriptions({
-    recoverIdle:
-      config.fulcra?.recoverIdleTurns === true
-        ? workerRecovery(agentManager, agentStorage, logger)
-        : undefined,
+    ...workerNoticeOptions(config, serverId, agentStorage, agentManager, logger),
     recordDelivery: (...args) => agentStorage.recordWorkerDelivery(...args),
     storedCost: async (id) => storedCostLabel(await agentStorage.get(id)),
     isLead: async (id) => {
@@ -1756,6 +1776,7 @@ async function assemblePaseoDaemon({
       return wsServer.agentMessages;
     },
     callerIsActive: async (agentId) => {
+      if (remoteLead(agentId)) return rolloutNoticesEnabled();
       const record = await agentStorage.get(agentId);
       return record ? !record.archivedAt : Boolean(agentManager.getAgent(agentId));
     },

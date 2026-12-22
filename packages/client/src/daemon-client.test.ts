@@ -10348,6 +10348,54 @@ describe("agent sender active-turn behaviors", () => {
     return request;
   }
 
+  test("requires a positive miss before choosing a legacy route", async () => {
+    const { client, transport } = await connect({
+      agentSendReportingLines: true,
+      agentMessageBatching: true,
+      agentActiveTurnBehaviors: true,
+    });
+    const sender = {
+      agentId: "worker",
+      serverId: "old",
+      outboundServerOnly: "new",
+      outboundParent: "lead@new",
+    };
+    const attempt = client.sendAgentMessage("recipient", "review", {
+      sender,
+      sourceAgentId: sender.agentId,
+      sourceAgentServerId: sender.serverId,
+      notifyOnFinish: false,
+      activeTurnBehavior: "steer",
+    });
+    const request = respond(transport, { accepted: false, notFound: true, error: "missing" });
+    await expect(attempt).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
+    expect(request).toMatchObject({ sender, notifyOnFinish: false, activeTurnBehavior: "steer" });
+    const refused = client.sendAgentMessage("recipient", "review");
+    respond(transport, { accepted: false, error: "Agent not found: recipient" });
+    await expect(refused).rejects.not.toHaveProperty("code", "AGENT_NOT_FOUND");
+  });
+  test("checks relay admission only on hosts with reporting lines", async () => {
+    const old = await connect({});
+    await expect(old.client.checkAgentMessageRoute({ kind: "metadata" })).rejects.toThrow(
+      "Update the host",
+    );
+    expect(old.transport.sent).toHaveLength(0);
+    const { client, transport } = await connect({ agentSendReportingLines: true });
+    const check = client.checkAgentMessageRoute({ kind: "metadata" });
+    const request = parseSentFrame(transport.sent.at(-1));
+    expect(request.type).toBe("agent.message.route_check.request");
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.message.route_check.response",
+        payload: {
+          requestId: request.requestId,
+          output: { kind: "metadata", serverId: "host", mainAssistantId: null },
+        },
+      }),
+    );
+    expect(await check).toMatchObject({ serverId: "host" });
+  });
+
   test("a capable host gets the behavior as asked and returns the applied behavior with guidance", async () => {
     const { client, transport } = await connect({ agentActiveTurnBehaviors: true });
     const send = client.sendAgentMessage("recipient", "review", {

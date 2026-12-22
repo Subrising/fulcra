@@ -110,6 +110,7 @@ interface DeliveredNotice {
 }
 
 function createHarness(options?: {
+  forwardNotice?: Parameters<typeof createAgentSubscriptions>[0]["forwardNotice"];
   serverId?: string;
   retryDelayMs?: number;
   openHook?: (record: AgentSubscription, attempt: number) => FakeObservationStream | Error;
@@ -170,6 +171,7 @@ function createHarness(options?: {
   function makeSubscriptions(existingStore = store): AgentSubscriptions {
     return createAgentSubscriptions({
       store: existingStore,
+      forwardNotice: options?.forwardNotice,
       serverId,
       logger,
       retryDelayMs: options?.retryDelayMs ?? 10,
@@ -257,6 +259,51 @@ describe("AgentSubscriptions durable lifecycle", () => {
     for (const sub of activeInstances.splice(0)) {
       await sub.close();
     }
+  });
+
+  test("rollout notices suppress progress and forward a DONE turn once", async () => {
+    const subscriberAgentId = "11111111-1111-4111-8111-111111111111@old";
+    const forwardNotice = vi.fn().mockResolvedValue(undefined);
+    const h = createHarness({ forwardNotice });
+    h.activeCallers.add(subscriberAgentId);
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    await subs.subscribe({
+      subscriberAgentId,
+      targetAgentId: "child",
+      initiallyActive: true,
+      awaitingInitialRun: true,
+    });
+    await vi.waitFor(() => h.streamFor(subscriberAgentId, "child"));
+    const stream = h.streamFor(subscriberAgentId, "child");
+    for (const [turnId, lastMessage] of [
+      ["progress", "Still working"],
+      ["final", "DONE all checks passed"],
+    ] as const) {
+      stream.push({
+        kind: "activity",
+        snapshot: makeSnapshot("child", { status: "running" }),
+        turnId,
+      });
+      stream.push({
+        kind: "outcome",
+        status: "idle",
+        final: makeSnapshot("child"),
+        lastMessage,
+        error: null,
+        turnId,
+      });
+    }
+    await vi.waitFor(() => expect(forwardNotice).toHaveBeenCalledTimes(1));
+    expect(forwardNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        subscriberAgentId,
+        event: "finished",
+        text: expect.stringContaining("DONE"),
+      }),
+    );
+    expect(h.delivered).toHaveLength(0);
   });
 
   test("durable subscription survives Turn 1 and notifies again on Turn 2, while idle targets do not inflate waitingOn", async () => {

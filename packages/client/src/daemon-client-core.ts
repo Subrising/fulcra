@@ -716,7 +716,18 @@ export interface AgentMessageReceipt {
   messageId?: string;
 }
 
+type MessageRouteInput = Extract<
+  SessionInboundMessage,
+  { type: "agent.message.route_check.request" }
+>["input"];
+type MessageRouteOutput = Extract<
+  SessionOutboundMessage,
+  { type: "agent.message.route_check.response" }
+>["payload"]["output"];
+
 export interface SendMessageOptions {
+  sender?: SendAgentMessageRequest["sender"];
+  notifyOnFinish?: boolean;
   sourceAgentId?: string;
   sourceAgentServerId?: string;
   sessionMode?: string;
@@ -5038,6 +5049,20 @@ export class DaemonClientCore {
   // Agent Interaction
   // ============================================================================
 
+  async checkAgentMessageRoute<K extends MessageRouteInput["kind"]>(
+    input: Extract<MessageRouteInput, { kind: K }>,
+  ): Promise<Extract<MessageRouteOutput, { kind: K }>> {
+    if (this.lastServerInfoMessage?.features?.agentSendReportingLines !== true)
+      throw new Error("Update the host to check cross-host reporting lines.");
+    const response = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.message.route_check.request", input },
+      responseType: "agent.message.route_check.response",
+    });
+    if (response.output.kind !== input.kind)
+      throw new Error("Unexpected reporting-line check response.");
+    return response.output as Extract<MessageRouteOutput, { kind: K }>;
+  }
+
   async sendAgentMessage(
     agentId: string,
     text: string,
@@ -5063,6 +5088,8 @@ export class DaemonClientCore {
       requestId,
       agentId,
       text,
+      sender: options.sender,
+      notifyOnFinish: options.notifyOnFinish,
       sourceAgentId: options.sourceAgentId,
       sourceAgentServerId: options.sourceAgentServerId,
       sessionMode: options.sessionMode,
@@ -5087,6 +5114,11 @@ export class DaemonClientCore {
       },
     });
     if (!payload.accepted) {
+      if (payload.notFound) {
+        throw Object.assign(new Error(payload.error ?? "Session not found"), {
+          code: "AGENT_NOT_FOUND",
+        });
+      }
       throw new Error(payload.error ?? "sendAgentMessage rejected");
     }
     return {

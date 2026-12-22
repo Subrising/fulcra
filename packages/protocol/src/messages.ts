@@ -1792,6 +1792,42 @@ export const SendAgentMessageRequestSchema = z.object({
   attachments: AgentAttachmentsSchema,
 });
 
+export const AgentMessageRouteCheckRequestSchema = z.object({
+  type: z.literal("agent.message.route_check.request"),
+  requestId: z.string(),
+  input: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("metadata") }),
+    z.object({ kind: z.literal("outbound"), senderId: z.string(), targetId: z.string() }),
+    z.object({
+      kind: z.literal("inbound"),
+      agentId: z.string(),
+      sender: SendAgentMessageRequestSchema.shape.sender,
+    }),
+  ]),
+});
+export const AgentMessageRouteCheckResponseSchema = z.object({
+  type: z.literal("agent.message.route_check.response"),
+  payload: z.object({
+    requestId: z.string(),
+    output: z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("metadata"),
+        serverId: z.string(),
+        mainAssistantId: z.string().nullable(),
+      }),
+      z.object({
+        kind: z.literal("outbound"),
+        inboundOnly: z.boolean(),
+        outboundMainOnly: z.literal(true).optional(),
+        outboundServerOnly: z.string().optional(),
+        outboundParent: z.string().optional(),
+        refusal: z.string().optional(),
+      }),
+      z.object({ kind: z.literal("inbound"), allowed: z.boolean(), reason: z.string().optional() }),
+    ]),
+  }),
+});
+
 export const WaitForFinishRequestSchema = z.object({
   type: z.literal("wait_for_finish_request"),
   requestId: z.string(),
@@ -4158,6 +4194,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceArchiveInspectRequestSchema,
   SetVoiceModeMessageSchema,
   SendAgentMessageRequestSchema,
+  AgentMessageRouteCheckRequestSchema,
   AgentProviderSwitchRequestSchema,
   WaitForFinishRequestSchema,
   DaemonGetStatusRequestSchema,
@@ -4810,6 +4847,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(canonicalSubmittedPrompts): added in v0.2.6, remove gate after 2027-01-30.
         canonicalSubmittedPrompts: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
+        agentSendReportingLines: z.boolean().optional(),
+        agentSendReceipts: z.boolean().optional(),
         agentMessageBatching: z.boolean().optional(),
         // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove gate after 2027-05-22.
         agentActiveTurnBehaviors: z.boolean().optional(),
@@ -6292,6 +6331,7 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
 export const SendAgentMessageResponseMessageSchema = z.object({
   type: z.literal("send_agent_message_response"),
   payload: z.object({
+    notFound: z.literal(true).optional(),
     requestId: z.string(),
     agentId: z.string(),
     accepted: z.boolean(),
@@ -8784,6 +8824,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceClearAttentionResponseSchema,
   WorkspaceMarkUnreadResponseSchema,
   SendAgentMessageResponseMessageSchema,
+  AgentMessageRouteCheckResponseSchema,
   AgentProviderSwitchResponseMessageSchema,
   SetVoiceModeResponseMessageSchema,
   DaemonGetStatusResponseSchema,

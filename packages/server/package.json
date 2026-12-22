@@ -55,6 +55,11 @@
       "source": "./src/server/source-loader.ts",
       "default": "./dist/server/server/source-loader.js"
     },
+    "./compat-send-route": {
+      "types": "./dist/server/server/compat-send-route.d.ts",
+      "source": "./src/server/compat-send-route.ts",
+      "default": "./dist/server/server/compat-send-route.js"
+    },
     "./daemon-files": {
       "types": "./dist/server/server/daemon-files.d.ts",
       "source": "./src/server/daemon-files.ts",

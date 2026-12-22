@@ -7991,6 +7991,100 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 
+  test.each(["finished", "errored"] as const)(
+    "a forwarded %s notice respects idle holds and preserves its sender",
+    async (event) => {
+      const messages: SessionOutboundMessage[] = [];
+      const lead = { id: "lead", labels: { "fulcra.role": "lead" } };
+      const enqueue = vi.fn().mockResolvedValue({
+        messageId: "notice",
+        activeTurnBehavior: "steer",
+        dispatched: Promise.resolve("turn_started"),
+      });
+      const session = createSessionForTest({
+        messages,
+        serverId: "here",
+        agentManager: { getAgent: () => lead as never },
+        agentStorage: { listActive: async () => [lead] as never, get: async () => lead as never },
+        agentMessages: { ...createAgentMessageDeliveryStub(), enqueue },
+      });
+      session.updateClientCapabilities({ agent_active_turn_behaviors: true });
+      await session.handleMessage({
+        type: "send_agent_message_request",
+        requestId: "incoming",
+        agentId: "lead",
+        activeTurnBehavior: "steer",
+        notifyOnFinish: false,
+        text: "[notice forwarded from host remote, session worker] " + event + "\nDONE",
+        sender: {
+          agentId: "worker",
+          serverId: "remote",
+          outboundParent: "lead@here",
+          outboundServerOnly: "here",
+        },
+      });
+      expect(findByType(messages, "send_agent_message_response")?.payload.accepted).toBe(true);
+      expect(enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          holdForIdle: event === "finished",
+          unarchive: false,
+          source: { kind: "agent-notification", agentId: "worker", serverId: "remote", event },
+        }),
+      );
+    },
+  );
+
+  test("legacy relay checks both reporting lines and never sends during admission", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const main = { id: "main", labels: { "fulcra.seat": "main-assistant" } };
+    const child = { id: "child", labels: { "fulcra.reports-to": "lead@other" } };
+    const enqueue = vi.fn();
+    const session = createSessionForTest({
+      messages,
+      serverId: "here",
+      agentManager: { getAgent: (id: string) => (id === "child" ? (child as never) : undefined) },
+      agentStorage: {
+        listActive: async () => [main, child] as never,
+        get: async (id: string) => (id === "child" ? (child as never) : null),
+      },
+      agentMessages: { ...createAgentMessageDeliveryStub(), enqueue },
+    });
+    const check = async (
+      input: Extract<SessionInboundMessage, { type: "agent.message.route_check.request" }>["input"],
+    ) => {
+      messages.length = 0;
+      await session.handleMessage({
+        type: "agent.message.route_check.request",
+        requestId: "check",
+        input,
+      });
+      return findByType(messages, "agent.message.route_check.response")?.payload.output;
+    };
+    expect(await check({ kind: "metadata" })).toMatchObject({
+      serverId: "here",
+      mainAssistantId: "main",
+    });
+    expect(await check({ kind: "outbound", senderId: "child", targetId: "lead" })).toMatchObject({
+      outboundParent: "lead@other",
+      outboundServerOnly: "other",
+    });
+    expect(
+      await check({
+        kind: "inbound",
+        agentId: "child",
+        sender: { agentId: "lead", serverId: "other" },
+      }),
+    ).toMatchObject({ allowed: true });
+    expect(
+      await check({
+        kind: "inbound",
+        agentId: "child",
+        sender: { agentId: "wrong", serverId: "other" },
+      }),
+    ).toMatchObject({ allowed: false });
+    expect(enqueue).not.toHaveBeenCalled();
+  });
+
   test("agent-originated send_agent_message defaults omitted activeTurnBehavior to steer for modern clients and keeps explicit queue", async () => {
     const receiptDir = mkdtempSync(join(tmpdir(), "paseo-agent-default-steer-"));
     const dispatched: Array<{ activeTurnBehavior: string; idleOnly: boolean }> = [];

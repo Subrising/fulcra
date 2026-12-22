@@ -1,5 +1,6 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Logger } from "pino";
+import { remoteLead, type ForwardNotice } from "../../compat-finish.js";
 import { finishNoticeWanted } from "../../finish-notice-filter.js";
 import { parseWorkerResult } from "../../ledger-routing/result.js";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
@@ -129,6 +130,7 @@ export interface QueuedMessageDroppedInput {
 }
 
 export interface AgentSubscriptionsDependencies extends SubscriptionObservation {
+  forwardNotice?: (input: ForwardNotice) => Promise<void>;
   recoverIdle?: ReturnType<typeof import("../../idle-turn-recovery.js").workerRecovery>;
   isLead?: (id: string) => Promise<boolean>;
   storedCost?: (id: string) => Promise<string | undefined>;
@@ -530,7 +532,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     }
   }
 
-  async function deliverNotification(input: {
+  interface NoticeInput {
     watch?: Watch;
     subscriberAgentId: string;
     targetAgentId: string;
@@ -546,12 +548,38 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     settledTurnId?: string;
     /** Default true. Set false when only durable enqueue into SQLite should be awaited. */
     awaitDispatch?: boolean;
-  }): Promise<void> {
-    const serverId = input.targetServerId ?? deps.serverId;
-    const lead = await deps.isLead?.(input.subscriberAgentId);
-    if (lead && input.reason === "finished" && !finishNoticeWanted(input.lastAssistantMessage))
-      return;
-    const holdForIdle = lead === true && input.reason === "finished";
+  }
+  function recordFinishedTurn(
+    input: NoticeInput,
+    serverId: string,
+    receipt: Awaited<ReturnType<SubscriptionMessages["enqueue"]>>,
+  ) {
+    const turnId = input.settledTurnId;
+    const endedAt = Date.now();
+    if (
+      serverId === deps.serverId &&
+      input.reason === "finished" &&
+      turnId &&
+      input.messageId &&
+      deps.recordDelivery &&
+      parseWorkerResult(input.lastAssistantMessage)?.state === "DONE"
+    ) {
+      void receipt.dispatched
+        .then(
+          () =>
+            deps.recordDelivery!(
+              input.targetAgentId,
+              input.subscriberAgentId,
+              input.messageId!,
+              endedAt,
+              turnId,
+            ),
+          () => undefined,
+        )
+        .catch(() => deps.logger.warn("Could not record worker delivery"));
+    }
+  }
+  async function noticeCost(input: NoticeInput, serverId: string) {
     const cost = input.watch?.latestSnapshot?.sessionMetrics?.find((metric) =>
       /^(?:total |session )?cost$/i.test(metric.label),
     );
@@ -560,23 +588,46 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       (serverId === deps.serverId
         ? await deps.storedCost?.(input.targetAgentId).catch(() => undefined)
         : undefined);
+    return costLine;
+  }
+  async function deliverNotification(input: NoticeInput): Promise<void> {
+    const serverId = input.targetServerId ?? deps.serverId;
+    const remote = remoteLead(input.subscriberAgentId);
+    const lead = remote !== null || (await deps.isLead?.(input.subscriberAgentId));
+    if (lead && input.reason === "finished" && !finishNoticeWanted(input.lastAssistantMessage))
+      return;
+    const holdForIdle = lead === true && input.reason === "finished";
+    const costLine = await noticeCost(input, serverId);
     if (input.watch) input.watch.activeDeliveries += 1;
     try {
+      const text =
+        formatSubscriptionNotificationBody({
+          targetAgentId: input.targetAgentId,
+          serverId,
+          title: input.title,
+          reason: input.reason,
+          lastAssistantMessage: input.lastAssistantMessage,
+          error: input.error,
+          permissionRequest: input.permissionRequest,
+          undeliveredMessageId: input.undeliveredMessageId,
+        }) + (costLine ? "\nCost " + costLine : "");
+      if (remote) {
+        if (serverId !== deps.serverId || !deps.forwardNotice || !input.messageId)
+          throw new Error("No cross-host notice path.");
+        await deps.forwardNotice({
+          subscriberAgentId: input.subscriberAgentId,
+          targetAgentId: input.targetAgentId,
+          messageId: input.messageId,
+          text,
+          event: subscriptionNotificationEvents[input.reason],
+        });
+        return;
+      }
       const receipt = await deps.messages().enqueue({
         recipientId: input.subscriberAgentId,
         holdForIdle,
         messageId: input.messageId,
-        text:
-          formatSubscriptionNotificationBody({
-            targetAgentId: input.targetAgentId,
-            serverId,
-            title: input.title,
-            reason: input.reason,
-            lastAssistantMessage: input.lastAssistantMessage,
-            error: input.error,
-            permissionRequest: input.permissionRequest,
-            undeliveredMessageId: input.undeliveredMessageId,
-          }) + (costLine ? "\nCost " + costLine : ""),
+        text,
         source: {
           kind: "agent-notification",
           agentId: input.targetAgentId,
@@ -587,30 +638,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         activeTurnBehavior: "steer",
         unarchive: false,
       });
-      const turnId = input.settledTurnId;
-      const endedAt = Date.now();
-      if (
-        serverId === deps.serverId &&
-        input.reason === "finished" &&
-        turnId &&
-        input.messageId &&
-        deps.recordDelivery &&
-        parseWorkerResult(input.lastAssistantMessage)?.state === "DONE"
-      ) {
-        void receipt.dispatched
-          .then(
-            () =>
-              deps.recordDelivery!(
-                input.targetAgentId,
-                input.subscriberAgentId,
-                input.messageId!,
-                endedAt,
-                turnId,
-              ),
-            () => undefined,
-          )
-          .catch(() => deps.logger.warn("Could not record worker delivery"));
-      }
+      recordFinishedTurn(input, serverId, receipt);
       const acknowledged = receipt.dispatched.catch((error) => {
         if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
       });
@@ -822,6 +850,30 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return info?.title ?? snapshotTitle ?? watch.record.targetAgentId;
     }
 
+    async function recoverBeforeNotice(
+      input: { turnId?: string; fromInitial?: true },
+      lastMessage: string | null,
+    ) {
+      if (
+        deps.recoverIdle &&
+        !remoteLead(watch.record.subscriberAgentId) &&
+        watch.record.targetServerId === null &&
+        input.turnId &&
+        !input.fromInitial &&
+        !finishNoticeWanted(lastMessage ?? "")
+      ) {
+        const recovery = await deps.recoverIdle(
+          watch.record.targetAgentId,
+          watch.record.subscriberAgentId,
+          input.turnId,
+          signal,
+        );
+        if (recovery === "continued" || recovery === "duplicate") return undefined;
+        if (recovery) lastMessage = recovery.blocked;
+      }
+      return lastMessage;
+    }
+
     async function handleSettledIdle(input: {
       localInfo?: LocalTargetInfo | null;
       snapshot: AgentSnapshotPayload | null;
@@ -861,23 +913,11 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      let lastMessage = input.lastMessage ?? watch.latestMessage;
-      if (
-        deps.recoverIdle &&
-        watch.record.targetServerId === null &&
-        input.turnId &&
-        !input.fromInitial &&
-        !finishNoticeWanted(lastMessage ?? "")
-      ) {
-        const recovery = await deps.recoverIdle(
-          watch.record.targetAgentId,
-          watch.record.subscriberAgentId,
-          input.turnId,
-          signal,
-        );
-        if (recovery === "continued" || recovery === "duplicate") return;
-        if (recovery) lastMessage = recovery.blocked;
-      }
+      const lastMessage = await recoverBeforeNotice(
+        input,
+        input.lastMessage ?? watch.latestMessage,
+      );
+      if (lastMessage === undefined) return;
       const deliveryToken = token ?? `settled:${Date.now()}`;
       await deliverNotification({
         watch,

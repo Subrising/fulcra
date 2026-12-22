@@ -185,7 +185,14 @@ import type {
   ManagedAgent,
 } from "./agent/agent-manager.js";
 import { createAgentCommand } from "./agent/create-agent/create.js";
-import { decideSend, lineStoreOf, resolveRoleTarget } from "./reporting-lines.js";
+import {
+  decideSend,
+  decideOutboundSend,
+  findRoleHolder,
+  lineStoreOf,
+  resolveRoleTarget,
+  NO_MAIN_ASSISTANT,
+} from "./reporting-lines.js";
 import {
   inheritAgentBackground,
   inheritWorkspaceBackground,
@@ -248,6 +255,7 @@ import {
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
 import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
+import { forwardedEvent, subscriberFor } from "./compat-finish.js";
 import { loadDictationNames, suggestNames } from "./dictation/names.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
@@ -4042,6 +4050,8 @@ export class Session {
         return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
       case "project.icon.set.request":
         return this.handleProjectIconSetRequest(msg);
+      case "agent.message.route_check.request":
+        return this.handleAgentMessageRouteCheck(msg);
       case "send_agent_message_request":
         return this.handleSendAgentMessageRequest(msg);
       case "wait_for_finish_request":
@@ -11447,6 +11457,47 @@ export class Session {
     });
   }
 
+  // Compatibility with the existing CLI relay during the rolling upgrade.
+  // This only evaluates reporting lines. It does not subscribe, enqueue or send.
+  private async handleAgentMessageRouteCheck(
+    msg: Extract<SessionInboundMessage, { type: "agent.message.route_check.request" }>,
+  ): Promise<void> {
+    const { input, requestId } = msg;
+    const store = lineStoreOf({ agentManager: this.agentManager, agentStorage: this.agentStorage });
+    const localServerId = this.lineServerId;
+    if (!localServerId) throw new Error("Host identity unavailable.");
+    let output: Extract<
+      SessionOutboundMessage,
+      { type: "agent.message.route_check.response" }
+    >["payload"]["output"];
+    if (input.kind === "metadata") {
+      const holder = findRoleHolder(await store.list(), "main-assistant");
+      output = {
+        kind: "metadata",
+        serverId: localServerId,
+        mainAssistantId: holder && "id" in holder ? holder.id : null,
+      };
+    } else if (input.kind === "outbound") {
+      output = {
+        kind: "outbound",
+        ...(await decideOutboundSend(store, { ...input, localServerId })),
+      };
+    } else {
+      const target =
+        (await resolveRoleTarget(store, input.agentId)) ??
+        (await this.resolveAgentIdentifier(input.agentId));
+      if (!target.ok) output = { kind: "inbound", allowed: false, reason: target.error };
+      else if (!input.sender) output = { kind: "inbound", allowed: true };
+      else {
+        const decision = await decideSend(store, input.sender, target.agentId, localServerId);
+        output = decision?.allowed
+          ? { kind: "inbound", allowed: true }
+          : { kind: "inbound", allowed: false, reason: decision?.reason ?? "Unknown recipient." };
+      }
+    }
+    this.emit({ type: "agent.message.route_check.response", payload: { requestId, output } });
+  }
+
   private async resolveMessageSender(
     lines: ReturnType<typeof lineStoreOf>,
     agentId: string,
@@ -11463,13 +11514,10 @@ export class Session {
     if (sender) {
       const decision = await decideSend(lines, sender, agentId, this.lineServerId ?? null);
       if (decision && !decision.allowed) throw new Error(decision.reason);
-      if (
-        decision?.why === "child" &&
-        msg.notifyOnFinish !== false &&
-        (!sender.serverId || sender.serverId === this.lineServerId)
-      ) {
+      const subscriberAgentId = subscriberFor(sender, this.lineServerId);
+      if (decision?.why === "child" && msg.notifyOnFinish !== false && subscriberAgentId) {
         const subscriptions = this.agentManager.getWorkerSubscriptions?.();
-        const edge = { subscriberAgentId: sender.agentId, targetAgentId: agentId };
+        const edge = { subscriberAgentId, targetAgentId: agentId };
         if (subscriptions && !subscriptions.isSubscribed(edge)) {
           await subscriptions.subscribe({
             ...edge,
@@ -11481,6 +11529,19 @@ export class Session {
       msg = { ...msg, sourceAgentId: sender.agentId, sourceAgentServerId: sender.serverId };
     }
     return msg;
+  }
+
+  private sourceForSend(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    event: ReturnType<typeof forwardedEvent>,
+  ) {
+    if (!msg.sourceAgentId) return undefined;
+    const source = { agentId: msg.sourceAgentId, serverId: msg.sourceAgentServerId };
+    if (event) return { ...source, kind: "agent-notification" as const, event };
+    const title = msg.sourceAgentServerId
+      ? undefined
+      : (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined);
+    return { ...source, kind: "agent-message" as const, title };
   }
 
   private async handleSendAgentMessageRequest(
@@ -11497,6 +11558,9 @@ export class Session {
           requestId: msg.requestId,
           agentId: msg.agentId,
           accepted: false,
+          ...(("notFound" in resolved && resolved.notFound) || resolved.error === NO_MAIN_ASSISTANT
+            ? { notFound: true as const }
+            : {}),
           error: resolved.error,
         },
       });
@@ -11540,24 +11604,16 @@ export class Session {
         | undefined;
       const enqueue = async () => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        const event = forwardedEvent(msg, agentId, this.lineServerId);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
+          holdForIdle: event === "finished",
+          ...(event ? { unarchive: false } : {}),
           messageId: msg.messageId,
           fingerprint,
           text: msg.text,
           attachments,
-          ...(msg.sourceAgentId
-            ? {
-                source: {
-                  kind: "agent-message" as const,
-                  agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
-                    ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
-                    : undefined,
-                },
-              }
-            : {}),
+          source: this.sourceForSend(msg, event),
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,

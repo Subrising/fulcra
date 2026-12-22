@@ -17,13 +17,18 @@ import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-targ
 
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
-    new Command("status").description("Observe the selected daemon and its published endpoint"),
+    new Command("status")
+      .description("Observe the selected daemon and its published endpoint")
+      .option("--send-routing", "Read reporting-line metadata for an SSH send"),
   )
     .allowExcessArguments(false)
     .action(withOutput(runStatusCommand));
 }
 
-export async function runStatusCommand(options: CommandOptions, _command: Command) {
+export async function runStatusCommand(
+  options: CommandOptions & { sendRouting?: boolean },
+  _command: Command,
+) {
   const target = options.daemonTarget;
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
   const local =
@@ -33,7 +38,13 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   const timeout = defaultConnectTimeout(target, target.kind === "endpoint" ? undefined : 1_500);
   const observed =
     target.kind === "endpoint" || instance?.listen
-      ? await probeDaemonStatus({ target, instance, local, timeout })
+      ? await probeDaemonStatus({
+          target,
+          instance,
+          local,
+          timeout,
+          sendRouting: options.sendRouting,
+        })
       : { connectedDaemon: "not_probed" };
   const data: Record<string, unknown> = { ...local, ...observed };
   return {
@@ -54,12 +65,21 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   };
 }
 
+async function routingStatus(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  enabled?: boolean,
+) {
+  return enabled ? { sendRouting: await client.checkAgentMessageRoute({ kind: "metadata" }) } : {};
+}
+
 async function probeDaemonStatus({
   target,
   instance,
   local,
   timeout,
+  sendRouting,
 }: {
+  sendRouting?: boolean;
   target: DaemonTarget;
   instance: Awaited<ReturnType<typeof readDaemonInstance>>;
   local: Record<string, unknown>;
@@ -98,7 +118,11 @@ async function probeDaemonStatus({
         "Supervisor exited or was replaced during status observation.",
       );
     const info = client.getLastServerInfoMessage();
-    live = { serverId: info?.serverId, daemonVersion: info?.version };
+    live = {
+      serverId: info?.serverId,
+      daemonVersion: info?.version,
+      ...(await routingStatus(client, sendRouting)),
+    };
     connectedDaemon = client.isConnected ? "reachable" : "unreachable";
     if (!status) {
       const failure = toCommandError(requestError);
