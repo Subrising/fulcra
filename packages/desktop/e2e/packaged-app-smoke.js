@@ -9,7 +9,7 @@ const { extractFile } = require("@electron/asar");
 const { WebSocket } = require("ws");
 const assert = require("node:assert/strict");
 
-const EXECUTABLE_NAME = "Paseo";
+const EXECUTABLE_NAME = "Fulcra";
 const SMOKE_TIMEOUT_MS = 60_000;
 const DAEMON_STATUS_CALL_TIMEOUT_MS = 10_000;
 const ARTIFACT_PAGE_TIMEOUT_MS = 5_000;
@@ -617,7 +617,7 @@ function extractPaseoElectronPids(processList) {
 
   const pids = [];
   for (const line of processList.split(/\r?\n/).slice(1)) {
-    if (!line.includes("Paseo.app/Contents/")) {
+    if (!line.includes("Fulcra.app/Contents/")) {
       continue;
     }
     const match = line.trim().match(/^(\d+)\s+/);
@@ -1451,7 +1451,7 @@ if (require.main === module) {
   const appIndex = process.argv.indexOf("--app");
   const appPath = appIndex >= 0 ? process.argv[appIndex + 1] : null;
   if (!appPath) {
-    process.stderr.write("Usage: node smoke-packaged-desktop-app.js --app <Paseo.app>\n");
+    process.stderr.write("Usage: node smoke-packaged-desktop-app.js --app <Fulcra.app>\n");
     process.exit(2);
   }
 

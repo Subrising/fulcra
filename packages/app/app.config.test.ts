@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // Load the copies the Expo CLI uses for prebuild, not older hoisted ones.
 const requireFromExpo = createRequire(require.resolve("expo/package.json"));
@@ -251,15 +251,36 @@ describe("Android Bold text opt-out", () => {
 });
 
 describe("app icons", () => {
-  it("copies the iOS Icon Composer bundle during prebuild", async () => {
-    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } =
+  it("keeps the production identity and the personal iPhone signing option", async () => {
+    const config = require("./app.config.js");
+    try {
+      vi.stubEnv("APP_VARIANT", "production");
+      vi.stubEnv("ORCA_IOS_PERSONAL_DEVICE", "0");
+      vi.stubEnv("ORCA_IOS_BUNDLE_IDENTIFIER", "example.fixture");
+      expect(config().ios.bundleIdentifier).toBe("dev.orca.workspace");
+      vi.stubEnv("ORCA_IOS_PERSONAL_DEVICE", "1");
+      const personal = config();
+      expect(personal.name).toBe("Fulcra");
+      expect(personal.ios.bundleIdentifier).toBe("example.fixture");
+      expect(personal.plugins).toContain(require("./plugins/with-personal-device-ios.js"));
+      expect(
+        personal.plugins.some((p: unknown) => Array.isArray(p) && p[0] === "expo-notifications"),
+      ).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("creates the Fulcra iOS icon set during prebuild", async () => {
+    const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, cpSync, writeFileSync } =
       await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join, resolve } = await import("node:path");
     const prevCwd = process.cwd();
     const root = mkdtempSync(join(tmpdir(), "paseo-ios-icons-"));
     try {
-      symlinkSync(resolve(__dirname, "assets"), join(root, "assets"));
+      cpSync(resolve(__dirname, "assets/images/fulcra-v1"), join(root, "assets/images/fulcra-v1"), {
+        recursive: true,
+      });
       mkdirSync(join(root, "ios/Paseo.xcodeproj"), { recursive: true });
       mkdirSync(join(root, "ios/Paseo"), { recursive: true });
       writeFileSync(join(root, "ios/Paseo/AppDelegate.swift"), "import Expo\n");
@@ -268,8 +289,8 @@ describe("app icons", () => {
       writeFileSync(join(root, "ios/Podfile.properties.json"), "{}");
 
       const { exp } = await getPrebuildConfigAsync(__dirname, { platforms: ["ios"] });
-      expect(exp.ios?.icon).toBe("./assets/images/Paseo.icon");
-      expect(exp.icon).toBe("./assets/images/icon.png");
+      expect(exp.ios?.icon).toBe("./assets/images/fulcra-v1/icon.png");
+      expect(exp.icon).toBe(exp.ios?.icon);
       exp.mods = { ios: { dangerous: exp.mods.ios.dangerous } };
       process.chdir(root);
       await compileModsAsync(exp, {
@@ -278,11 +299,11 @@ describe("app icons", () => {
         assertMissingModProviders: false,
       });
 
-      const copiedBundle = join(root, "ios/Paseo/Paseo.icon");
-      const iconJson = JSON.parse(readFileSync(join(copiedBundle, "icon.json"), "utf8"));
-      const layer = iconJson.groups?.[0]?.layers?.[0]?.["image-name"];
-      expect(layer).toBe("butterfly.svg");
-      expect(existsSync(join(copiedBundle, "Assets", layer))).toBe(true);
+      const copiedBundle = join(root, "ios/Paseo/Images.xcassets/AppIcon.appiconset");
+      const iconJson = JSON.parse(readFileSync(join(copiedBundle, "Contents.json"), "utf8"));
+      const layer = iconJson.images[0];
+      expect(layer.size).toBe("1024x1024");
+      expect(existsSync(join(copiedBundle, layer.filename))).toBe(true);
       expect(existsSync(resolve(__dirname, exp.icon as string))).toBe(true);
     } finally {
       process.chdir(prevCwd);
@@ -348,6 +369,8 @@ describe("app icons", () => {
     const { existsSync, readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const manifest = JSON.parse(readFileSync(resolve(__dirname, "public/manifest.json"), "utf8"));
+    expect(manifest.name).toBe("Fulcra");
+    expect(manifest.short_name).toBe("Fulcra");
     const purposes = manifest.icons.map((icon: { purpose: string }) => icon.purpose);
     expect(purposes).toContain("any");
     expect(purposes).toContain("maskable");

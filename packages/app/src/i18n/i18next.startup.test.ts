@@ -57,6 +57,17 @@ function runStartupProbe(actions = "") {
 }
 
 describe("bundled translation startup", () => {
+  it("uses Fulcra for product names and keeps interpolated text intact", () => {
+    const result = runStartupProbe(`
+      if(i18n.t("sidebar.help.appName")!=="Fulcra")throw new Error("English product name");
+      await loadLocale("fr");
+      await i18n.changeLanguage("fr");
+      if(i18n.t("sidebar.help.appName")!=="Fulcra")throw new Error("French product name");
+      i18n.addResource("fr","translation","fixture","{{title}}");
+      if(i18n.t("fixture",{title:"Paseo"})!=="Paseo")throw new Error("User text");
+    `);
+    expect(result.evaluated).toEqual(["en", "fr"]);
+  });
   it("evaluates and registers only English before a language is selected", () => {
     expect(runStartupProbe()).toMatchObject({
       evaluated: ["en"],

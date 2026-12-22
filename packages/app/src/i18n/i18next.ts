@@ -4,6 +4,20 @@ import { observeI18nInit } from "./init";
 import type { SupportedLocale } from "./locales";
 import { en } from "./resources/en";
 
+// Rename the product only in bundled translations before interpolation.
+// Keep resource keys, user text and the lazy loading of other languages intact.
+function brandedResources(resources: object): object {
+  return Object.fromEntries(
+    Object.entries(resources).map(([key, value]) => {
+      if (typeof value === "string") return [key, value.replace(/\bPaseo\b/g, "Fulcra")];
+      if (value && typeof value === "object" && !Array.isArray(value))
+        return [key, brandedResources(value)];
+      return [key, value];
+    }),
+  );
+}
+const english = brandedResources(en);
+
 // English is the bundled fallback. Every other locale sits behind a literal dynamic
 // import so web downloads only the selected locale chunk, while native keeps all of them
 // inside the single offline bundle and evaluates a locale only when it is selected.
@@ -24,10 +38,10 @@ const bundledTranslations: BackendModule = {
   // Two parameters make i18next treat the returned promise as the resource result.
   async read(language, _namespace) {
     if (language === "en") {
-      return en;
+      return english;
     }
     const load = localeLoaders[language as keyof typeof localeLoaders];
-    return load ? load() : undefined;
+    return load ? brandedResources(await load()) : undefined;
   },
 };
 
@@ -43,7 +57,7 @@ observeI18nInit(
       lng: "en",
       partialBundledLanguages: true,
       resources: {
-        en: { translation: en },
+        en: { translation: english },
       },
       interpolation: {
         escapeValue: false,
@@ -62,7 +76,7 @@ export async function loadLocale(locale: SupportedLocale): Promise<void> {
   if (locale === "en" || i18n.hasResourceBundle(locale, "translation")) {
     return;
   }
-  const resources = await localeLoaders[locale]();
+  const resources = brandedResources(await localeLoaders[locale]());
   i18n.addResourceBundle(locale, "translation", resources, true, true);
 }
 

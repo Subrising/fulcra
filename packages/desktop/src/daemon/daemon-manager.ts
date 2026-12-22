@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { bootPolicy } from "./boot-policy.js";
 import path from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import log from "electron-log/main";
@@ -349,6 +350,9 @@ export async function stopDesktopDaemon(
       "Daemon changed since confirmation; inspect its current home and PID before stopping it.",
     );
   if (!instance || (!owned && !explicit)) return resolveDesktopDaemonStatus();
+  const managed =
+    reason !== "settings" || (await getDesktopSettingsStore().get()).daemon.manageBuiltInDaemon;
+  await bootPolicy(home).beforeStop(reason, managed);
   const keepTerminals = keepsTerminalsOnStop(reason, process.platform);
   logDesktopDaemonLifecycle("stopping captured supervisor", {
     reason,
@@ -434,7 +438,7 @@ export async function stopCapturedDaemon(input: StopCapturedDaemonInput): Promis
 /**
  * Whether a desktop stop keeps the daemon's terminals running for the daemon that replaces it.
  * Only when one comes straight back (an app update, a version-mismatch restart), and never on
- * Windows: a surviving terminal worker runs Paseo.exe and would lock the install folder the
+ * Windows: a surviving terminal worker runs Fulcra.exe and would lock the install folder the
  * update replaces. Quit, Settings, host removal and manual stops close terminals.
  */
 export function keepsTerminalsOnStop(
@@ -504,7 +508,7 @@ export function createDaemonCommandHandlers(options?: {
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    start_desktop_daemon: () => startDaemon(),
+    start_desktop_daemon: () => bootPolicy(getPaseoHome()).duringStart(startDaemon),
     stop_desktop_daemon: (args) =>
       stopDesktopDaemon(
         parseDesktopDaemonStopReason(args),
@@ -512,7 +516,7 @@ export function createDaemonCommandHandlers(options?: {
           ? { pid: args.pid, startedAt: args.startedAt }
           : undefined,
       ),
-    restart_desktop_daemon: () => restartDaemon(),
+    restart_desktop_daemon: () => bootPolicy(getPaseoHome()).duringStart(restartDaemon),
     desktop_daemon_logs: () => getDaemonLogs(),
     desktop_sandbox_diagnostics: () =>
       describeSandbox({

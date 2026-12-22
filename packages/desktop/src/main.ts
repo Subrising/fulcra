@@ -131,6 +131,7 @@ import {
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
 import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
 
+import { desktopHome } from "./daemon/boot-policy.js";
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
@@ -157,6 +158,7 @@ const bootstrapComplete = new Promise<void>((resolve) => {
 let bootstrapIsComplete = false;
 
 app.setName(APP_NAME);
+app.setAboutPanelOptions({ applicationName: APP_DISPLAY_NAME });
 log.info("[desktop] app startup", {
   version: app.getVersion(),
   platform: process.platform,
@@ -372,6 +374,9 @@ if (forcedUserDataDir) {
     devWorktreeName = null;
   }
 }
+
+// Desktop, local transport, attachment storage and child processes must see the same home.
+process.env.PASEO_HOME = desktopHome(app.getPath("userData"), process.env.PASEO_HOME);
 
 // Allow users to pass Chromium flags via PASEO_ELECTRON_FLAGS for debugging
 // rendering issues (e.g. "--disable-gpu --ozone-platform=x11").
