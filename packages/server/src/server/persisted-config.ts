@@ -330,6 +330,7 @@ const FulcraConfigSchema = z
       .optional(),
     idleLeadNudgeMinIntervalMinutes: z.number().int().positive().optional(),
     autoResumeOnLimit: z.boolean().optional(),
+    recoverIdleTurns: z.boolean().optional(),
     autoArchiveClosedAfterHours: z.number().min(0).max(8760).optional(),
     autoArchiveFinishedWorkers: z.boolean().default(false).optional(),
     existingDevices: z.boolean().optional(),

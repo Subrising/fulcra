@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { parseAgentMessage } from "../agent-messages/envelope.js";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
+import { AgentManager } from "../agent-manager.js";
+import { loadAgentHistory } from "../agent-loading.js";
+import { verifyCopiedJournal } from "./verify-legacy-copy.js";
 import { createStoredAgentTimeline } from "./index.js";
 import { openTestTimelineDatabase } from "./testing.js";
 import { createLegacyImporter, readLegacyJournal } from "./legacy-journal.js";
@@ -98,6 +103,84 @@ test.each(["archived-lead", "archived-worker"])("read %s without importing it", 
   expect(await timeline.describe({ agentId: id })).toBeNull();
   expect(files.every((name, i) => readFileSync(name).equals(before[i]))).toBe(true);
 });
+
+test("per-chat proof checks the real importer and appends only in disposable SQLite", async () => {
+  const { dir, seed, file, timeline } = fixture();
+  const home = path.dirname(dir);
+  const logger = createTestLogger();
+  for (const id of ["open-worker", "open-lead"]) {
+    seed(id);
+    const before = readFileSync(file(id));
+    const report = await verifyCopiedJournal(home, id, logger);
+    expect(report).toMatchObject({
+      status: "verified",
+      before: 3,
+      imported: 3,
+      order: true,
+      senders: true,
+      after: 4,
+    });
+    expect(JSON.stringify(report)).not.toContain(id);
+    expect(readFileSync(file(id))).toEqual(before);
+    expect(await timeline.describe({ agentId: id })).toBeNull();
+  }
+  expect(await verifyCopiedJournal(home, "missing", logger)).toMatchObject({
+    status: "no-journal",
+  });
+});
+
+test.each(["planning", "implementation"])(
+  "history loader opens archived %s without a provider or database write",
+  async (role) => {
+    const { dir, file, timeline, seed } = fixture();
+    const id = randomUUID();
+    const epoch = seed(id);
+    const paths = [file(id), file(id, ".1.jsonl")];
+    const before = paths.map((f) => readFileSync(f));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(dir, "..", "agents"), logger);
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id,
+        provider: "codex",
+        cwd: dir,
+        createdAt: stamp,
+        updatedAt: stamp,
+        archivedAt: stamp,
+        labels: { "fulcra.role": role },
+      }),
+    );
+    const manager = new AgentManager({
+      logger,
+      registry: storage,
+      timeline,
+      clients: {},
+      archivedJournalDir: dir,
+    });
+    const loaded = await loadAgentHistory(id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      validProviders: [],
+    });
+    expect(loaded.kind).toBe("stored");
+    const page = await manager.fetchTimeline(id, { limit: 1 });
+    expect(page.epoch).toBe(epoch);
+    expect(page.rows.map((r) => r.seq)).toEqual([5]);
+    const prev = await manager.fetchTimeline(id, {
+      direction: "before",
+      cursor: { epoch, seq: 5 },
+      limit: 2,
+    });
+    expect(prev.rows.map((r) => r.seq)).toEqual([1, 2]);
+    expect((await manager.getTimelinePrompts(id)).rows.map((r) => r.seq)).toEqual([1, 5]);
+    expect((await manager.getTimelineRows(id))[0]!.item).toMatchObject({ text: envelope });
+    expect(manager.getAgent(id)).toBeNull();
+    expect(await timeline.describe({ agentId: id })).toBeNull();
+    expect((await storage.get(id))?.archivedAt).toBe(stamp);
+    expect(paths.every((f, i) => readFileSync(f).equals(before[i]))).toBe(true);
+  },
+);
 
 test.each(["gap", "bad epoch", "partial", "duplicate", "update", "delete"])(
   "refuse %s before writing SQLite",

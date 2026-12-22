@@ -28,6 +28,7 @@ export type AgentRunController = Pick<
   | "steerOrReplaceActiveTurn"
   | "streamAgent"
 > & {
+  checkPromptReceipt?(agentId: string, clientMessageId: string): Promise<void>;
   reloadAgentSession(agentId: string): Promise<unknown>;
 };
 
@@ -229,6 +230,9 @@ export async function startAgentRun(
   ) {
     options?.onDispatch?.("out_of_band");
     return { disposition: "out_of_band" };
+  }
+  if (options?.runOptions?.clientMessageId) {
+    await agentManager.checkPromptReceipt?.(agentId, options.runOptions.clientMessageId);
   }
   const promptStart = new ForegroundPromptStart(agentId, admit, options?.switchReservationToken);
   try {

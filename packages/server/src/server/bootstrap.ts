@@ -8,6 +8,7 @@ import {
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { startLimitResume } from "./limit-resume/start.js";
+import { workerRecovery } from "./idle-turn-recovery.js";
 import { storedCostLabel } from "./agent/fulcra-state.js";
 import { WorkAcceptanceStore, liveCandidateId } from "./agent/work-acceptance.js";
 import { watchFinishedWorkers, archiveHours } from "./auto-archive-idle.js";
@@ -1199,6 +1200,7 @@ async function assemblePaseoDaemon({
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
     timeline,
+    archivedJournalDir: path.join(config.paseoHome, "native-timeline-journal"),
     appendSystemPrompt: config.appendSystemPrompt,
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
@@ -1733,6 +1735,10 @@ async function assemblePaseoDaemon({
   });
 
   const agentSubscriptions = createAgentSubscriptions({
+    recoverIdle:
+      config.fulcra?.recoverIdleTurns === true
+        ? workerRecovery(agentManager, agentStorage, logger)
+        : undefined,
     recordDelivery: (...args) => agentStorage.recordWorkerDelivery(...args),
     storedCost: async (id) => storedCostLabel(await agentStorage.get(id)),
     isLead: async (id) => {

@@ -25,6 +25,8 @@ import { AgentStorage, parseStoredAgentRecord } from "./agent-storage.js";
 import { AgentMcpTokenRegistry } from "./mcp-token-registry.js";
 import { AgentTimeline, createStoredAgentTimeline } from "./timeline/index.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./timeline/testing.js";
+import { SqliteTimelineBackend } from "./timeline/internal/sqlite-backend.js";
+import { waitForAgentRunStartWithTimeout } from "./agent-prompt.js";
 import { AgentTurnStartCanceledError } from "./agent-sdk-types.js";
 import { ForegroundPromptStart } from "./agent-run-state.js";
 import {
@@ -776,6 +778,381 @@ test("a completed OpenCode model switch does not depend on another session read"
     await client.shutdown();
     rmSync(workdir, { recursive: true, force: true });
   }
+});
+
+async function sqliteReviewFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "sqlite-review-"));
+  const backend = new DeferredTimelineBackend(
+    new SqliteTimelineBackend(openTestTimelineDatabase()),
+  );
+  const timeline = new AgentTimeline(backend);
+  const session = new SteeringTestSession({ provider: "codex", cwd: dir });
+  const client = new TestAgentClient();
+  vi.spyOn(client, "createSession").mockResolvedValue(session);
+  const manager = new AgentManager({ logger, clients: { codex: client }, timeline });
+  const { id } = await manager.createAgent({ provider: "codex", cwd: dir }, undefined, {
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    await manager.closeAgent(id).catch(() => undefined);
+    await manager.flush();
+    rmSync(dir, { force: true, recursive: true });
+  });
+  const scope = { agentId: id };
+  await timeline.append(
+    scope,
+    Array.from({ length: 150 }, (_, i) => ({
+      item: {
+        type: "user_message" as const,
+        text: String(i),
+        clientMessageId: "old-" + i,
+        messageId: "old-" + i,
+      },
+      providerMessageId: "old-" + i,
+    })),
+  );
+  return { manager, id, scope, backend, timeline, session };
+}
+
+test("live tail review: damage before the tail refuses both attempts before provider start", async () => {
+  const { manager, session, id, backend, timeline, scope } = await sqliteReviewFixture();
+  const original = await timeline.describe(scope);
+  expect((await manager.fetchTimeline(id, { limit: 8 })).rows.length).toBe(8);
+  vi.spyOn(backend, "findSubmittedPrompt").mockRejectedValue(new Error("damaged receipt"));
+  for (const attempt of [1, 2]) {
+    const run = manager.streamAgent(id, "request", { clientMessageId: "new-" + attempt });
+    await expect(run.next()).rejects.toThrow("damaged receipt");
+    expect(session.startCount).toBe(0);
+    expect(manager.hasInFlightRun(id)).toBe(false);
+  }
+  expect(await timeline.describe(scope)).toEqual(original);
+});
+
+test("live tail review: first receipt replay precedes the provider start timeout", async () => {
+  const { manager, session, id, backend, timeline, scope } = await sqliteReviewFixture();
+  const release = deferred<void>(),
+    entered = deferred<void>();
+  const read = backend.findSubmittedPrompt.bind(backend);
+  vi.spyOn(backend, "findSubmittedPrompt").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return read(...args);
+  });
+  let timerStarted = false;
+  const dispatch = startAgentRun(manager, id, "request", logger, {
+    runOptions: { clientMessageId: "request" },
+  }).then(async (result) => {
+    if (result.disposition !== "turn_started") throw new Error("Turn missing");
+    timerStarted = true;
+    await waitForAgentRunStartWithTimeout(manager, id, result.started);
+  });
+  await entered.promise;
+  const waiting = [session.startCount, timerStarted];
+  release.resolve();
+  await dispatch;
+  await manager.flush();
+  expect(waiting).toEqual([0, false]);
+  expect(session.startCount).toBe(1);
+  expect(await timeline.findSubmittedPrompt(scope, "request")).toBeTruthy();
+});
+
+test("live tail review: delayed steer receipt and early echo commit one prompt", async () => {
+  const { manager, session, id, backend, timeline, scope } = await sqliteReviewFixture();
+  const release = deferred<void>(),
+    entered = deferred<void>();
+  const read = backend.findSubmittedPrompt.bind(backend);
+  vi.spyOn(backend, "findSubmittedPrompt").mockImplementation(async (s, key) => {
+    if (key === "steered") {
+      entered.resolve();
+      await release.promise;
+    }
+    return read(s, key);
+  });
+  const stream = manager.streamAgent(id, "begin");
+  await stream.next();
+  const steer = manager.steerAgentRun(id, "follow up", { clientMessageId: "steered" });
+  await entered.promise;
+  session.pushEvent({
+    type: "timeline",
+    provider: "codex",
+    item: {
+      type: "user_message",
+      text: "follow up",
+      clientMessageId: "steered",
+      messageId: "provider-steered",
+    },
+  });
+  release.resolve();
+  await steer;
+  await manager.flush();
+  const rows = (await timeline.readPrompts(scope)).rows.filter(
+    (row) => row.item.type === "user_message" && row.item.clientMessageId === "steered",
+  );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.providerMessageId).toBe("provider-steered");
+  await stream.return(undefined);
+});
+
+test.each([true, false])(
+  "live tail review: held write fixture uses a bounded seed (failure=%s)",
+  async (failure) => {
+    const { manager, id, backend, timeline, scope } = await sqliteReviewFixture();
+    const head = await timeline.describe(scope);
+    const page = await manager.fetchTimeline(id, { limit: 128 });
+    expect(page.rows).toHaveLength(128);
+    expect(page.hasOlder).toBe(true);
+    expect(backend.readRowsCalls).toBe(0);
+    const release = deferred<void>(),
+      entered = deferred<void>();
+    const write = backend.append.bind(backend);
+    vi.spyOn(backend, "append").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      if (failure) throw new Error("selected write failed");
+      return write(...args);
+    });
+    let settled = false;
+    const pending = manager
+      .appendTimelineItem(id, { type: "assistant_message", text: "held" })
+      .finally(() => {
+        settled = true;
+      });
+    await entered.promise;
+    expect(settled).toBe(false);
+    expect(await backend.head(scope)).toEqual(head);
+    release.resolve();
+    if (failure) await expect(pending).rejects.toThrow("selected write failed");
+    else await pending;
+    expect((await timeline.describe(scope))?.seq).toBe(head!.seq + Number(!failure));
+  },
+);
+
+test.each([false, true])(
+  "durable stream completion waits for committed output (failure=%s)",
+  async (failure) => {
+    const { manager, id, session, backend, scope } = await sqliteReviewFixture();
+    const release = deferred<void>(),
+      entered = deferred<void>();
+    const events: string[] = [];
+    manager.subscribe(
+      (e) => {
+        if (e.type === "agent_stream") events.push(e.event.type);
+      },
+      { agentId: id, replayState: false },
+    );
+    const stream = manager.streamAgent(id, "begin");
+    await stream.next();
+    const consume = drainAsyncGenerator(stream).catch(() => undefined);
+    const original = await backend.head(scope);
+    const write = backend.append.bind(backend);
+    vi.spyOn(backend, "append").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      if (failure) throw new Error("Receipt store refused the write");
+      return write(...args);
+    });
+    const turnId = "active-turn-1";
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId,
+      item: { type: "assistant_message", text: "answer" },
+    });
+    await entered.promise;
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId });
+    const held = events.slice();
+    const before = await backend.head(scope);
+    release.resolve();
+    await manager.flush();
+    await consume;
+    expect(held).toEqual(["turn_started"]);
+    expect(before).toEqual(original);
+    expect((await backend.head(scope))?.seq).toBe(original!.seq + Number(!failure));
+    if (failure) {
+      expect(events).not.toContain("timeline");
+      expect(events).not.toContain("turn_completed");
+      expect(manager.getAgent(id)?.historySaveError).toBeTruthy();
+      expect(events).toContain("turn_failed");
+    } else
+      expect(events.filter((type) => type === "timeline" || type === "turn_completed")).toEqual([
+        "timeline",
+        "turn_completed",
+      ]);
+  },
+);
+
+test("live tail review: an old receipt prevents a second provider turn", async () => {
+  const { manager, session, id } = await sqliteReviewFixture();
+  await expect(
+    startAgentRun(manager, id, "request", logger, { runOptions: { clientMessageId: "old-1" } }),
+  ).rejects.toThrow(/already has a receipt/);
+  expect(session.startCount).toBe(0);
+  expect(manager.hasInFlightRun(id)).toBe(false);
+});
+
+test("FU-441: a failed rebuild keeps the old rows and leaves the timeline writable", async () => {
+  const database = openTestTimelineDatabase();
+  const backend = new SqliteTimelineBackend(database);
+  const timeline = new AgentTimeline(backend);
+  const scope = { agentId: "rebuild" };
+  await timeline.create(scope, { entries: [{ item: { type: "user_message", text: "preserve" } }] });
+  const before = await timeline.readRows(scope);
+  database.write((sql) =>
+    sql.exec(
+      "CREATE TEMP TRIGGER fail_replace BEFORE INSERT ON timeline_scopes BEGIN SELECT RAISE(ABORT,'replacement refused'); END;",
+    ),
+  );
+  await expect(
+    timeline.create(scope, { entries: [{ item: { type: "user_message", text: "replace" } }] }),
+  ).rejects.toThrow(/replacement refused/);
+  database.write((sql) => sql.exec("DROP TRIGGER fail_replace"));
+  expect(await timeline.readRows(scope)).toEqual(before);
+  await timeline.append(scope, [{ item: { type: "assistant_message", text: "after" } }]);
+  expect((await timeline.readRows(scope)).map((r) => r.seq)).toEqual([1, 2]);
+});
+
+test("live tail review: first count refreshes an absent sidecar for the next reader", async () => {
+  const database = openTestTimelineDatabase();
+  const scope = { agentId: "count" };
+  const first = new AgentTimeline(new SqliteTimelineBackend(database));
+  await first.create(scope, {
+    entries: [
+      { item: { type: "user_message", text: "q" } },
+      { item: { type: "assistant_message", text: "a" } },
+    ],
+  });
+  // SQLite stores projected count atomically in the head. A fresh reader needs no file sidecar.
+  for (let i = 0; i < 2; i++) {
+    const reader = new DeferredTimelineBackend(new SqliteTimelineBackend(database));
+    expect((await new AgentTimeline(reader).describe(scope))?.size).toBe(2);
+    expect(reader.readRowsCalls).toBe(0);
+  }
+});
+
+test("a large durable resume reads a tail and resolves old receipts and merges from disk", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "resume-tail-"));
+  const id = randomUUID();
+  const epoch = randomUUID();
+  const timestamp = "2026-01-01T00:00:00Z";
+  const tool = {
+    type: "tool_call",
+    callId: "early",
+    name: "read",
+    status: "running",
+    error: null,
+    detail: { type: "read", filePath: "sample.ts" },
+  } as const;
+  const card = {
+    type: "plugin",
+    pluginId: "sample",
+    id: "status",
+    kind: "test",
+    version: 1,
+    data: { value: 1 },
+  } as const;
+  const items: AgentTimelineItem[] = [
+    { type: "user_message", text: "first", clientMessageId: "original", messageId: "original" },
+    { ...tool, name: "heartbeat", callId: "wake", metadata: { submittedMessageId: "notice" } },
+    { ...tool, name: "agent_message", callId: "paseo-agent-message:agent-send" },
+    tool,
+    card,
+    ...Array.from({ length: 400 }, (_, i) => ({
+      type: "assistant_message" as const,
+      messageId: String(i),
+      text: "x".repeat(3000) + i,
+    })),
+  ];
+  const rows = items.map((item, i) => ({ item, seq: i + 5, timestamp, turnId: "first" }));
+  const backend = new DeferredTimelineBackend(
+    new SqliteTimelineBackend(openTestTimelineDatabase()),
+  );
+  const timeline = new AgentTimeline(backend);
+  const reference = new AgentTimeline();
+  const scope = { agentId: id };
+  await timeline.create(scope, { epoch, rows });
+  await reference.create(scope, { epoch, rows });
+  const session = new TestAgentSession({ provider: "codex", cwd: directory });
+  const client = new TestAgentClient();
+  vi.spyOn(client, "resumeSession").mockResolvedValue(session);
+  const manager = new AgentManager({ clients: { codex: client }, timeline, logger });
+  try {
+    await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: session.id },
+      { cwd: directory },
+      id,
+      undefined,
+      { purpose: "history" },
+    );
+    const pages = [
+      { direction: "after", cursor: { epoch, seq: 4 }, limit: 3 },
+      { direction: "before", cursor: { epoch, seq: 77 }, limit: 12 },
+      { direction: "after", cursor: { epoch, seq: 0 }, limit: 2 },
+      { direction: "after", cursor: { epoch: "stale", seq: 12 }, limit: 3 },
+      { direction: "tail", limit: 1 },
+    ] as const;
+    for (const options of pages)
+      expect(await manager.fetchTimeline(id, options)).toEqual(
+        await reference.fetch(scope, options),
+      );
+    for (const item of [
+      { ...tool, status: "completed" as const },
+      { ...card, data: { value: 2 } },
+    ]) {
+      const entry = { item, turnId: "first", timestamp };
+      await timeline.append(scope, [entry]);
+      await reference.append(scope, [entry]);
+    }
+    expect(await manager.fetchTimeline(id, { limit: 0 })).toEqual(
+      await reference.fetch(scope, { limit: 0 }),
+    );
+    expect(await manager.getLastAssistantMessage(id)).toBe("x".repeat(3000) + "399");
+    expect(
+      await manager.appendTimelineItem(id, { type: "user_message", text: "new" }),
+    ).toMatchObject({ epoch, seq: rows.length + 7 });
+    expect(backend.readRowsCalls).toBe(0);
+    for (const key of ["original", "notice", "agent-send"]) {
+      expect(await timeline.findSubmittedPrompt(scope, key), key).toBeTruthy();
+    }
+    expect(await timeline.findSubmittedPrompt(scope, "missing")).toBeNull();
+  } finally {
+    await manager.closeAgent(id);
+    await manager.flush();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("live tail review: reload preserves a faulted journal and rebuilds from provider history", async () => {
+  const { manager, backend, timeline, scope, session, id } = await sqliteReviewFixture();
+  const before = await timeline.readRows(scope);
+  backend.failNextAppend = true;
+  await expect(
+    manager.appendTimelineItem(id, { type: "assistant_message", text: "lost" }),
+  ).rejects.toThrow(/disk full/);
+  vi.spyOn(session, "streamHistory").mockImplementation(async function* () {
+    for (const row of before)
+      yield { type: "timeline", provider: "codex", item: row.item } as const;
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "user_message", text: "recover", messageId: "new-turn" },
+    } as const;
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "recovered" },
+    } as const;
+  });
+  vi.spyOn(backend, "readRows").mockRejectedValueOnce(new Error("backup read failed"));
+  await expect(manager.reconcileProviderHistory(id)).rejects.toThrow(/backup read failed/);
+  expect(await timeline.readRows(scope)).toEqual(before);
+  expect((await manager.reconcileProviderHistory(id)).kind).toBe("appended");
+  await manager.appendTimelineItem(id, { type: "user_message", text: "next" });
+  const after = await timeline.readRows(scope);
+  expect(after.slice(0, before.length)).toEqual(before);
+  expect(after.slice(-2).map((row) => ("text" in row.item ? row.item.text : null))).toEqual([
+    "recovered",
+    "next",
+  ]);
 });
 
 test("commits timeline items through an injected asynchronous backend", async () => {

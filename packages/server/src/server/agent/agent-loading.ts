@@ -40,7 +40,9 @@ export type AgentHistorySource =
   | { kind: "stored"; record: StoredAgentRecord };
 
 export interface LoadAgentHistoryDeps extends EnsureAgentLoadedDeps {
-  agentManager: AgentLoaderManager & Pick<AgentManager, "hasStoredHistory">;
+  agentManager: AgentLoaderManager &
+    Pick<AgentManager, "hasStoredHistory"> &
+    Partial<Pick<AgentManager, "hasArchivedJournal">>;
 }
 
 /**
@@ -58,7 +60,10 @@ export async function loadAgentHistory(
   await deps.agentManager.reconcilePendingProviderSwitch?.(agentId);
   const record = await deps.agentStorage.get(agentId);
   if (!record) throw new AgentNotFoundError(agentId);
-  if (await deps.agentManager.hasStoredHistory(agentId)) {
+  if (
+    (await deps.agentManager.hasStoredHistory(agentId)) ||
+    (record.archivedAt && (await deps.agentManager.hasArchivedJournal?.(agentId)))
+  ) {
     return { kind: "stored", record };
   }
   return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };

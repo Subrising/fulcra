@@ -24,7 +24,7 @@ import type {
 } from "./backend.js";
 import { UnknownTimelineError } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
-import { buildSourceRow } from "./source-row.js";
+import { buildSourceRow, receiptKey } from "./source-row.js";
 
 interface MemoryTimelineState {
   epoch: string;
@@ -256,11 +256,7 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
   findSubmittedPrompt(scope: TimelineScope, clientMessageId: string): AgentTimelineRow | null {
     const row = this.requireState(scope)
       .projection.getRows()
-      .find(
-        (candidate) =>
-          candidate.item.type === "user_message" &&
-          candidate.item.clientMessageId === clientMessageId,
-      );
+      .find((candidate) => receiptKey(candidate.item) === clientMessageId);
     return row ? cloneRow(row) : null;
   }
 

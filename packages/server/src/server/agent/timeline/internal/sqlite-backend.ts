@@ -44,7 +44,7 @@ import type {
 } from "./backend.js";
 import { UnknownTimelineError } from "./backend.js";
 import { fetchTimelinePage } from "./fetch-page.js";
-import { buildSourceRow } from "./source-row.js";
+import { buildSourceRow, receiptKey } from "./source-row.js";
 
 /**
  * Tables of the timeline store. `timeline_rows` holds projected rows: `row` is the row's JSON,
@@ -449,7 +449,7 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return this.database.write((sql) => {
       const { id } = requireScope(sql, scope);
       const record = findSubmittedPromptRecord(sql, id, clientMessageId);
-      if (!record) return null;
+      if (!record || record.item_type !== "user_message") return null;
       const row = {
         ...parseRow(record),
         providerMessageId,
@@ -872,7 +872,7 @@ function insertRow(
     row.turnId ?? null,
     isTimelineTurnTrigger(row.item) ? 1 : 0,
     row.item.type,
-    row.item.type === "user_message" ? (row.item.clientMessageId ?? null) : null,
+    receiptKey(row.item),
     encodeRow(row),
   );
 }

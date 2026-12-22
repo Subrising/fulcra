@@ -17,6 +17,7 @@ import {
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import { fingerprintLimitResumeBinding } from "../limit-resume/binding.js";
+import { hasLegacyJournal, readLegacyJournal } from "./timeline/legacy-journal.js";
 import type { WorkAcceptanceStore } from "./work-acceptance.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
@@ -668,6 +669,7 @@ export interface AgentManagerOptions {
   onAgentAttention?: AgentAttentionCallback;
   onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
   timeline?: AgentTimeline;
+  archivedJournalDir?: string;
   terminalManager?: TerminalManager | null;
   mcpBaseUrl?: string;
   mcpTokenRegistry?: AgentMcpTokenRegistry;
@@ -1403,6 +1405,7 @@ export class AgentManager {
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
   private readonly timeline: AgentTimeline;
+  private readonly archivedJournalDir?: string;
   private readonly providerSubagents: ProviderSubagentStore;
   /**
    * Provider children each parent's current runtime reported running. A stored descriptor's status
@@ -1529,6 +1532,7 @@ export class AgentManager {
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.timeline = options.timeline ?? new AgentTimeline();
+    this.archivedJournalDir = options.archivedJournalDir;
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
@@ -2424,20 +2428,17 @@ export class AgentManager {
   }
 
   async getTimeline(id: string): Promise<AgentTimelineItem[]> {
-    await this.requireHistory(id);
-    const rows = await this.timeline.readRows({ agentId: id });
+    const rows = await this.getTimelineRows(id);
     return rows.map((row) => row.item);
   }
 
   async getTimelineRows(id: string): Promise<AgentTimelineRow[]> {
-    await this.requireHistory(id);
-    return await this.timeline.readRows({ agentId: id });
+    return (await this.requireHistory(id)).readRows({ agentId: id });
   }
 
   /** The agent's active prompt rows and timeline head, without its replies or tool output. */
   async getTimelinePrompts(id: string): Promise<TimelinePrompts> {
-    await this.requireHistory(id);
-    return await this.timeline.readPrompts({ agentId: id });
+    return (await this.requireHistory(id)).readPrompts({ agentId: id });
   }
 
   /** The timeline head of a loaded agent, or null when this agent is not loaded. Never loads. */
@@ -2450,8 +2451,7 @@ export class AgentManager {
     id: string,
     options?: AgentTimelineFetchOptions,
   ): Promise<AgentTimelineFetchResult> {
-    await this.requireHistory(id);
-    return await this.timeline.fetch({ agentId: id }, options);
+    return (await this.requireHistory(id)).fetch({ agentId: id }, options);
   }
 
   async listProviderSubagents(
@@ -5552,6 +5552,11 @@ export class AgentManager {
     }
   }
 
+  async checkPromptReceipt(agentId: string, clientMessageId: string): Promise<void> {
+    const receipt = await this.timeline.findSubmittedPrompt({ agentId }, clientMessageId);
+    if (receipt && !receipt.rejected) throw new Error("This prompt already has a receipt.");
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -5561,6 +5566,20 @@ export class AgentManager {
     promptStart?: ForegroundPromptStart;
   }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
     const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
+    // The queued entry point checks before it starts the timeout. Check direct streams here.
+    if (!promptStart && options?.clientMessageId) {
+      try {
+        await this.checkPromptReceipt(agentId, options.clientMessageId);
+      } catch (error) {
+        this.runs.settleForegroundStart(pendingRun, {
+          status: "failed",
+          error: "Cannot accept this prompt.",
+        });
+        this.runs.settleForegroundRun(agentId, pendingRun.token);
+        throw error;
+      }
+      if (pendingRun.settled) return null;
+    }
     if (promptStart?.admit?.() === false) {
       this.runs.settleForegroundRun(agentId, pendingRun.token);
       return null;
@@ -7978,6 +7997,7 @@ export class AgentManager {
         try {
           await this.dispatchQueuedEvent(agentId, current, head, queue);
         } catch (err) {
+          if (head.event.type === "timeline") this.reportHistorySaveFailure(agentId, err);
           this.logger.error(
             { err, agentId, eventType: head.event.type },
             "Failed to process session event",
@@ -8071,7 +8091,7 @@ export class AgentManager {
       return;
     }
 
-    this.runs.notifyWaiters(matchingWaiters, event, {
+    this.runs.notifyWaiters(matchingWaiters, this.reportableEvent(agent, event), {
       terminal: isTurnTerminalEvent(event),
     });
     this.logger.trace(
@@ -8289,9 +8309,13 @@ export class AgentManager {
       });
     }
     if (!options?.fromHistory && flags.shouldDispatchEvent) {
-      this.dispatchStream(agent.id, this.withNextTurnPending(agent, event), {
-        timestamp: new Date().toISOString(),
-      });
+      this.dispatchStream(
+        agent.id,
+        this.withNextTurnPending(agent, this.reportableEvent(agent, event)),
+        {
+          timestamp: new Date().toISOString(),
+        },
+      );
     }
     if (wakeQueuedFollowUp) {
       this.queuedFollowUpHook?.onForegroundTurnFinalized(agent.id);
@@ -8300,6 +8324,16 @@ export class AgentManager {
     this.traceHandleStreamEventEnd(agent, event, eventTurnId, flags);
 
     return flags.shouldNotifyWaiters;
+  }
+
+  private reportableEvent(agent: ActiveManagedAgent, event: AgentStreamEvent): AgentStreamEvent {
+    if (event.type !== "turn_completed" || !agent.historySaveError) return event;
+    return {
+      type: "turn_failed",
+      provider: event.provider,
+      turnId: event.turnId,
+      error: "The daemon could not save the turn.",
+    };
   }
 
   private withNextTurnPending(
@@ -9934,13 +9968,30 @@ export class AgentManager {
     return agent;
   }
 
-  /** A loaded agent, or one whose history the timeline holds without a runtime. */
-  private async requireHistory(id: string): Promise<void> {
+  async hasArchivedJournal(id: string): Promise<boolean> {
+    return (
+      !!this.archivedJournalDir &&
+      !!(await this.registry?.get(id))?.archivedAt &&
+      hasLegacyJournal(this.archivedJournalDir, id)
+    );
+  }
+
+  private async requireHistory(
+    id: string,
+  ): Promise<Pick<AgentTimeline, "readRows" | "fetch" | "readPrompts">> {
     const normalizedId = validateAgentId(id, "requireHistory");
-    if (this.agents.has(normalizedId)) return;
-    if (!(await this.timeline.describe({ agentId: normalizedId }))) {
-      throw new Error(`Unknown agent '${normalizedId}'`);
+    if (this.agents.has(normalizedId) || (await this.timeline.describe({ agentId: normalizedId })))
+      return this.timeline;
+    if (this.archivedJournalDir && (await this.hasArchivedJournal(normalizedId))) {
+      const seed = await readLegacyJournal(this.archivedJournalDir, normalizedId);
+      if (seed) {
+        // A new in-memory projection for this read only. Never use the daemon database for archive reads.
+        const view = new AgentTimeline();
+        await view.create({ agentId: normalizedId }, seed);
+        return view;
+      }
     }
+    throw new Error(`Unknown agent '${normalizedId}'`);
   }
 
   private requireSessionAgent(id: string): ActiveManagedAgent {

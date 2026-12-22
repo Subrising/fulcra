@@ -8,6 +8,16 @@ import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 import type { AgentTimeline } from "./index.js";
 
+export async function hasLegacyJournal(directory: string, agentId: string) {
+  const root = await statIfPresent(directory);
+  if (!root) return false;
+  if (!root.isDirectory()) throw new Error("Invalid archive directory");
+  const hash = createHash("sha256").update(agentId).digest("hex");
+  const file = await statIfPresent(path.join(directory, hash + ".jsonl"));
+  if (file && !file.isFile()) throw new Error("Invalid archive file");
+  return !!file;
+}
+
 const header = z
   .object({ version: z.union([z.literal(1), z.literal(2)]), agentId: z.string(), epoch: z.uuid() })
   .strict();

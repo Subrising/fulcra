@@ -322,6 +322,16 @@ export function projectedMessageIds(item: AgentTimelineItem): string[] {
   if (item.type === "user_message")
     return [item.clientMessageId, item.messageId].filter((id) => id !== undefined);
   if (item.type !== "tool_call") return [];
+  if (
+    item.name === "heartbeat" &&
+    "metadata" in item &&
+    item.metadata &&
+    typeof item.metadata === "object" &&
+    "submittedMessageId" in item.metadata &&
+    typeof item.metadata.submittedMessageId === "string"
+  ) {
+    return [item.metadata.submittedMessageId];
+  }
   return [AGENT_MESSAGE_CALL, CHANGE_REQUEST_CALL]
     .filter((prefix) => item.callId.startsWith(prefix))
     .map((prefix) => item.callId.slice(prefix.length));

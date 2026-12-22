@@ -129,6 +129,7 @@ export interface QueuedMessageDroppedInput {
 }
 
 export interface AgentSubscriptionsDependencies extends SubscriptionObservation {
+  recoverIdle?: ReturnType<typeof import("../../idle-turn-recovery.js").workerRecovery>;
   isLead?: (id: string) => Promise<boolean>;
   storedCost?: (id: string) => Promise<string | undefined>;
   recordDelivery?: (
@@ -860,7 +861,23 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      const lastMessage = input.lastMessage ?? watch.latestMessage;
+      let lastMessage = input.lastMessage ?? watch.latestMessage;
+      if (
+        deps.recoverIdle &&
+        watch.record.targetServerId === null &&
+        input.turnId &&
+        !input.fromInitial &&
+        !finishNoticeWanted(lastMessage ?? "")
+      ) {
+        const recovery = await deps.recoverIdle(
+          watch.record.targetAgentId,
+          watch.record.subscriberAgentId,
+          input.turnId,
+          signal,
+        );
+        if (recovery === "continued" || recovery === "duplicate") return;
+        if (recovery) lastMessage = recovery.blocked;
+      }
       const deliveryToken = token ?? `settled:${Date.now()}`;
       await deliverNotification({
         watch,
