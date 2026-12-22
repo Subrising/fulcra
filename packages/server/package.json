@@ -9,6 +9,7 @@
     "directory": "packages/server"
   },
   "files": [
+    "scripts/verify-fulcra-copy.mjs",
     "fulcra-recovery/*.mjs",
     "fulcra-recovery/*.d.mts",
     "fulcra-accounts/*.mjs",
