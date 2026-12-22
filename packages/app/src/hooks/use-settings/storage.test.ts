@@ -66,6 +66,19 @@ function makeDeps(
 
 describe("loadAppSettingsFromStorage", () => {
   it.each([
+    ["show", "show"],
+    ["hide", "hide"],
+    ["other", "hide"],
+    [undefined, "hide"],
+  ])("loads chat context choice %s", async (fulcraContext, expected) => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        "@paseo:app-settings": JSON.stringify({ fulcraContext }),
+      }),
+    });
+    expect((await loadAppSettingsFromStorage(deps)).fulcraContext).toBe(expected);
+  });
+  it.each([
     ["home", "detailed", "home", "detailed"],
     ["for-you", "compact", "for-you", "compact"],
     ["unknown", 5, "for-you", "compact"],

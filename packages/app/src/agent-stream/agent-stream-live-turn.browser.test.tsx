@@ -1,3 +1,4 @@
+import { chatContext } from "./chat-context";
 import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { View } from "react-native";
@@ -193,6 +194,137 @@ async function sampleFrames<T>(action: () => void, measure: () => T, frames = 8)
   }
   return samples;
 }
+
+function contextFile(
+  id: string,
+  filePath: string,
+  type: "read" | "write" | "edit" = "write",
+): StreamItem {
+  return {
+    kind: "tool_call",
+    id,
+    turnId: "turn-1",
+    timestamp: new Date(0),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "codex",
+        name: type,
+        status: "completed",
+        error: null,
+        callId: id,
+        detail: { type, filePath },
+      },
+    },
+  };
+}
+
+describe("Fulcra chat context and quiet updates", () => {
+  it("keeps only completed workspace paths and separates resources from outputs", () => {
+    const rows = [
+      "src/code.ts",
+      "../other",
+      "/repo/app2/other",
+      "/repo/app/src/code.ts",
+      "D:\\other",
+      "//other/share",
+      "/repo/app/../x",
+      "~/bad",
+    ].map((path, i) => contextFile(String(i), path));
+    rows.push(contextFile("r", "docs/readme", "read"));
+    const failed = contextFile("f", "failed");
+    if (failed.kind === "tool_call") failed.payload.data.error = "failed";
+    rows.push(failed);
+    expect(chatContext(rows, "/repo/app", "Outputs").map((x) => x.path)).toEqual(["src/code.ts"]);
+    expect(chatContext(rows, "/repo/app", "Resources").map((x) => x.path)).toEqual(["docs/readme"]);
+    expect(chatContext([contextFile("n", "E:\\app\\a.ts")], "E:\\app", "Outputs")[0]?.path).toBe(
+      "a.ts",
+    );
+    expect(chatContext(rows, "", "Outputs")).toEqual([]);
+  });
+  it.each([
+    [375, 812],
+    [812, 375],
+    [768, 1024],
+    [1440, 900],
+  ])("opens context and reveals a quiet turn at %i", async (width, height) => {
+    await page.viewport(width, height);
+    const props = baseProps(
+      "chat-context",
+      [
+        userPrompt("u", "Prepare the release notes."),
+        contextFile("out", "/repo/app/docs/release-notes.md"),
+        contextFile("in", "docs/guide.md", "read"),
+        assistantReply("a", "The notes are ready for review."),
+        { ...userPrompt("notice", "Worker progress"), promptOrigin: "agent", turnId: "turn-2" },
+        { ...assistantReply("quiet", "No action needed."), turnId: "turn-2" },
+      ],
+      [],
+      false,
+    );
+    const frame = Object.freeze({ width: width - 20, height: height - 24 });
+    mountStream(<AgentStreamView {...props} />);
+    await nextAnimationFrames();
+    expect(container.querySelector('[data-testid="chat-context"]')).toBeNull();
+    const focus = createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: true });
+    queryClient.setQueryData(APP_SETTINGS_QUERY_KEY, {
+      ...DEFAULT_APP_SETTINGS,
+      fulcraContext: "show",
+    });
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <PortalProvider>
+            <CoreRegistriesProvider>
+              <ToastApiProvider api={noopToast}>
+                <PaneFocusProvider value={focus}>
+                  <View style={frame}>
+                    <AgentStreamView {...props} />
+                  </View>
+                  <FloatingPanelPortalHost />
+                </PaneFocusProvider>
+              </ToastApiProvider>
+            </CoreRegistriesProvider>
+          </PortalProvider>
+        </QueryClientProvider>,
+      ),
+    );
+    await nextAnimationFrames();
+    const click = async (id: string) => {
+      const el = container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      expect(el).toBeTruthy();
+      expect(el.getBoundingClientRect().height).toBeGreaterThanOrEqual(48);
+      act(() => el.click());
+      await nextAnimationFrames();
+    };
+    await click("update-run");
+    await click("update-preview");
+    expect(container.textContent).toContain("Worker progress");
+    await page.getByRole("button", { name: /Context/ }).click();
+    await nextAnimationFrames();
+    const panel = container.querySelector<HTMLElement>('[data-testid="chat-context"]')!;
+    expect(panel.textContent).toContain("docs/release-notes.md");
+    const buttons = Array.from(panel.querySelectorAll<HTMLElement>('[role="button"],[role="tab"]'));
+    expect(buttons.length).toBeGreaterThanOrEqual(5);
+    for (const button of buttons) {
+      const rect = button.getBoundingClientRect();
+      expect(Math.min(rect.width, rect.height)).toBeGreaterThanOrEqual(48);
+      expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+      expect(rect.right).toBeLessThanOrEqual(width);
+    }
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+    await page.screenshot({
+      element: container,
+      path: `../../.vitest-screenshots/chat-context-${width}.png`,
+    });
+    await page.getByRole("tab", { name: "Resources" }).click();
+    expect(panel.textContent).toContain("docs/guide.md");
+    await page.getByRole("tab", { name: "Reports" }).click();
+    expect(panel.textContent).toContain("The notes are ready for review.");
+    await page.getByRole("button", { name: /Context/ }).click();
+    expect(panel.textContent).not.toContain("Reports");
+  });
+});
 
 describe("AgentStreamView flat live turn", () => {
   beforeEach(() => {

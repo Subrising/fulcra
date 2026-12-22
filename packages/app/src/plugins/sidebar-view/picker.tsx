@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -11,6 +12,18 @@ import { useSidebarViewSelection } from "./selection";
 export function SidebarViewPicker() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
+  const changeFulcraLayout = useCallback(
+    (fulcraLayout: typeof settings.fulcraLayout) => void updateSettings({ fulcraLayout }),
+    [updateSettings],
+  );
+  const changeFulcraStart = useCallback(
+    (fulcraStart: typeof settings.fulcraStart) => void updateSettings({ fulcraStart }),
+    [updateSettings],
+  );
+  const changeFulcraContext = useCallback(
+    (fulcraContext: typeof settings.fulcraContext) => void updateSettings({ fulcraContext }),
+    [updateSettings],
+  );
   const views = sidebarViews(useInstalledPlugins()).filter(
     (entry) => entry.plugin.id !== "fulcra-leads",
   );
@@ -63,7 +76,7 @@ export function SidebarViewPicker() {
             { value: "compact", label: "Compact · Archived" },
             { value: "detailed", label: "Lead status · History" },
           ]}
-          onValueChange={(fulcraLayout) => void updateSettings({ fulcraLayout })}
+          onValueChange={changeFulcraLayout}
         />
         <SettingsSelect
           label="Start screen"
@@ -72,7 +85,16 @@ export function SidebarViewPicker() {
             { value: "for-you", label: "For you" },
             { value: "home", label: "Home and Inbox" },
           ]}
-          onValueChange={(fulcraStart) => void updateSettings({ fulcraStart })}
+          onValueChange={changeFulcraStart}
+        />
+        <SettingsSelect
+          label="Chat context"
+          value={settings.fulcraContext}
+          options={[
+            { value: "show", label: "Show Context in chats" },
+            { value: "hide", label: "Hide Context" },
+          ]}
+          onValueChange={changeFulcraContext}
         />
         {content}
       </SettingsCard>

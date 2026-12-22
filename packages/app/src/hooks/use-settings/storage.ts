@@ -134,6 +134,7 @@ export interface AppSettings {
   pullRequestOpenLocation: PullRequestOpenLocation;
   fulcraLayout: "compact" | "detailed";
   fulcraStart: "for-you" | "home";
+  fulcraContext: "show" | "hide";
   notifications: NotificationPreferences;
 }
 
@@ -195,6 +196,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   pullRequestOpenLocation: "explorer",
   fulcraLayout: "compact",
   fulcraStart: "for-you",
+  fulcraContext: "hide",
   notifications: DEFAULT_NOTIFICATION_PREFERENCES,
 };
 
@@ -330,6 +332,7 @@ const StoredAppSettingsSchema = z
     pullRequestOpenLocation: z.enum(["main", "side", "explorer"]).optional(),
     fulcraLayout: z.enum(["compact", "detailed"]).catch("compact"),
     fulcraStart: z.enum(["for-you", "home"]).catch("for-you"),
+    fulcraContext: z.enum(["show", "hide"]).catch("hide"),
     notifications: z
       .unknown()
       .transform((value) => normalizeNotificationPreferences(value))

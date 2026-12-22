@@ -77,6 +77,7 @@ import {
 } from "@/components/user-message/expansion-context";
 import { ToolCallSheetProvider } from "@/components/tool-call-sheet";
 import { updateTime, updateLabel, type UpdateRow, type UpdateRun, type UpdateState } from "./quiet";
+import { ChatContext } from "./chat-context";
 import { useDisclosureHold } from "./disclosure";
 import { createStreamPresentation } from "./presentation";
 import { isGroupableToolCall } from "@/tool-calls/detail-level/grouping";
@@ -461,6 +462,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const { t } = useTranslation();
     const autoExpandReasoning = useSettings((settings) => settings.autoExpandReasoning);
     const chatDisplay = useSettings((settings) => settings.chatDisplay);
+    const showContext = useSettings((settings) => settings.fulcraContext === "show");
     const contentMaxWidth = useSettings(resolveContentMaxWidth);
     const viewportRef = useRef<StreamViewportHandle | null>(null);
     const pendingClientMessageIds = useMemo(
@@ -1360,6 +1362,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       >
         <ToolCallSheetProvider>
           <AssistantSelectionCopySurface style={stylesheet.container}>
+            {showContext && (
+              <ChatContext
+                key={JSON.stringify([resolvedServerId, agentId, timelineEpoch])}
+                items={findItems}
+                root={workspaceRoot}
+                onOpen={handleToolCallOpenFile}
+              />
+            )}
             <MessageOuterSpacingProvider disableOuterSpacing>
               <ToolCallExpansionContext.Provider value={toolCallExpansion}>
                 <UserMessageExpansionContext.Provider value={userMessageExpansion}>
