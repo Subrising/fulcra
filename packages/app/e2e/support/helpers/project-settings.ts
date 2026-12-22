@@ -5,19 +5,14 @@ import { expect, type Page } from "@playwright/test";
 import type { WebSocketRoute } from "@playwright/test";
 import { gotoAppShell, openSettings } from "./app";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 import { getServerId } from "./server-id";
-import { openSettingsAdvanced } from "./settings";
 import { buildProjectsSettingsRoute } from "@/utils/host-routes";
 
 type WebSocketMessage = string | Buffer;
 
 function parseWebSocketJson(message: WebSocketMessage): unknown {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
@@ -37,8 +32,7 @@ function getSessionMessage(message: WebSocketMessage): Record<string, unknown> |
 export async function openProjects(page: Page): Promise<void> {
   await gotoAppShell(page);
   await openSettings(page);
-  await openSettingsAdvanced(page);
-  await page.getByTestId("settings-host-section-projects").click();
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
   await expect(page).toHaveURL(buildProjectsSettingsRoute(getServerId()));
 }
 

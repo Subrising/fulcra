@@ -66,18 +66,36 @@
             },
             "injectIntoAgents": {
               "type": "boolean"
-            },
-            "injectLabels": {
-              "type": "object",
-              "propertyNames": {
-                "type": "string"
-              },
-              "additionalProperties": {
-                "type": "string"
-              }
             }
           },
           "additionalProperties": {}
+        },
+        "tools": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "groups": {
+              "type": "object",
+              "properties": {
+                "orchestration": {
+                  "type": "boolean"
+                },
+                "schedules": {
+                  "type": "boolean"
+                },
+                "changeRequests": {
+                  "type": "boolean"
+                },
+                "browser": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         },
         "usage": {
           "type": "object",
@@ -108,43 +126,6 @@
               "type": "integer",
               "exclusiveMinimum": 0,
               "maximum": 9007199254740991
-            },
-            "backgroundFetch": {
-              "type": "boolean"
-            },
-            "backgroundFetchIntervalMs": {
-              "type": "integer",
-              "exclusiveMinimum": 0,
-              "maximum": 9007199254740991
-            }
-          },
-          "additionalProperties": false
-        },
-        "memoryGuard": {
-          "type": "object",
-          "properties": {
-            "enabled": {
-              "type": "boolean"
-            },
-            "swapUsedPercent": {
-              "type": "number",
-              "minimum": 1,
-              "maximum": 100
-            },
-            "freeMemoryPercent": {
-              "type": "number",
-              "minimum": 1,
-              "maximum": 100
-            },
-            "swapDiskFreeGB": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1000
-            },
-            "warnAllowAvailableGB": {
-              "type": "number",
-              "minimum": 0,
-              "maximum": 1000
             }
           },
           "additionalProperties": false
@@ -152,230 +133,7 @@
         "autoArchiveAfterMerge": {
           "type": "boolean"
         },
-        "explainDailyLimit": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1000
-        },
-        "notificationMode": {
-          "type": "string",
-          "enum": ["all", "primes", "off"]
-        },
         "enableTerminalAgentHooks": {
-          "type": "boolean"
-        },
-        "reportUpOnTurnEnd": {
-          "type": "boolean"
-        },
-        "nativeFinishNotices": {
-          "type": "boolean"
-        },
-        "receiptRetentionMs": {
-          "type": "integer",
-          "exclusiveMinimum": 21600000,
-          "maximum": 9007199254740991
-        },
-        "eventDispatcherEnabled": {
-          "type": "boolean"
-        },
-        "ledgerDispatchEnabled": {
-          "type": "boolean"
-        },
-        "projectDispatch": {
-          "type": "object",
-          "propertyNames": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$"
-          },
-          "additionalProperties": {
-            "type": "object",
-            "properties": {
-              "enabled": {
-                "default": false,
-                "type": "boolean"
-              },
-              "enableId": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "hostId": {
-                "type": "string",
-                "pattern": "^srv_[A-Za-z0-9_-]+$"
-              },
-              "daemonHome": {
-                "type": "string",
-                "pattern": "^\\/"
-              },
-              "ledgerRoot": {
-                "type": "string",
-                "pattern": "^\\/"
-              },
-              "leadId": {
-                "type": "string",
-                "format": "uuid",
-                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-              },
-              "maxParallel": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 8
-              },
-              "maxTotalStarts": {
-                "default": 10,
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 100
-              },
-              "dailyStartBudget": {
-                "default": 5,
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 100
-              },
-              "minStartIntervalSeconds": {
-                "default": 60,
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 86400
-              },
-              "holdLabels": {
-                "default": [],
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "approvals": {
-                "default": {},
-                "type": "object",
-                "propertyNames": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z][A-Za-z0-9]*-\\d+$"
-                },
-                "additionalProperties": {
-                  "type": "object",
-                  "properties": {
-                    "generation": {
-                      "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                    },
-                    "digest": {
-                      "type": "string",
-                      "pattern": "^[a-f0-9]{64}$"
-                    },
-                    "addedBy": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "const": "owner"
-                        },
-                        {
-                          "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                        }
-                      ]
-                    },
-                    "cwd": {
-                      "type": "string",
-                      "pattern": "^\\/"
-                    }
-                  },
-                  "required": ["generation", "digest", "addedBy", "cwd"],
-                  "additionalProperties": false
-                }
-              },
-              "roles": {
-                "minItems": 1,
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "role": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "owner": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "provider": {
-                      "type": "string",
-                      "enum": ["claude", "codex"]
-                    },
-                    "model": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "thinking": {
-                      "type": "string",
-                      "minLength": 1
-                    },
-                    "mode": {
-                      "type": "string",
-                      "enum": ["auto", "default", "plan"]
-                    },
-                    "account": {
-                      "default": "personal-workspace-api",
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 80
-                    }
-                  },
-                  "required": ["role", "owner", "provider", "model", "mode"],
-                  "additionalProperties": false
-                }
-              }
-            },
-            "required": [
-              "enableId",
-              "hostId",
-              "daemonHome",
-              "ledgerRoot",
-              "leadId",
-              "maxParallel",
-              "roles"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "idleLeadNudge": {
-          "type": "boolean"
-        },
-        "idleLeadNudgeSkipOwners": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "idleLeadNudgeMinIntervalMinutes": {
-          "type": "integer",
-          "exclusiveMinimum": 0,
-          "maximum": 9007199254740991
-        },
-        "reviveOnRestart": {
-          "type": "boolean"
-        },
-        "idleSleepMinutes": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 10080
-        },
-        "idleSleepProviders": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "autoArchiveClosedAfterHours": {
-          "type": "number",
-          "minimum": 0,
-          "maximum": 8760
-        },
-        "autoResumeOnLimit": {
           "type": "boolean"
         },
         "appendSystemPrompt": {
@@ -445,6 +203,16 @@
                 },
                 "additionalProperties": {}
               },
+              "options": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              "systemPrompt": {
+                "type": "string"
+              },
               "notes": {
                 "type": "string"
               }
@@ -471,13 +239,8 @@
             "enabled": {
               "type": "boolean"
             },
-            "pairingOfferTtlSeconds": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
             "requireProtectedSecurity": {
-              "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to false; older clients still connect while it is off.",
+              "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               "type": "boolean"
             },
             "endpoint": {
@@ -495,45 +258,20 @@
           },
           "additionalProperties": false
         },
-        "directRoutes": {
-          "type": "object",
-          "properties": {
-            "advertise": {
-              "description": "Direct routes to tell paired devices, when set. Replaces the auto list. For a daemon behind a proxy such as tailscale serve. Host: Tailscale or private IPv4, or a *.ts.net name. Max 8. tls: connect with TLS (default true for a *.ts.net name).",
-              "type": "array",
-              "items": {
-                "type": "object",
-                "properties": {
-                  "host": {
-                    "type": "string"
-                  },
-                  "port": {
-                    "type": "number"
-                  },
-                  "tls": {
-                    "type": "boolean"
-                  }
-                },
-                "required": ["host", "port"],
-                "additionalProperties": false
-              }
-            }
-          },
-          "additionalProperties": false
-        },
         "serviceProxy": {
+          "description": "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           "type": "object",
           "properties": {
             "enabled": {
-              "description": "Compatibility shim. false suppresses optional service proxy listen/public layers only; localhost proxying remains enabled.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "boolean"
             },
             "listen": {
-              "description": "Optional service-only listener address. Presence enables the standalone service proxy listener.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "string"
             },
             "publicBaseUrl": {
-              "description": "Optional public base URL for service host aliases.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "string",
               "format": "uri"
             }
@@ -549,6 +287,74 @@
             }
           },
           "additionalProperties": false
+        },
+        "mcpServer": {
+          "description": "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Serve Paseo tools to outside MCP clients at /mcp. Defaults to false.",
+              "type": "boolean"
+            },
+            "tunnelProviderId": {
+              "description": "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens or auth.oauth to stay true. null means none.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "publicUrl": {
+              "description": "Your own URL for a reverse proxy or domain in front of the daemon. null means none.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uri"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "auth": {
+              "description": "Authentication settings for the MCP Server.",
+              "type": "object",
+              "properties": {
+                "bearerTokens": {
+                  "description": "Accept Bearer tokens created in Paseo. Defaults to true. When this and oauth are both false, /mcp accepts requests without a token and grants them defaultPermissions.",
+                  "type": "boolean"
+                },
+                "oauth": {
+                  "description": "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
+                  "type": "boolean"
+                },
+                "defaultPermissions": {
+                  "description": "Permissions granted to every request while bearerTokens and oauth are both false.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "daemon.read",
+                      "daemon.manage",
+                      "tunnel.manage",
+                      "access.manage",
+                      "workspace.read",
+                      "workspace.write",
+                      "workspace.manage",
+                      "automation.manage",
+                      "hub.execute"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -557,14 +363,7 @@
       "type": "object",
       "properties": {
         "baseUrl": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -625,6 +424,9 @@
               },
               "enabled": {
                 "type": "boolean"
+              },
+              "required": {
+                "type": "boolean"
               }
             },
             "required": ["source", "path"],
@@ -632,24 +434,6 @@
           }
         ]
       }
-    },
-    "integrations": {
-      "type": "object",
-      "properties": {
-        "oauthClientIds": {
-          "type": "object",
-          "propertyNames": {
-            "type": "string",
-            "pattern": "^[a-z][a-z0-9-]{1,31}$"
-          },
-          "additionalProperties": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 200
-          }
-        }
-      },
-      "additionalProperties": false
     },
     "worktrees": {
       "type": "object",
@@ -814,6 +598,12 @@
                   "required": ["id", "label"]
                 }
               },
+              "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "disallowedTools": {
                 "type": "array",
                 "items": {
@@ -830,79 +620,6 @@
                     "type": "array",
                     "items": {
                       "type": "string"
-                    }
-                  },
-                  "allowedTools": {
-                    "type": "array",
-                    "items": {
-                      "type": "string",
-                      "enum": [
-                        "create_agent",
-                        "send_agent_prompt",
-                        "list_agents",
-                        "get_agent_status",
-                        "get_agent_activity",
-                        "archive_agent",
-                        "update_agent",
-                        "cancel_agent",
-                        "list_pending_permissions",
-                        "respond_to_permission",
-                        "supervisor_inbox",
-                        "supervisor_acknowledge",
-                        "browser_list_tabs",
-                        "browser_new_tab",
-                        "browser_snapshot",
-                        "browser_click",
-                        "browser_fill",
-                        "browser_wait",
-                        "browser_type",
-                        "browser_keypress",
-                        "browser_navigate",
-                        "browser_back",
-                        "browser_forward",
-                        "browser_reload",
-                        "browser_screenshot",
-                        "browser_upload",
-                        "browser_hover",
-                        "browser_select",
-                        "browser_drag",
-                        "browser_logs",
-                        "browser_evaluate",
-                        "browser_scroll",
-                        "browser_resize",
-                        "browser_close_tab",
-                        "list_terminals",
-                        "create_terminal",
-                        "capture_terminal",
-                        "send_terminal_keys",
-                        "kill_terminal",
-                        "create_schedule",
-                        "list_schedules",
-                        "inspect_schedule",
-                        "update_schedule",
-                        "pause_schedule",
-                        "resume_schedule",
-                        "delete_schedule",
-                        "run_schedule_once",
-                        "schedule_logs",
-                        "create_heartbeat",
-                        "delete_heartbeat",
-                        "create_workspace",
-                        "list_workspaces",
-                        "rename_workspace",
-                        "archive_workspace",
-                        "list_workspace_scripts",
-                        "start_workspace_script",
-                        "stop_workspace_script",
-                        "list_providers",
-                        "list_models",
-                        "list_profiles",
-                        "inspect_provider",
-                        "produce_artifact",
-                        "kill_agent",
-                        "set_agent_mode",
-                        "speak"
-                      ]
                     }
                   }
                 }
@@ -954,6 +671,9 @@
                 "required": ["provider"],
                 "additionalProperties": false
               }
+            },
+            "instructions": {
+              "type": "string"
             }
           },
           "additionalProperties": false
@@ -992,16 +712,6 @@
                   "additionalProperties": false
                 }
               ]
-            }
-          },
-          "additionalProperties": false
-        },
-        "history": {
-          "type": "object",
-          "properties": {
-            "retention": {
-              "type": "string",
-              "enum": ["keep", "purge"]
             }
           },
           "additionalProperties": false
@@ -1151,11 +861,6 @@
               "properties": {
                 "provider": {
                   "type": "string"
-                },
-                "pauseMs": {
-                  "type": "integer",
-                  "minimum": 500,
-                  "maximum": 15000
                 }
               },
               "additionalProperties": false

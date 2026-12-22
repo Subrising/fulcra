@@ -1,13 +1,10 @@
 import path from "node:path";
 import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../private-files.js";
-import { loadAgentPolicy } from "./policy.js";
-import type { LimitResumeDeps as PolicyDeps } from "../../../../../plugins/fulcra-agent-policy/server/service.mjs";
-export type {
-  LimitResumeAgent,
-  LimitResumeEvent,
-} from "../../../../../plugins/fulcra-agent-policy/server/service.mjs";
+import * as policy from "#fulcra-recovery/service.mjs";
+import type { LimitResumeDeps as PolicyDeps } from "#fulcra-recovery/service.mjs";
+export type { LimitResumeAgent, LimitResumeEvent } from "#fulcra-recovery/service.mjs";
 export type LimitResumeDeps = Omit<PolicyDeps, "writeQueue">;
-const policy = loadAgentPolicy("service");
+
 export const {
   RESUME_PROMPT,
   LIMIT_RESUME_AT_LABEL,

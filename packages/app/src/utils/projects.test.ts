@@ -104,39 +104,6 @@ describe("buildProjects", () => {
     });
   });
 
-  test("a grouped project retains each host's own renamed display name", () => {
-    const primary = descriptor("prj_a", "shared", "/a/app");
-    primary.projectCustomName = "Primary-only name";
-    const secondary = descriptor("prj_b", "shared", "/b/app");
-    const result = buildProjects({
-      hosts: [
-        {
-          serverId: "host-a",
-          serverName: "Host A",
-          isOnline: true,
-          projects: [primary],
-          workspaces: [],
-        },
-        {
-          serverId: "host-b",
-          serverName: "Host B",
-          isOnline: true,
-          projects: [secondary],
-          workspaces: [],
-        },
-      ],
-    });
-    expect(result.projects).toHaveLength(1);
-    expect(result.projects[0]).toMatchObject({
-      projectName: "Primary-only name",
-      hosts: [
-        { serverId: "host-a", projectId: "prj_a", projectName: "Primary-only name" },
-        { serverId: "host-b", projectId: "prj_b", projectName: "acme/app" },
-      ],
-    });
-    expect(secondary.projectCustomName).toBeNull();
-  });
-
   test("keeps a new project's own root when it has not created a workspace", () => {
     const result = buildProjects({
       hosts: [
@@ -169,6 +136,39 @@ describe("buildProjects", () => {
     expect(getProjectSummaryForHostProject(project ? [project] : [], "host-a", "prj_a")).toBe(
       project,
     );
+  });
+
+  test("lists workspaces with no project on their host, apart from every project", () => {
+    const scratch: WorkspaceDescriptor = {
+      ...workspace("ws-scratch", "prj_a", "/home/me/.paseo/workspaces/ws-scratch"),
+      projectId: null,
+      projectDisplayName: null,
+      projectCustomName: null,
+      projectRootPath: null,
+      projectKind: null,
+      workspaceKind: "directory",
+      name: "scratch",
+    };
+    const result = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [descriptor("prj_a", "local-a", "/a/app")],
+          workspaces: [workspace("ws-a", "prj_a", "/a/app"), scratch],
+        },
+      ],
+    });
+
+    expect(result.projects.map((project) => project.totalWorkspaceCount)).toEqual([1]);
+    expect(result.unownedWorkspaces).toEqual([
+      {
+        serverId: "host-a",
+        serverName: "Host A",
+        workspace: expect.objectContaining({ id: "ws-scratch", name: "scratch" }),
+      },
+    ]);
   });
 });
 
@@ -243,31 +243,46 @@ describe("workspace change request number", () => {
   });
 });
 
-test("search and project summaries show session titles or a friendly fallback for UUID folders", () => {
-  const uuid = "00000000-0000-4000-8000-000000000001";
-  const p: ProjectDescriptor = {
-    ...descriptor("project", "", `/tasks/${uuid}`),
-    projectDisplayName: uuid,
-  };
-  const w: WorkspaceDescriptor = {
-    ...workspace("session", "project", `/tasks/${uuid}`),
-    name: uuid,
-  };
-  const hosts = [
-    { serverId: "fixture", serverName: "Fixture", isOnline: true, projects: [p], workspaces: [w] },
-  ];
-  const labels = new Map([
-    ["fixture:session", { workspaceName: "Fixture research", projectName: "Fixture research" }],
-  ]);
-  const titled = buildProjects({ hosts, conversationLabels: labels }).projects[0]!;
-  expect(titled.projectName).toBe("Fixture research");
-  expect(titled.hosts[0]!.workspaces[0]!.name).toBe("Fixture research");
-  const untitled = buildProjects({ hosts }).projects[0]!;
-  expect(untitled.projectName).toBe("Untitled session");
-  expect(untitled.hosts[0]!.workspaces[0]!.name).toBe("Untitled session");
-  w.title = "Custom session";
-  p.projectCustomName = "Custom project";
-  const custom = buildProjects({ hosts, conversationLabels: labels }).projects[0]!;
-  expect(custom.projectName).toBe("Custom project");
-  expect(custom.hosts[0]!.workspaces[0]!.name).toBe("Custom session");
+describe("workspace branch summary", () => {
+  function summarizeBranch(overrides: Partial<WorkspaceDescriptor>) {
+    const result = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [descriptor("prj_a", "shared", "/a/app")],
+          workspaces: [{ ...workspace("ws-a", "prj_a", "/a/app"), ...overrides }],
+        },
+      ],
+    });
+    return result.projects[0]?.hosts[0]?.workspaces[0]?.currentBranch;
+  }
+
+  test("falls back to persisted workspace.branch when live gitRuntime is absent", () => {
+    expect(summarizeBranch({ branch: " feat/cold-start ", gitRuntime: undefined })).toBe(
+      "feat/cold-start",
+    );
+  });
+
+  test("prefers live gitRuntime.currentBranch and respects detached HEAD", () => {
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: "feat/live" },
+      }),
+    ).toBe("feat/live");
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: null },
+      }),
+    ).toBeNull();
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: "HEAD" },
+      }),
+    ).toBeNull();
+  });
 });

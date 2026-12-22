@@ -7,6 +7,7 @@ import { expect, type Page } from "../fixtures";
 import { gotoAppShell } from "./app";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 import { connectDaemonClient } from "./daemon-client-loader";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample, pluginRequirements } from "./plugin-fixture";
 
 const PLUGIN_ID = "retained-plugin-e2e";
@@ -59,7 +60,6 @@ async function createProbe(page: Page) {
   const gate = await installDaemonWebSocketGate(page);
   const clientEntry = path.join(example.directory, "index.client.tsx");
   let catalogCount = 0;
-  let catalogType = "plugin.catalog.get";
   try {
     await writeFile(
       path.join(example.directory, "paseo-plugin.json"),
@@ -77,21 +77,18 @@ async function createProbe(page: Page) {
     async open() {
       await page.setViewportSize({ width: 1100, height: 800 });
       await gotoAppShell(page);
+      await approveClientPluginsInUi(page, [PLUGIN_ID]);
       await page.getByRole("button", { name: "Reconnect probe", exact: true }).click();
       await expect(page.getByText("Stored title: Agent monitor", { exact: true })).toBeVisible();
     },
     async disconnect() {
-      // FULCRA(FU-657): Fulcra reads the catalog in pages when the host offers paging.
-      catalogType = gate.getClientRequestCount("plugin.catalog.page.request")
-        ? "plugin.catalog.page"
-        : "plugin.catalog.get";
-      catalogCount = gate.getClientRequestCount(`${catalogType}.request`);
+      catalogCount = gate.getClientRequestCount("plugin.catalog.get.request");
       await gate.drop();
       await gate.waitForBlockedConnection();
     },
     async reconnect() {
       gate.restore();
-      await gate.waitForServerMessage(`${catalogType}.response`, catalogCount + 1);
+      await gate.waitForServerMessage("plugin.catalog.get.response", catalogCount + 1);
     },
     async changeStoredTitle(title: string) {
       const rpc = settingsRpc("display");

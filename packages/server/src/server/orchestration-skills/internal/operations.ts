@@ -2,12 +2,8 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
-import { offerInstructionUpdate } from "../../instruction-files.js";
 import {
   isLegacyCodexCopy,
-  isLocalSkillEdit,
-  readShippedSkillHashes,
-  type ShippedSkillHashes,
   listFilesRecursive,
   readManagedFilesManifest,
   removeSkill,
@@ -39,8 +35,12 @@ export interface SkillsStatus {
 
 export interface SkillTargets {
   sourceDir: string;
-  agentsDir: string;
-  claudeDir: string;
+  /**
+   * Ordered active install roots. Append new roots to the end so transaction
+   * backup indices remain stable across daemon upgrades.
+   */
+  installDirs: readonly string[];
+  /** Legacy dedicated Codex root, retired on sync unless it aliases an install root. */
   codexDir: string;
 }
 
@@ -49,6 +49,7 @@ export interface SkillTargets {
 export const LEGACY_SKILL_NAMES = [
   "paseo-chat",
   "paseo-epic",
+  "paseo-loop",
   "paseo-orchestrate",
   "paseo-orchestrator",
 ] as const;
@@ -110,46 +111,6 @@ async function hashSkills(rootDir: string, names: readonly string[]): Promise<Ta
   return out;
 }
 
-async function hashLegacyCodexSkills(
-  targets: SkillTargets,
-  names: readonly string[],
-): Promise<TargetSkills> {
-  const copies: string[] = [];
-  for (const name of names) {
-    if (await isLegacyCodexCopy(name, targets)) copies.push(name);
-  }
-  return hashSkills(targets.codexDir, copies);
-}
-
-/** Locally edited files are intentional overrides, not pending bundle updates. */
-async function hashInstalledSkills(
-  rootDir: string,
-  names: readonly string[],
-  bundle: TargetSkills,
-  shippedHashes: ShippedSkillHashes,
-): Promise<TargetSkills> {
-  const installed = await hashSkills(rootDir, names);
-  for (const [name, files] of installed) {
-    const source = bundle.get(name);
-    if (!source) continue;
-    const manifest = await readManagedFilesManifest(path.join(rootDir, name));
-    for (const [rel, sourceHash] of source) {
-      if (
-        !isLocalSkillEdit(
-          files.get(rel),
-          manifest?.files[rel],
-          sourceHash,
-          shippedHashes[`${name}/${rel}`],
-        )
-      )
-        continue;
-      // This map is only a convergence comparison. Disk bytes remain untouched.
-      files.set(rel, sourceHash);
-    }
-  }
-  return installed;
-}
-
 function diff(
   bundle: TargetSkills,
   disks: readonly TargetSkills[],
@@ -176,8 +137,12 @@ function diff(
   return ops;
 }
 
-function hasInstalledPaseoSkill(disks: readonly TargetSkills[]): boolean {
-  return disks.some((disk) => disk.size > 0);
+/** Retired copies stay in `ops` for removal but never count as an installation. */
+function hasInstalledBundledSkill(
+  disks: readonly TargetSkills[],
+  available: readonly string[],
+): boolean {
+  return disks.some((disk) => available.some((name) => disk.has(name)));
 }
 
 function installedSkillNames(disks: readonly TargetSkills[], names: readonly string[]): string[] {
@@ -207,35 +172,26 @@ export async function getSkillsStatus(
 ): Promise<SkillsStatus> {
   const available = await listBundledSkills(targets.sourceDir);
   const names = managedSkillNames(available);
-  const bundle = await hashSkills(targets.sourceDir, available);
-  const shippedHashes = await readShippedSkillHashes(targets.sourceDir);
-  const [agentsDisk, claudeDisk, codexDisk] = await Promise.all([
-    hashInstalledSkills(targets.agentsDir, names, bundle, shippedHashes),
-    hashInstalledSkills(targets.claudeDir, names, bundle, shippedHashes),
-    hashLegacyCodexSkills(targets, names),
+  const [bundle, codexDisk, ...disks] = await Promise.all([
+    hashSkills(targets.sourceDir, available),
+    hashSkills(targets.codexDir, names),
+    ...targets.installDirs.map((root) => hashSkills(root, names)),
   ]);
-  const disks = [agentsDisk, claudeDisk];
   const desired = resolveDesiredSkills(selection, available);
   const ops = diff(bundle, disks, names, desired);
   for (const name of codexDisk.keys()) {
     if (ops.some((op) => op.name === name)) continue;
     if (!(await isLegacyCodexCopy(name, targets))) continue;
     if (!desired.has(name)) ops.push({ kind: "delete", name });
-    else {
-      const manifest = await readManagedFilesManifest(path.join(targets.codexDir, name));
-      if (
-        Object.entries(manifest?.files ?? {}).some(
-          ([rel, hash]) => codexDisk.get(name)?.get(rel) === hash,
-        )
-      )
-        ops.push({ kind: "update", name });
+    else if (await readManagedFilesManifest(path.join(targets.codexDir, name))) {
+      ops.push({ kind: "update", name });
     }
   }
   ops.sort((a, b) => compareStrings(a.name, b.name));
   const allDisks = [...disks, codexDisk];
   const installed = installedSkillNames(allDisks, names);
 
-  if (!hasInstalledPaseoSkill(allDisks))
+  if (!hasInstalledBundledSkill(allDisks, available))
     return { state: "not-installed", ops, available, installed };
   if (ops.length === 0) return { state: "up-to-date", ops, available, installed };
   return { state: "drift", ops, available, installed };
@@ -248,56 +204,22 @@ async function applySkills(
 ): Promise<SkillsStatus> {
   const status = initialStatus ?? (await getSkillsStatus(targets, selection));
 
-  const desired = resolveDesiredSkills(selection, status.available);
   const writes = status.ops
     .filter((op) => op.kind === "add" || op.kind === "update")
     .map((op) => op.name);
   if (writes.length > 0) {
     await syncSkills({
       sourceDir: targets.sourceDir,
-      agentsDir: targets.agentsDir,
-      claudeDir: targets.claudeDir,
+      installDirs: targets.installDirs,
       codexDir: targets.codexDir,
       skillNames: writes,
     });
   }
 
-  // Status reads are read-only. Maintenance offers updates even when the only
-  // differences are intentional local overrides and no replacement is planned.
-  const shippedHashes = await readShippedSkillHashes(targets.sourceDir);
-  for (const name of status.installed.filter((installedName) => desired.has(installedName))) {
-    const sourceDir = path.join(targets.sourceDir, name);
-    const sourceFiles = await hashSkillDir(sourceDir);
-    if (!sourceFiles) continue;
-    for (const root of [targets.agentsDir, targets.claudeDir, targets.codexDir]) {
-      if (root === targets.codexDir && !(await isLegacyCodexCopy(name, targets))) continue;
-      const skillDir = path.join(root, name);
-      const installedFiles = await hashSkillDir(skillDir);
-      if (!installedFiles) continue;
-      const manifest = await readManagedFilesManifest(skillDir);
-      for (const [rel, sourceHash] of sourceFiles) {
-        if (
-          !isLocalSkillEdit(
-            installedFiles.get(rel),
-            manifest?.files[rel],
-            sourceHash,
-            shippedHashes[`${name}/${rel}`],
-          )
-        )
-          continue;
-        offerInstructionUpdate(
-          path.join(skillDir, rel),
-          await fs.readFile(path.join(sourceDir, rel)),
-        );
-      }
-    }
-  }
-
   for (const op of status.ops) {
     if (op.kind !== "delete") continue;
     await removeSkill(op.name, {
-      agentsDir: targets.agentsDir,
-      claudeDir: targets.claudeDir,
+      installDirs: targets.installDirs,
       codexDir: targets.codexDir,
     });
   }
@@ -331,7 +253,7 @@ export async function autoUpdateInstalledSkills(
   selection: SkillSelection,
 ): Promise<SkillsStatus> {
   const status = await getSkillsStatus(targets, selection);
-  if (status.state === "not-installed") return status;
+  if (status.state !== "drift") return status;
   // Automatic maintenance may repair selected skills, but removal is an
   // interactive operation because managed directories can contain user files.
   return applySkills(targets, selection, nonDestructivePlan(status));
@@ -342,12 +264,21 @@ export async function uninstallSkills(
   selection: SkillSelection,
 ): Promise<SkillsStatus> {
   const available = await listBundledSkills(targets.sourceDir);
+  let hasError = false;
+  let firstError: unknown = null;
   for (const name of managedSkillNames(available)) {
-    await removeSkill(name, {
-      agentsDir: targets.agentsDir,
-      claudeDir: targets.claudeDir,
-      codexDir: targets.codexDir,
-    });
+    try {
+      await removeSkill(name, {
+        installDirs: targets.installDirs,
+        codexDir: targets.codexDir,
+      });
+    } catch (error) {
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    }
   }
+  if (hasError) throw firstError;
   return getSkillsStatus(targets, selection);
 }

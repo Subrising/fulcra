@@ -1,5 +1,6 @@
 import { Command } from "commander";
-import { connectToDaemon, resolveAgentId } from "../../utils/client.js";
+import { connectToDaemon } from "../../utils/client.js";
+import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
 import type {
   CommandOptions,
   SingleResult,
@@ -12,7 +13,6 @@ export interface AgentArchiveResult {
   agentId: string;
   status: "archived";
   archivedAt: string;
-  transferredLedgerItems?: string[];
 }
 
 /** Schema for archive command output */
@@ -22,7 +22,6 @@ export const archiveSchema: OutputSchema<AgentArchiveResult> = {
     { header: "AGENT ID", field: "agentId" },
     { header: "STATUS", field: "status" },
     { header: "ARCHIVED AT", field: "archivedAt" },
-    { header: "TRANSFERRED LEDGER ITEMS", field: "transferredLedgerItems" },
   ],
 };
 
@@ -30,10 +29,7 @@ export function addArchiveOptions(cmd: Command): Command {
   return cmd
     .description("Archive an agent (soft-delete)")
     .argument("<id>", "Agent ID, prefix, or name")
-    .option(
-      "--force",
-      "Interrupt an active run and archive; a verified lead also transfers solely owned ledger items",
-    );
+    .option("--force", "Force archive running agent (interrupts active run first)");
 }
 
 export interface AgentArchiveOptions extends CommandOptions {
@@ -43,32 +39,25 @@ export interface AgentArchiveOptions extends CommandOptions {
 
 export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
 
-type ArchiveClient = Pick<
-  Awaited<ReturnType<typeof connectToDaemon>>,
-  "fetchAgent" | "fetchAgents"
->;
-
-/**
- * The chat to archive. The daemon looks the ID up itself first, so a stored chat that is not loaded is found. A
- * list read gives only one page, and old chats fall outside it. The list is the fallback, for names the daemon does
- * not know.
- */
-export async function findAgentToArchive(client: ArchiveClient, idOrName: string) {
-  // An error from the daemon (the ID or title is ambiguous, the connection dropped) is shown as it is. Only "not
-  // found" (null) falls back to the list: the list could pick one of several chats the daemon just said it cannot tell
-  // apart.
-  const direct = await client.fetchAgent({ agentId: idOrName.trim() });
-  if (direct?.agent) return direct.agent;
-  const payload = await client.fetchAgents({ filter: { includeArchived: true } });
-  const agents = payload.entries.map((entry) => entry.agent);
-  const agentId = resolveAgentId(idOrName, agents);
-  return agentId ? (agents.find((entry) => entry.id === agentId) ?? null) : null;
+export interface AgentArchiveClient extends AgentLookupClient {
+  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  close(): Promise<void>;
 }
 
 export async function runArchiveCommand(
   agentIdArg: string,
   options: AgentArchiveOptions,
   _command: Command,
+): Promise<AgentArchiveCommandResult> {
+  return archiveAgent(agentIdArg, options);
+}
+
+export async function archiveAgent(
+  agentIdArg: string,
+  options: AgentArchiveOptions,
+  connect: (
+    options: Parameters<typeof connectToDaemon>[0],
+  ) => Promise<AgentArchiveClient> = connectToDaemon,
 ): Promise<AgentArchiveCommandResult> {
   // Validate arguments
   if (!agentIdArg || agentIdArg.trim().length === 0) {
@@ -80,12 +69,10 @@ export async function runArchiveCommand(
     throw error;
   }
 
-  const client = await connectToDaemon({ target: options.daemonTarget });
+  const client = await connect({ target: options.daemonTarget });
 
   try {
-    if (client.getLastServerInfoMessage()?.features?.agentArchiveSafety !== true)
-      throw new Error("Update the host to use safe agent archive.");
-    const agent = await findAgentToArchive(client, agentIdArg);
+    const agent = await resolveAgentEntry(client, agentIdArg);
     if (!agent) {
       const error: CommandError = {
         code: "AGENT_NOT_FOUND",
@@ -118,10 +105,7 @@ export async function runArchiveCommand(
     }
 
     // Archive the agent
-    const result = await client.archiveAgent(
-      agentId,
-      options.force ? { transferLedgerOwnership: true } : undefined,
-    );
+    const result = await client.archiveAgent(agentId);
 
     await client.close();
 
@@ -131,9 +115,6 @@ export async function runArchiveCommand(
         agentId,
         status: "archived",
         archivedAt: result.archivedAt,
-        ...(result.transferredLedgerItems
-          ? { transferredLedgerItems: result.transferredLedgerItems }
-          : {}),
       },
       schema: archiveSchema,
     };

@@ -1,7 +1,4 @@
-import { type ChildProcess, type ForkOptions, fork } from "node:child_process";
-import { createRequire } from "node:module";
-import { pathToFileURL } from "node:url";
-import { terminateWithTreeKill } from "../../utils/tree-kill.js";
+import { type ChildProcess, fork } from "node:child_process";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
@@ -15,11 +12,7 @@ export {
 } from "./compiler-esbuild.js";
 
 export type CompilerTask =
-  | {
-      kind: "entries";
-      entries: Parameters<typeof build.compilePlugin>[0];
-      options?: Parameters<typeof build.compilePlugin>[1];
-    }
+  | { kind: "entries"; entries: Parameters<typeof build.compilePlugin>[0] }
   | { kind: "directory"; directory: string; version: string; builtinId?: string }
   | {
       kind: "prepare";
@@ -41,7 +34,17 @@ const workerUrl = new URL(
   import.meta.url,
 );
 const workerExecArgv = source
-  ? ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href]
+  ? [
+      "--experimental-strip-types",
+      "--import",
+      `data:text/javascript,${encodeURIComponent(
+        [
+          'import { register } from "node:module";',
+          'import { pathToFileURL } from "node:url";',
+          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
+        ].join(" "),
+      )}`,
+    ]
   : [];
 
 interface CompilerProcess {
@@ -52,11 +55,13 @@ interface CompilerProcess {
 // Reuse the process during a build batch, then release TypeScript's heap.
 // esbuild starts a native child. Terminating a worker thread closes its libuv
 // loop before it can reap that child, leaving a zombie under the daemon PID.
-class PluginCompiler {
+export class PluginCompiler {
   private readonly queue = pLimit(1);
   private worker: CompilerProcess | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private stopping: Promise<unknown> = Promise.resolve();
+
+  constructor(private readonly forkWorker: typeof fork = fork) {}
 
   run<T extends CompilerTask>(
     task: T,
@@ -85,13 +90,12 @@ class PluginCompiler {
   }
 
   private startWorker(): CompilerProcess {
-    const options: ForkOptions & { windowsHide: boolean } = {
+    const child = this.forkWorker(workerUrl, [], {
       execArgv: workerExecArgv,
       serialization: "advanced",
-      windowsHide: true,
       stdio: ["ignore", "inherit", "inherit", "ipc"],
-    };
-    const child = fork(workerUrl, [], options);
+      windowsHide: true,
+    });
     const exited = new Promise<void>((resolve) => {
       child.once("exit", () => resolve());
       child.on("error", () => {
@@ -110,28 +114,10 @@ class PluginCompiler {
     this.worker = null;
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = null;
-    this.stopping = this.retire(worker);
+    this.stopping = worker.exited;
     // Close IPC so the compiler can finish any in-flight work and exit. Its
     // pipes close with it, ending esbuild's service.
     if (worker.child.connected) worker.child.disconnect();
-  }
-
-  private async retire(worker: CompilerProcess): Promise<void> {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const grace = new Promise<false>((resolve) => {
-        timer = setTimeout(() => resolve(false), 5000);
-        timer.unref();
-      });
-      if (await Promise.race([worker.exited.then(() => true), grace])) return;
-      await terminateWithTreeKill(worker.child, { gracefulTimeoutMs: 1000, forceTimeoutMs: 1000 });
-    } catch {
-      // A failed tree lookup must not leave every subsequent compilation waiting.
-      if (worker.child.exitCode === null && worker.child.signalCode === null)
-        worker.child.kill("SIGKILL");
-    } finally {
-      clearTimeout(timer);
-    }
   }
 
   private async request<T extends CompilerTask>(
@@ -159,9 +145,6 @@ class PluginCompiler {
             Object.assign(error, reply.properties);
             if (reply.errors) Object.assign(error, { errors: reply.errors });
             if (reply.warnings) Object.assign(error, { warnings: reply.warnings });
-            // Promise.all can reject while the other target is still compiling.
-            // Retire the compiler before another request can enter it.
-            this.stopWorker(worker);
             reject(error);
           }
         };
@@ -193,11 +176,8 @@ export function runCompilerTask<T extends CompilerTask>(
   return compiler.run(task, onLog);
 }
 
-export function compilePlugin(
-  entries: Parameters<typeof build.compilePlugin>[0],
-  options?: Parameters<typeof build.compilePlugin>[1],
-) {
-  return runCompilerTask({ kind: "entries", entries, options });
+export function compilePlugin(entries: Parameters<typeof build.compilePlugin>[0]) {
+  return runCompilerTask({ kind: "entries", entries });
 }
 
 export function compileDirectoryPlugin(directory: string, version: string, builtinId?: string) {

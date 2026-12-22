@@ -38,6 +38,11 @@ export const openSettings = async (page: Page) => {
   await expect(page).toHaveURL(/\/settings\/general$/);
 };
 
+export async function openSettingsWithShortcut(page: Page): Promise<void> {
+  await page.keyboard.press("ControlOrMeta+,");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+}
+
 export const setWorkingDirectory = async (page: Page, directory: string) => {
   const workingDirectorySelect = page
     .locator('[data-testid="working-directory-select"]:visible')
@@ -356,17 +361,14 @@ export const selectModel = async (page: Page, model: string) => {
   }
 
   // Wait for the model dropdown to open
-  const searchInput = page
-    .getByTestId("model-search-input")
-    .or(page.getByTestId("model-search-all-input"))
-    .filter({ visible: true });
+  const searchInput = page.getByRole("textbox", { name: /search model/i });
   await expect(searchInput).toBeVisible({ timeout: 10000 });
 
   // Type to search/filter models
   await searchInput.fill(normalizedModel);
 
-  const dialog = page.getByRole("dialog");
-  const exactOption = dialog
+  const viewport = page.getByTestId("combobox-desktop-container").or(page.getByRole("dialog"));
+  const exactOption = viewport
     .getByText(new RegExp(`^${escapeRegex(normalizedModel)}$`, "i"))
     .first();
   const exactVisible = await exactOption.isVisible().catch(() => false);
@@ -378,8 +380,10 @@ export const selectModel = async (page: Page, model: string) => {
     await searchInput.press("Enter");
   }
 
-  // Wait for dropdown to close
-  if (await searchInput.isVisible().catch(() => false)) {
+  // Wait for dropdown to close; when a query has no match, the first Escape clears the query
+  // and the second closes the picker.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (!(await searchInput.isVisible().catch(() => false))) break;
     await page.keyboard.press("Escape").catch(() => undefined);
   }
   await expect(searchInput).not.toBeVisible({ timeout: 5000 });
@@ -400,7 +404,7 @@ export const selectMode = async (page: Page, mode: string) => {
   }
 
   // Wait for the mode dropdown to open
-  const searchInput = page.getByRole("textbox", { name: /search mode/i });
+  const searchInput = page.getByRole("combobox", { name: /search mode/i });
   await expect(searchInput).toBeVisible({ timeout: 10000 });
 
   // Type to filter modes

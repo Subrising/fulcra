@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { readPluginManifest } from "./manifest.js";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire, isBuiltin } from "node:module";
+import { isBuiltin } from "node:module";
 import path from "node:path";
 import { createPluginImportReader, type PluginImportKind } from "./compiler-imports.js";
 import type { Metafile, OnResolveResult, Plugin } from "esbuild";
@@ -13,8 +13,6 @@ import {
 } from "./plugin-sdk-specifiers.js";
 
 import { loadEsbuild, SERVER_HOST_MODULES } from "./compiler-esbuild.js";
-
-const nodeRequire = createRequire(import.meta.url);
 
 type PluginBuildTarget = "client" | "server";
 
@@ -36,6 +34,23 @@ function directoryTarget(filePath: string, pluginDirectory: string): PluginModul
 function containsPath(directory: string, filePath: string): boolean {
   const relative = path.relative(directory, filePath);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+// @types/node can declare builtins newer than the host Node (node:stream/iter on Node 24).
+function isNodeSpecifier(specifier: string): boolean {
+  return isBuiltin(specifier) || specifier.startsWith("node:") || specifier === "@types/node";
+}
+
+function declaredPackage(input: {
+  specifier: string;
+  kind: PluginImportKind;
+  typeOnly: boolean;
+}): string {
+  const { specifier, kind, typeOnly } = input;
+  if (kind === "type-reference") return `@types/${specifier.replace(/^@/, "").replace("/", "__")}`;
+  // Declarations load Node's ambient types with `import "node"`.
+  if (typeOnly && specifier === "node") return "@types/node";
+  return specifier;
 }
 
 function dependencyName(specifier: string): string {
@@ -182,10 +197,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
-          const packageSpecifier =
-            kind === "type-reference"
-              ? `@types/${specifier.replace(/^@/, "").replace("/", "__")}`
-              : specifier;
+          const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
             runtimeSpecifierError(specifier, owner, file) ??
             runtimeSpecifierError(packageSpecifier, owner, file) ??
@@ -199,7 +211,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           if (
             (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
             /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
-            isBuiltin(specifier) ||
+            isNodeSpecifier(specifier) ||
             packageSpecifier === "@types/node"
           )
             continue;
@@ -249,43 +261,25 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
 }
 
 function wrapCommonJsBundle(code: string): string {
-  return `(function(require) {\nvar module = { exports: {} };\nvar exports = module.exports;\n${code}\nreturn module.exports;\n})`;
+  return `(function(require) {\nconst module = { exports: {} };\nconst exports = module.exports;\n${code}\nreturn module.exports;\n})`;
 }
 
-function makeHermesInteropEager(code: string): string {
-  // Hermes evaluates esbuild's lazy CommonJS interop getters from a string with
+function fixHermesInteropLoopBinding(code: string): string {
+  // Hermes evaluates esbuild's CommonJS interop getters from a string with
   // the final loop binding, so every named import can resolve to the last export.
-  // Plugin bundles execute once and do not need live bindings from host modules.
-  // esbuild renames `key` (key10) when the plugin has its own top-level `key`.
-  return code.replace(/get: ?\(\) ?=> ?from\[(key\d*)\]/g, "value: from[$1]");
-}
-
-// FULCRA(plugin-host): the app's Hermes compiles a plugin bundle from source, not through Metro.
-// For a large source it compiles lazily, and then every class expression evaluates to undefined
-// (an error boundary becomes "Element type is invalid ... got: undefined"). It also gives let/const
-// one binding per function, so a closure made in a loop sees the last value. Lower exactly these
-// two features, as Metro's preset does for app code; the rest of es2020 runs on Hermes as is.
-function lowerForHermes(code: string, minifyWhitespace: boolean): string {
-  const babel = nodeRequire("@babel/core") as typeof import("@babel/core");
-  const result = babel.transformSync(code, {
-    babelrc: false,
-    configFile: false,
-    sourceType: "script",
-    compact: minifyWhitespace,
-    comments: true,
-    plugins: [
-      nodeRequire.resolve("@babel/plugin-transform-classes"),
-      nodeRequire.resolve("@babel/plugin-transform-block-scoping"),
-    ],
-  });
-  if (!result?.code) throw new Error("Plugin client compilation produced no output");
-  return result.code;
+  // Bind each key in its own closure while keeping host module getters lazy so
+  // enumerating a host namespace (such as react-native) never triggers unrelated getters.
+  // esbuild suffixes both bindings when plugin globals collide. Match only its helper.
+  return code.replace(
+    /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/m,
+    "$1((k) => () => $3[k])($2)",
+  );
 }
 
 async function minifyClientBundle(code: string): Promise<string> {
   const { transform } = loadEsbuild();
-  // Minify after the eager replace. Whitespace minify rewrites the getter this
-  // replace matches, and identifier minify can delete the helper entirely.
+  // Minify after the loop-binding rewrite. Whitespace minify rewrites the getter
+  // this replace matches, and identifier minify can delete the helper entirely.
   const result = await transform(code, {
     minifyWhitespace: true,
     minifySyntax: true,
@@ -313,8 +307,7 @@ function runtimeSpecifierError(
     !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier)
   )
     kind = "Unknown SDK";
-  else if (target !== "server" && (isBuiltin(specifier) || specifier === "@types/node"))
-    kind = "Node";
+  else if (target !== "server" && isNodeSpecifier(specifier)) kind = "Node";
   else if (target !== "server" && isPluginServerOnlySdkSpecifier(specifier)) kind = "server-only";
   else if (
     target !== "client" &&
@@ -368,17 +361,13 @@ function checkSharedDependencies(inputs: Metafile["inputs"], pluginDirectory: st
   }
 }
 
-async function compileTarget(
-  entryPath: string,
-  target: PluginBuildTarget,
-  minifyWhitespace: boolean,
-): Promise<string> {
+async function compileTarget(entryPath: string, target: PluginBuildTarget): Promise<string> {
   const { build } = loadEsbuild();
   // Use native canonical paths throughout: TypeScript expands Windows short names
   // when resolving type references, while the JS realpath implementation retains them.
   const pluginDirectory = realpathSync.native(path.dirname(entryPath));
   const result = await build({
-    // Stable module labels and identifiers: never embed a random staging root in client bytes.
+    // Keep esbuild's resolver independent of the daemon's launch directory.
     absWorkingDir: pluginDirectory,
     entryPoints: [realpathSync.native(entryPath)],
     bundle: true,
@@ -410,39 +399,33 @@ async function compileTarget(
     metafile: true,
     logLevel: "silent",
     treeShaking: true,
-    minifyWhitespace,
     write: false,
   });
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
-  const eager = makeHermesInteropEager(output);
-  let prepared = eager;
-  if (target === "client") prepared = lowerForHermes(await minifyClientBundle(eager), true);
+  const hermesSafe = fixHermesInteropLoopBinding(output);
+  let prepared = hermesSafe;
+  if (target === "client") prepared = await minifyClientBundle(hermesSafe);
   return wrapCommonJsBundle(prepared);
 }
 
-// minifyWhitespace is for the precompiled bundled plugin build only: it keeps the client catalog
-// entry under the 1 MiB runtime limit. User plugins keep readable server output.
-export async function compilePlugin(
-  entryPaths: {
-    client: string | null;
-    server: string | null;
-  },
-  options: { minifyWhitespace?: boolean } = {},
-): Promise<{
+export async function compilePlugin(entryPaths: {
+  client: string | null;
+  server: string | null;
+}): Promise<{
   clientBundle: string | null;
   serverBundle: string | null;
 }> {
-  const [clientBundle, serverBundle] = await Promise.all([
-    entryPaths.client
-      ? compileTarget(entryPaths.client, "client", options.minifyWhitespace === true)
-      : null,
-    entryPaths.server
-      ? compileTarget(entryPaths.server, "server", options.minifyWhitespace === true)
-      : null,
+  // Settle both targets before rethrowing so the compiler worker has no build
+  // left in flight when it replies with an error and can stay warm for reuse.
+  const [clientResult, serverResult] = await Promise.allSettled([
+    entryPaths.client ? compileTarget(entryPaths.client, "client") : Promise.resolve(null),
+    entryPaths.server ? compileTarget(entryPaths.server, "server") : Promise.resolve(null),
   ]);
-  return { clientBundle, serverBundle };
+  if (clientResult.status === "rejected") throw clientResult.reason;
+  if (serverResult.status === "rejected") throw serverResult.reason;
+  return { clientBundle: clientResult.value, serverBundle: serverResult.value };
 }
 
 const CLIENT_ENTRY_FILENAMES = ["index.client.ts", "index.client.tsx"] as const;
@@ -467,9 +450,8 @@ async function resolveEntryPaths(directory: string): Promise<{
   if (client || server) return { client, server };
   const legacyEntry = await findEntry(directory, ["index.ts", "index.tsx"]);
   if (legacyEntry) {
-    // FULCRA(FU-657): upstream v0.15 moved this check here with Paseo text; keep the Fulcra text.
     throw new Error(
-      "This plugin was made for the plugin API before 0.8 and cannot run on this version of Fulcra. Ask its author to update it.",
+      "This plugin was made for an older version of Paseo and cannot run on Paseo v0.8. Ask its author to update it. Plugin authors can follow the migration guide: https://paseo.sh/docs/plugins/migration",
     );
   }
   throw new Error(

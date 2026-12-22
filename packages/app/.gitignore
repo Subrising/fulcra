@@ -6,9 +6,6 @@ node_modules/
 # Expo
 .expo/
 dist/
-.e2e-web/
-.e2e-plan/
-.e2e-retry/
 web-build/
 expo-env.d.ts
 
@@ -40,9 +37,8 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
-# vitest browser failure screenshots, and screenshots tests save as attachments
+# vitest browser failure screenshots
 .vitest-screenshots/
-.vitest-attachments/
 
 app-example
 

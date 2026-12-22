@@ -3,10 +3,8 @@ name: Release Notes Sync
 on:
   push:
     tags:
-      # Private-preview tags are outside the inherited release contract; see
-      # desktop-release.yml and docs/pipelines.md.
       - "v*"
-      - "!v*-private-preview"
+      - "!v*-nightly.*"
     branches:
       - main
     paths:
@@ -33,7 +31,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 

@@ -1,12 +1,6 @@
 name: Deploy Fulcra Product Website
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "packages/website/public/fulcra/**"
-      - "packages/website/scripts/prepare-fulcra-site.mjs"
-      - ".github/workflows/deploy-fulcra-website.yml"
   workflow_dispatch:
 
 permissions:

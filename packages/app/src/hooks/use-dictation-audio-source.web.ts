@@ -1,3 +1,4 @@
+import { AudioCaptureStartError } from "@/audio";
 import { resampleToPcm16 } from "@/audio/pcm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parsePcm16Wav } from "@/utils/pcm16-wav";
@@ -6,7 +7,6 @@ import { isElectronRuntime } from "@/desktop/host";
 import type {
   DictationAudioSource,
   DictationAudioSourceConfig,
-  DictationAudioStopOptions,
 } from "./use-dictation-audio-source.types";
 
 const getAudioContextCtor = (): typeof AudioContext | null => {
@@ -134,6 +134,32 @@ async function finalizeRecorderStoppedPromise(input: {
   }
 }
 
+async function requestMicrophone(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        noiseSuppression: true,
+        echoCancellation: true,
+        autoGainControl: true,
+      },
+    });
+  } catch (error) {
+    if (error instanceof DOMException) {
+      if (error.name === "NotAllowedError") {
+        throw new AudioCaptureStartError("permissionDenied", error.message, { cause: error });
+      }
+      if (error.name === "NotFoundError") {
+        throw new AudioCaptureStartError("noMicrophone", error.message, { cause: error });
+      }
+      if (error.name === "NotSupportedError") {
+        throw new AudioCaptureStartError("unsupported", error.message, { cause: error });
+      }
+    }
+    throw error;
+  }
+}
+
 export function useDictationAudioSource(config: DictationAudioSourceConfig): DictationAudioSource {
   const [volume, setVolume] = useState(0);
 
@@ -201,50 +227,19 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
   }, []);
 
   const start = useCallback(async () => {
-    const missingNavigator =
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices ||
-      typeof navigator.mediaDevices.getUserMedia !== "function";
-
-    const secureContext =
-      typeof window !== "undefined" && typeof window.isSecureContext === "boolean"
-        ? window.isSecureContext
-        : true;
-    const currentOrigin =
-      typeof window !== "undefined" && window.location ? window.location.origin : "unknown";
-    const isDesktopApp = isElectronRuntime();
-
-    if (missingNavigator) {
-      throw new Error("Microphone capture is not supported in this environment");
-    }
-    if (!secureContext && !isDesktopApp) {
-      throw new Error(
-        `Microphone access requires HTTPS or localhost. Current origin: ${currentOrigin}`,
-      );
-    }
-    if (!secureContext && isDesktopApp) {
-      console.warn(
-        "[DictationAudio][Web] Insecure context reported under Desktop; attempting getUserMedia anyway",
-        { currentOrigin },
+    if (!window.isSecureContext && !isElectronRuntime()) {
+      throw new AudioCaptureStartError(
+        "insecureContext",
+        `Microphone access requires HTTPS or localhost. Current origin: ${window.location.origin}`,
       );
     }
 
     const AudioContextCtor = getAudioContextCtor();
-    if (!AudioContextCtor) {
-      throw new Error("AudioContext unavailable");
+    if (!navigator.mediaDevices?.getUserMedia || !AudioContextCtor) {
+      throw new AudioCaptureStartError("unsupported", "Browser audio capture is unavailable.");
     }
 
-    const rawStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        noiseSuppression: true,
-        echoCancellation: true,
-        autoGainControl: true,
-      },
-    });
-
-    const stream = rawStream;
-
+    const stream = await requestMicrophone();
     const context = new AudioContextCtor();
 
     try {
@@ -370,66 +365,57 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
     };
   }, []);
 
-  const stop = useCallback(
-    async (options?: DictationAudioStopOptions) => {
-      const tailMs = options?.tailMs ?? 0;
-      if (tailMs > 0 && refs.current.started && refs.current.mode === "pcm") {
-        // The last word can still be in the mic and ScriptProcessor buffers
-        // (longer on Bluetooth headsets). Keep the graph running to receive it.
-        await new Promise((resolve) => setTimeout(resolve, tailMs));
+  const stop = useCallback(async () => {
+    refs.current.started = false;
+    setVolume(0);
+
+    const { processor, source, gain, context, stream, pending, mode, recorder } = refs.current;
+
+    disconnectDictationAudioGraph({ processor, source, gain, stream });
+
+    if (mode === "recorder") {
+      stopMediaRecorderIfActive(recorder.recorder);
+      if (recorder.stoppedPromise) {
+        await finalizeRecorderStoppedPromise({
+          stoppedPromise: recorder.stoppedPromise,
+          context,
+          decodeAudioData,
+          emitPcmSegments,
+          onError: onErrorRef.current,
+        });
       }
-      refs.current.started = false;
-      setVolume(0);
+    }
 
-      const { processor, source, gain, context, stream, pending, mode, recorder } = refs.current;
-
-      disconnectDictationAudioGraph({ processor, source, gain, stream });
-
-      if (mode === "recorder") {
-        stopMediaRecorderIfActive(recorder.recorder);
-        if (recorder.stoppedPromise) {
-          await finalizeRecorderStoppedPromise({
-            stoppedPromise: recorder.stoppedPromise,
-            context,
-            decodeAudioData,
-            emitPcmSegments,
-            onError: onErrorRef.current,
-          });
-        }
+    if (context) {
+      try {
+        await context.close();
+      } catch {
+        // no-op
       }
+    }
 
-      if (context) {
-        try {
-          await context.close();
-        } catch {
-          // no-op
-        }
-      }
+    if (pending.length > 0) {
+      onPcmSegmentRef.current(int16ToBase64(pending));
+    }
 
-      if (pending.length > 0) {
-        onPcmSegmentRef.current(int16ToBase64(pending));
-      }
-
-      refs.current = {
-        stream: null,
-        context: null,
-        source: null,
-        processor: null,
-        gain: null,
-        pending: new Int16Array(0),
-        started: false,
-        mode: "pcm",
-        recorder: {
-          recorder: null,
-          audioChunks: [],
-          stoppedPromise: null,
-          stoppedResolve: null,
-          stoppedReject: null,
-        },
-      };
-    },
-    [decodeAudioData, emitPcmSegments],
-  );
+    refs.current = {
+      stream: null,
+      context: null,
+      source: null,
+      processor: null,
+      gain: null,
+      pending: new Int16Array(0),
+      started: false,
+      mode: "pcm",
+      recorder: {
+        recorder: null,
+        audioChunks: [],
+        stoppedPromise: null,
+        stoppedResolve: null,
+        stoppedReject: null,
+      },
+    };
+  }, [decodeAudioData, emitPcmSegments]);
 
   useEffect(() => {
     return () => {
@@ -441,15 +427,7 @@ export function useDictationAudioSource(config: DictationAudioSourceConfig): Dic
 
   return useMemo(
     () => ({
-      start: async () => {
-        try {
-          await start();
-        } catch (err) {
-          const normalized = err instanceof Error ? err : new Error(String(err));
-          onErrorRef.current?.(normalized);
-          throw normalized;
-        }
-      },
+      start,
       stop,
       volume,
       isPaused: false,

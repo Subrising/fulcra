@@ -1,23 +1,25 @@
 import { describe, expect, it } from "vitest";
-// Load the actual generated decoder during collection, outside the unchanged per-case timeout.
-import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-manager.js";
 import {
   buildStoredAgentPayload,
   toAgentPayload,
+  toAgentListItemPayload,
   toRecentProviderSessionDescriptorPayload,
   toStoredAgentRecord,
   type ManagedAgent,
 } from "./agent-projections.js";
 import type { AgentSession } from "./agent-sdk-types.js";
 import type {
-  AgentFeature,
+  AgentOptionControl,
   ImportableProviderSession,
   AgentPermissionRequest,
   AgentPersistenceHandle,
   AgentSessionConfig,
 } from "./agent-sdk-types.js";
+
+/** A provider with no defaults of its own: the effective options are the agent's own. */
+const ownOptionsOnly = (_provider: string, own: Record<string, unknown> | undefined) => own ?? {};
 
 type ManagedAgentOverrides = Omit<Partial<ManagedAgent>, "config" | "pendingPermissions"> & {
   config?: Partial<AgentSessionConfig>;
@@ -94,7 +96,6 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
     persistence: { ...basePersistence },
     lastUsage: undefined,
     lastError: lastErrorValue,
-    historyPrimed: true,
     lastUserMessageAt: now,
     attention: { requiresAttention: false },
   };
@@ -128,16 +129,6 @@ function createPermission(overrides: Partial<AgentPermissionRequest> = {}): Agen
     metadata: { requestedAt: new Date("2025-02-01T12:00:00.000Z") },
   };
   return { ...base, ...overrides };
-}
-
-function createFeature(overrides: Partial<AgentFeature> = {}): AgentFeature {
-  return {
-    type: "toggle",
-    id: "fast_mode",
-    label: "Fast mode",
-    value: true,
-    ...overrides,
-  };
 }
 
 describe("toStoredAgentRecord", () => {
@@ -279,6 +270,19 @@ describe("toAgentPayload", () => {
     expect(permissionA.title).toBe("Run command");
   });
 
+  it("changes the usage scope key when the harness session or its model changes", () => {
+    function usageScopeKey(usageSession: ReturnType<NonNullable<AgentSession["usageSession"]>>) {
+      const session = { usageSession: () => usageSession } as unknown as AgentSession;
+      return toAgentPayload(createManagedAgent({ session })).usageScopeKey;
+    }
+    const scope = { provider: "claude", model: "opus", env: {}, sessionKey: "session-a" };
+
+    expect(usageScopeKey(scope)).toBe(usageScopeKey({ ...scope }));
+    expect(usageScopeKey({ ...scope, sessionKey: "session-b" })).not.toBe(usageScopeKey(scope));
+    expect(usageScopeKey({ ...scope, model: "sonnet" })).not.toBe(usageScopeKey(scope));
+    expect(usageScopeKey(null)).toBeUndefined();
+  });
+
   it("omits usage when any numeric usage field is NaN", () => {
     const fields = [
       "inputTokens",
@@ -332,6 +336,8 @@ describe("toAgentPayload", () => {
         nativeHandle: { id: "native" } as unknown,
         metadata: {
           restored: new Date("2025-03-01T00:00:00.000Z"),
+          paseoInstructionReceipt: { threadId: "persist-99", digest: "internal-digest" },
+          claudePromptSnapshot: { sessionId: "persist-99", detached: true },
           empty: {},
           mcpServers: {
             hub: {
@@ -382,6 +388,8 @@ describe("toAgentPayload", () => {
           sessionId: "persist-stored",
           metadata: {
             conversationId: "conversation-stored",
+            pluginAppendSystemPrompt: ["plugin instruction"],
+            daemonAppendSystemPrompt: "daemon instruction",
             mcpServers: {
               hub: {
                 type: "http",
@@ -393,10 +401,12 @@ describe("toAgentPayload", () => {
       }),
     );
 
-    const payload = buildStoredAgentPayload(record, ["codex"]);
+    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
 
     expect(record.persistence?.metadata).toEqual({
       conversationId: "conversation-stored",
+      pluginAppendSystemPrompt: ["plugin instruction"],
+      daemonAppendSystemPrompt: "daemon instruction",
       mcpServers: {
         hub: {
           type: "http",
@@ -409,15 +419,113 @@ describe("toAgentPayload", () => {
     });
   });
 
+  it("projects a closed agent's stored controls and options", () => {
+    const controls: AgentOptionControl[] = [
+      {
+        type: "select",
+        key: "service_tier",
+        label: "Speed",
+        defaultValue: "default",
+        choices: [
+          { value: "default", label: "Normal" },
+          { value: "priority", label: "Fast" },
+        ],
+      },
+    ];
+    const record = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "codex",
+        lifecycle: "closed",
+        controls,
+        config: {
+          provider: "codex",
+          providerOptions: { service_tier: "priority", sandbox_mode: "read-only" },
+        },
+      }),
+    );
+
+    const payload = buildStoredAgentPayload(record, ["codex"], ownOptionsOnly);
+
+    expect(payload.status).toBe("closed");
+    expect(payload.controls).toEqual(controls);
+    expect(payload.options).toEqual({ service_tier: "priority", sandbox_mode: "read-only" });
+    expect(payload.features).toEqual([
+      {
+        type: "select",
+        id: "service_tier",
+        label: "Speed",
+        value: "priority",
+        options: [
+          { id: "default", label: "Normal", isDefault: true },
+          { id: "priority", label: "Fast" },
+        ],
+      },
+    ]);
+  });
+
+  it("projects a closed agent's options with the provider defaults under its own, like a live one", () => {
+    const record = toStoredAgentRecord(
+      createManagedAgent({
+        provider: "claude",
+        lifecycle: "closed",
+        controls: [{ type: "toggle", key: "fast_mode", label: "Fast" }],
+        config: { provider: "claude", providerOptions: {} },
+      }),
+    );
+    const withConfigDefaults = (_provider: string, own: Record<string, unknown> | undefined) => ({
+      fast_mode: true,
+      ...own,
+    });
+
+    const payload = buildStoredAgentPayload(record, ["claude"], withConfigDefaults);
+
+    expect(payload.options).toEqual({ fast_mode: true });
+    expect(payload.features).toEqual([
+      { type: "toggle", id: "fast_mode", label: "Fast", value: true },
+    ]);
+  });
+
   it("carries a stored lastError onto the payload", () => {
     const record = toStoredAgentRecord(
       createManagedAgent({ provider: "codex", config: { provider: "codex" }, lastError: "boom" }),
     );
 
-    expect(buildStoredAgentPayload(record, ["codex"]).lastError).toBe("boom");
-    expect(buildStoredAgentPayload({ ...record, lastError: null }, ["codex"])).not.toHaveProperty(
-      "lastError",
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).lastError).toBe("boom");
+    expect(
+      buildStoredAgentPayload({ ...record, lastError: null }, ["codex"], ownOptionsOnly),
+    ).not.toHaveProperty("lastError");
+  });
+
+  it("shows session metrics on a live agent and on the same agent once it is closed", () => {
+    const sessionMetrics = [
+      { label: "Cost", value: "$1.23" },
+      { label: "Cache", value: "82%", tone: "ok" as const },
+    ];
+    const agent = createManagedAgent({
+      provider: "codex",
+      config: { provider: "codex" },
+      sessionMetrics,
+    });
+
+    const record = toStoredAgentRecord(agent);
+
+    expect(toAgentPayload(agent).sessionMetrics).toEqual(sessionMetrics);
+    expect(record.sessionMetrics).toEqual(sessionMetrics);
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly).sessionMetrics).toEqual(
+      sessionMetrics,
     );
+  });
+
+  it("omits session metrics for an agent whose provider reports none", () => {
+    const agent = createManagedAgent({ provider: "codex", config: { provider: "codex" } });
+    const record = toStoredAgentRecord(agent);
+
+    expect(toAgentPayload(agent)).not.toHaveProperty("sessionMetrics");
+    expect(record).not.toHaveProperty("sessionMetrics");
+    expect(buildStoredAgentPayload(record, ["codex"], ownOptionsOnly)).not.toHaveProperty(
+      "sessionMetrics",
+    );
+    expect(toAgentPayload({ ...agent, sessionMetrics: [] })).not.toHaveProperty("sessionMetrics");
   });
 
   it("omits lastUsage when not available", () => {
@@ -476,13 +584,44 @@ describe("toAgentPayload", () => {
     });
   });
 
-  it("includes features in the snapshot payload", () => {
-    const features = [createFeature()];
-    const agent = createManagedAgent({ features });
+  it("projects controls, effective options, and legacy features from the same source", () => {
+    const controls: AgentOptionControl[] = [
+      { type: "toggle", key: "fast_mode", label: "Fast mode" },
+      {
+        type: "select",
+        key: "service_tier",
+        label: "Speed",
+        defaultValue: "default",
+        choices: [
+          { value: "default", label: "Normal" },
+          { value: "fast", label: "Fast" },
+        ],
+      },
+    ];
+    // `config.json` supplies fast_mode; the agent itself sets nothing for service_tier.
+    // Options without a control are part of the snapshot too.
+    const agent = createManagedAgent({
+      controls,
+      effectiveOptions: { fast_mode: true, sandbox_mode: "workspace-write" },
+    });
 
     const payload = toAgentPayload(agent);
 
-    expect(payload.features).toEqual(features);
+    expect(payload.controls).toEqual(controls);
+    expect(payload.options).toEqual({ fast_mode: true, sandbox_mode: "workspace-write" });
+    expect(payload.features).toEqual([
+      { type: "toggle", id: "fast_mode", label: "Fast mode", value: true },
+      {
+        type: "select",
+        id: "service_tier",
+        label: "Speed",
+        value: "default",
+        options: [
+          { id: "default", label: "Normal", isDefault: true },
+          { id: "fast", label: "Fast" },
+        ],
+      },
+    ]);
   });
 });
 
@@ -542,189 +681,10 @@ describe("toRecentProviderSessionDescriptorPayload", () => {
   });
 });
 
-it("publishes only the live host instance identity and never persists it", () => {
-  const agent = createManagedAgent({ instanceId: "host-instance" });
-  expect(toAgentPayload(agent).runtimeInstanceId).toBe("host-instance");
-  const record = toStoredAgentRecord(agent);
-  expect(record).not.toHaveProperty("runtimeInstanceId");
-  expect(buildStoredAgentPayload(record, ["claude"])).not.toHaveProperty("runtimeInstanceId");
-  expect(
-    toAgentPayload(createManagedAgent({ instanceId: "closed-instance", lifecycle: "closed" })),
-  ).not.toHaveProperty("runtimeInstanceId");
-});
-
-it("recorded usage is cloned on live wire only and never enters stored metadata", () => {
-  const recorded = {
-    provider: "codex" as const,
-    source: "codex-app-server-token-usage" as const,
-    observedAt: "2026-10-04T00:00:00Z",
-    latest: { scope: "unknown" as const, tokens: { inputNew: 70, cacheRead: 30, output: 20 } },
-  };
-  const agent = createManagedAgent({ lastUsage: { inputTokens: 100, recorded } });
-  expect(toAgentPayload(agent).lastUsage?.recorded).toEqual(recorded);
-  expect(toAgentPayload(agent).lastUsage?.recorded).not.toBe(recorded);
-  const stored = toStoredAgentRecord(agent);
-  expect(stored).not.toHaveProperty("lastUsage");
-  expect(JSON.stringify(stored)).not.toContain("recorded");
-  expect(buildStoredAgentPayload(stored, ["claude", "codex"])).not.toHaveProperty("lastUsage");
-});
-
-it.runIf(process.platform === "darwin")(
-  "actual pinned prior reader accepts optional live recorded usage and unchanged stored history",
-  async () => {
-    const { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } =
-      await import("node:fs");
-    const { tmpdir } = await import("node:os");
-    const path = await import("node:path");
-    const { execFileSync } = await import("node:child_process");
-    const { createHash } = await import("node:crypto");
-    const app =
-      process.env.FULCRA_USAGE_OLD_APP ?? "/Users/owner/fulcra-releases/candidate/app/Fulcra.app";
-    const expected =
-      process.env.FULCRA_USAGE_OLD_ASAR_SHA256 ??
-      "c45c1ff45c6916620560140fa229a5157016a13031bc9011caac7d52f96d9114";
-    const executable =
-      process.env.FULCRA_USAGE_ORACLE_EXECUTABLE ?? path.join(app, "Contents/MacOS/Fulcra");
-    if (!existsSync(executable))
-      throw Error(
-        "Exact prior reader unavailable: configure pinned fixture app, never count missing as acceptance",
-      );
-    expect(
-      createHash("sha256")
-        .update(readFileSync(path.join(app, "Contents/Resources/app.asar")))
-        .digest("hex"),
-    ).toBe(expected);
-    const home = mkdtempSync(path.join(tmpdir(), "usage-prior-reader-"));
-    try {
-      const agent = createManagedAgent();
-      const baseline = toAgentPayload(agent),
-        stored = toStoredAgentRecord(agent);
-      agent.lastUsage = {
-        inputTokens: 100,
-        cachedInputTokens: 30,
-        outputTokens: 20,
-        recorded: {
-          provider: "codex",
-          source: "codex-app-server-token-usage",
-          observedAt: "2026-10-04T00:00:00Z",
-          latest: { scope: "unknown", tokens: { inputNew: 70, cacheRead: 30, output: 20 } },
-        },
-      };
-      const wire = toAgentPayload(agent),
-        after = toStoredAgentRecord(agent);
-      expect(after).toEqual(stored);
-      const fixture = path.join(home, "fixture.json"),
-        history = path.join(home, "history.jsonl"),
-        script = path.join(home, "reader.cjs");
-      writeFileSync(history, '{"role":"user","text":"preserved fixture"}\n');
-      const before = readFileSync(history, "utf8");
-      writeFileSync(fixture, JSON.stringify({ baseline, wire, stored: after }));
-      writeFileSync(
-        script,
-        `const {createRequire}=require('node:module');const fs=require('node:fs');const path=require('node:path');const [app,fixture]=process.argv.slice(2);const base=path.join(app,'Contents/Resources/app.asar');const req=createRequire(path.join(base,'package.json'));const messages=req(path.join(base,'node_modules/@getpaseo/protocol/dist/messages.js'));const agents=req(path.join(base,'node_modules/@getpaseo/server/dist/server/server/agent/agent-storage.js'));const data=JSON.parse(fs.readFileSync(fixture,'utf8'));messages.AgentSnapshotPayloadSchema.parse(data.baseline);const parsed=messages.AgentSnapshotPayloadSchema.parse(data.wire);agents.parseStoredAgentRecord(data.stored);console.log(JSON.stringify({baselineAccepted:true,liveAccepted:true,storedAccepted:true,legacyInput:parsed.lastUsage.inputTokens,recordedIgnored:!parsed.lastUsage.recorded}));`,
-      );
-      const result = JSON.parse(
-        execFileSync(executable, [script, app, fixture], {
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-          encoding: "utf8",
-          timeout: 10_000,
-        }).trim(),
-      );
-      expect(result).toEqual({
-        baselineAccepted: true,
-        liveAccepted: true,
-        storedAccepted: true,
-        legacyInput: 100,
-        recordedIgnored: true,
-      });
-      expect(readFileSync(history, "utf8")).toBe(before);
-      expect(after).not.toHaveProperty("lastUsage");
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  },
-);
-
-it("generated outbound decoder preserves recorded usage and observation identity/echo", async () => {
-  const agent = createManagedAgent({
-    lastUsage: {
-      recorded: {
-        provider: "codex",
-        source: "codex-app-server-token-usage",
-        observedAt: "2026-10-04T00:00:00Z",
-        latest: { scope: "unknown", tokens: { inputNew: 70, cacheRead: 30 } },
-      },
-    },
-  });
-  const usage = validateWSOutboundMessage({
-    type: "session",
-    message: { type: "agent_update", payload: { kind: "upsert", agent: toAgentPayload(agent) } },
-  });
-  expect(usage.success).toBe(true);
-  if (
-    usage.success &&
-    usage.data.type === "session" &&
-    usage.data.message.type === "agent_update" &&
-    usage.data.message.payload.kind === "upsert"
-  )
-    expect(usage.data.message.payload.agent.lastUsage?.recorded).toEqual(agent.lastUsage?.recorded);
-  const response = validateWSOutboundMessage({
-    type: "session",
-    message: {
-      type: "provider.usage.list.response",
-      payload: {
-        requestId: "r",
-        fetchedAt: "2026-10-04T00:00:00Z",
-        providers: [],
-        observationOnly: true,
-        sessionAccount: null,
-      },
-    },
-  });
-  expect(response.success).toBe(true);
-  if (
-    response.success &&
-    response.data.type === "session" &&
-    response.data.message.type === "provider.usage.list.response"
-  )
-    expect(response.data.message.payload).toMatchObject({
-      observationOnly: true,
-      sessionAccount: null,
-    });
-});
-
-it("public baseline transport digest is live only, excluded from stored and closed snapshots", () => {
-  const digest = {
-    version: 1,
-    state: "SUBMITTED",
-    baselineSha256: "a".repeat(64),
-    developerInstructionsSha256: "b".repeat(64),
-    files: [{ id: "common", sha256: "c".repeat(64) }],
-  };
-  const agent = createManagedAgent({
-    runtimeInfo: {
-      provider: "codex",
-      sessionId: "fixture",
-      extra: { existing: "keep", hostPublicBaselineTransport: digest },
-    },
-  });
-  expect(toAgentPayload(agent).runtimeInfo?.extra?.hostPublicBaselineTransport).toEqual(digest);
-  const stored = toStoredAgentRecord(agent);
-  expect(stored.runtimeInfo?.extra).toEqual({ existing: "keep" });
-  expect(
-    buildStoredAgentPayload({ ...stored, runtimeInfo: agent.runtimeInfo }, ["codex"]).runtimeInfo
-      ?.extra,
-  ).toEqual({ existing: "keep" });
-  expect(
-    toAgentPayload({ ...agent, session: null, lifecycle: "closed" }).runtimeInfo?.extra,
-  ).toEqual({ existing: "keep" });
-  expect(agent.runtimeInfo?.extra?.hostPublicBaselineTransport).toEqual(digest);
-});
-
-it("keeps native dormancy visible when a stored status reads idle", () => {
-  const record = toStoredAgentRecord(createManagedAgent());
-  expect(buildStoredAgentPayload(record, ["claude"])).toMatchObject({
-    status: "idle",
-    nativeLifecycle: "closed",
+it("omits unknown background work and preserves known summary in list items", () => {
+  const snapshot = toAgentPayload(createManagedAgent());
+  expect(toAgentListItemPayload(snapshot)).not.toHaveProperty("backgroundWork");
+  expect(toAgentListItemPayload({ ...snapshot, backgroundWork: { count: 2 } })).toMatchObject({
+    backgroundWork: { count: 2 },
   });
 });

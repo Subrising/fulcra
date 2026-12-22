@@ -3,13 +3,11 @@ appId: dev.orca.workspace.desktop
 productName: Fulcra
 executableName: Fulcra
 protocols:
-  - name: Orca conversation link
+  - name: Fulcra agent link
     schemes:
       - orca
-  - name: Fulcra sign-in link
-    schemes:
       - fulcra
-# FU-79: the daemon runs as the Electron binary in Node mode, so RunAsNode stays on. No --inspect flag is wanted.
+      - paseo
 electronFuses:
   runAsNode: true
   enableNodeCliInspectArguments: false
@@ -19,19 +17,11 @@ directories:
   output: release
 files:
   - dist/**/*
-  # Skills are filesystem data, so include them explicitly in the server catalog.
-  - from: ../../skills
-    to: node_modules/@getpaseo/server/dist/server/skills
-    filter:
-      - "**/*"
   - "!**/*.map"
-  - "!**/*.tsbuildinfo"
   - "!node_modules/@getpaseo/*/src/**"
   - "!node_modules/@getpaseo/**/*.test.*"
   - "!node_modules/@getpaseo/**/*.spec.*"
   - "!node_modules/@getpaseo/server/dist/server/web-ui/**"
-  # Development-only conversation processor carries recorded debug fixture names.
-  - "!node_modules/@getpaseo/server/scripts/process-conversation.ts"
   - "!node_modules/@getpaseo/server/dist/server/builtin-plugins/**"
   # Workspace packages are symlinked, so anything a dev generates inside them
   # lands in the asar. CI never has these; a local .debug run adds gigabytes.
@@ -40,12 +30,9 @@ files:
   - "!node_modules/@getpaseo/*/conversations/**"
   - "!node_modules/@getpaseo/*/test-results/**"
 asarUnpack:
-  - node_modules/sherpa-onnx-*/**/*
   - dist/daemon/node-entrypoint-runner.js
   - node_modules/@getpaseo/server/dist/server/terminal/shell-integration/**/*
 extraResources:
-  - from: bundled-plugins
-    to: bundled-plugins
   # Preserve physical compiler inputs, including .d.ts files omitted from packaged node_modules.
   - from: ../server/dist/server/builtin-plugins
     to: builtin-plugins
@@ -53,21 +40,15 @@ extraResources:
     to: app-dist
   - from: assets/editor-targets
     to: editor-target-icons
-# Orca has no public update feed yet. Never publish into the upstream project.
 publish: null
 mac:
-  files:
-    # Keep the complete native package alongside the production dependency tree.
-    - from: ../../node_modules/sherpa-onnx-darwin-${arch}
-      to: node_modules/sherpa-onnx-darwin-${arch}
-      filter:
-        - "**/*"
   artifactName: "Fulcra-${version}-${arch}.${ext}"
   minimumSystemVersion: "13.0.0"
   category: public.app-category.developer-tools
   icon: assets/fulcra-v1/icon.png
   hardenedRuntime: true
   notarize: true
+  sign: ./scripts/mac-sign.js
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.inherit.plist
   extraResources:
@@ -80,14 +61,14 @@ mac:
     - zip
 linux:
   category: Development
-  icon: assets/fulcra-v1/icon.png
+  icon: assets
   artifactName: "Fulcra-${version}-${arch}.${ext}"
   maintainer: "Mohamed Boudra <hello@moboudra.com>"
   vendor: "Fulcra"
   extraResources:
     - from: bin/paseo
       to: bin/paseo
-    - from: assets/icon.png
+    - from: assets/fulcra-v1/icon.png
       to: icon.png
   target:
     - AppImage
@@ -98,6 +79,9 @@ deb:
   afterInstall: scripts/linux-sandbox/after-install.tpl
 rpm:
   afterInstall: scripts/linux-sandbox/after-install.tpl
+  # Electron apps can bundle the same binaries under different install paths.
+  fpm:
+    - "--rpm-rpmbuild-define=_build_id_links none"
 appImage:
   # A nonempty argument list replaces builder's hardcoded --no-sandbox default.
   executableArgs: ["--class=Fulcra"]

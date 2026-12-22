@@ -3,6 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import pino from "pino";
 import { createPaseoDaemon } from "../bootstrap.js";
+import { BuiltinPluginLoader } from "./builtin/index.js";
 import { loadConfig } from "../config.js";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
@@ -59,10 +60,10 @@ test.each(["React Native", "native"])(
     const api = sdk.createPaseoApi(client);
     try {
       await client.connect();
-      const snapshot = await api.providers.waitForReady({ cwd: daemon.staticDir });
+      const snapshot = await api.providers.waitForReady({ cwd: daemon.workDir });
       expect(snapshot.entries.length).toBeGreaterThan(0);
       expect(snapshot.entries.every((entry) => entry.status !== "loading")).toBe(true);
-      const waiting = api.providers.waitForReady({ cwd: daemon.staticDir });
+      const waiting = api.providers.waitForReady({ cwd: daemon.workDir });
       const canceled = expect(waiting).rejects.toThrow(/disposed|released/);
       await api.dispose();
       await canceled;
@@ -113,11 +114,24 @@ const append = defineRpc({
   output: z.object({ seq: z.number(), epoch: z.string() }),
 });
 
+const patchWorkspaceMetadata = defineRpc({
+  name: "patch-workspace-metadata",
+  input: z.object({ workspaceId: z.string() }),
+  output: z.object({
+    before: z.record(z.string(), z.unknown()).nullable(),
+    after: z.record(z.string(), z.unknown()).nullable(),
+  }),
+});
+
 export default function contribute(server: PluginServerContext) {
   server.handle(create, async ({ path }, { paseo }) => {
     const workspace = await paseo.workspaces.create({
       source: { kind: "directory", path },
       title: "Plugin workspace",
+      metadata: {
+        issues: ["https://github.com/getpaseo/paseo/issues/1"],
+        draft: true,
+      },
     });
     const agent = await workspace.agents.create({
       config: { provider: "pi/test" },
@@ -138,6 +152,20 @@ export default function contribute(server: PluginServerContext) {
       data: { status },
     }),
   );
+  server.handle(patchWorkspaceMetadata, async ({ workspaceId }, { paseo }) => {
+    const handle = paseo.workspaces.ref(workspaceId);
+    await handle.refresh();
+    const before = handle.metadata;
+    await handle.setMetadata({
+      issues: [
+        "https://github.com/getpaseo/paseo/issues/1",
+        "https://github.com/getpaseo/paseo/issues/2",
+      ],
+      body: "Updated via plugin handle",
+      draft: null,
+    });
+    return { before, after: handle.metadata };
+  });
   return () => undefined;
 }`,
   );
@@ -189,11 +217,36 @@ export default function contribute(server: PluginServerContext) {
         }),
       }),
     ]);
+    const workspaceId = Reflect.get(created, "workspaceId");
+    await expect(
+      client.invokePluginRpc("paseo-api", "patch-workspace-metadata", { workspaceId }),
+    ).resolves.toEqual({
+      before: {
+        issues: ["https://github.com/getpaseo/paseo/issues/1"],
+        draft: true,
+      },
+      after: {
+        issues: [
+          "https://github.com/getpaseo/paseo/issues/1",
+          "https://github.com/getpaseo/paseo/issues/2",
+        ],
+        body: "Updated via plugin handle",
+      },
+    });
     await client.removePlugin("paseo-api");
     const workspaces = await client.fetchWorkspaces();
     const agents = await client.fetchAgents();
-    expect(workspaces.entries.map((workspace) => workspace.id)).toContain(
-      Reflect.get(created, "workspaceId"),
+    expect(workspaces.entries).toContainEqual(
+      expect.objectContaining({
+        id: workspaceId,
+        metadata: {
+          issues: [
+            "https://github.com/getpaseo/paseo/issues/1",
+            "https://github.com/getpaseo/paseo/issues/2",
+          ],
+          body: "Updated via plugin handle",
+        },
+      }),
     );
     expect(agents.entries.map((entry) => entry.agent.id)).toContain(
       Reflect.get(created, "agentId"),
@@ -215,9 +268,12 @@ test("password-protected config reload preserves startup auth and session constr
       listen: "127.0.0.1:0",
       mcpEnabled: false,
       agentClients: createTestAgentClients(),
-      staticDir: home,
     },
     pino({ level: "silent" }),
+    {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
+    },
   );
   await daemon.start();
   const target = daemon.getListenTarget();
@@ -516,132 +572,6 @@ export default function contribute(server: PluginServerContext) {
     await daemon.close();
   }
 }, 60_000);
-
-test("a plugin's own session cannot manage shared accounts and lists only its declared connectors", async () => {
-  const { createMemoryCredentialBackend } = await import("../integrations/credential-backend.js");
-  const paseoHomeRoot = await mkdtemp(path.join(tmpdir(), "paseo-credentials-home-"));
-  const paseoHome = path.join(paseoHomeRoot, ".paseo");
-  roots.push(paseoHomeRoot);
-  const github = "3f7c1f0e-0000-4000-8000-000000000001";
-  const jira = "3f7c1f0e-0000-4000-8000-000000000002";
-  const account = (id: string, connector: string, site: string | null) => ({
-    version: 1,
-    id,
-    connector,
-    site,
-    displayName: `fixture (${connector})`,
-    method: "token",
-    scopes: [],
-    state: "connected",
-    expiresAt: null,
-    lastCheckedAt: "2026-09-24T10:00:00.000Z",
-    createdAt: "2026-09-24T10:00:00.000Z",
-  });
-  await mkdir(path.join(paseoHome, "integrations"), { recursive: true });
-  await writeFile(
-    path.join(paseoHome, "integrations", "accounts.json"),
-    JSON.stringify({
-      version: 1,
-      accounts: [account(github, "github", null), account(jira, "jira", "acme.atlassian.net")],
-      imports: {},
-    }),
-  );
-  const backend = createMemoryCredentialBackend({
-    [`ai.fulcra.credentials/${github}`]: JSON.stringify({
-      accessToken: "fixture-github",
-      scheme: "bearer",
-    }),
-    [`ai.fulcra.credentials/${jira}`]: JSON.stringify({
-      accessToken: "fixture-jira",
-      scheme: "bearer",
-    }),
-  });
-
-  const pluginSource = `import { defineRpc } from "@getpaseo/plugin";
-import { type PluginServerContext } from "@getpaseo/plugin/server";
-import { z } from "zod";
-
-const attempt = defineRpc({ name: "attempt", input: z.object({ accountId: z.string() }), output: z.unknown() });
-
-async function outcome(work: () => Promise<unknown>) {
-  try {
-    return { ok: await work() };
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
-  }
-}
-
-export default function contribute(server: PluginServerContext) {
-  server.handle(attempt, async ({ accountId }, { paseo }) => ({
-    list: await outcome(async () => {
-      const listed = await paseo.credentials.list();
-      return {
-        accounts: listed.accounts.map((entry) => entry.connector),
-        providers: listed.providers.map((entry) => entry.connector),
-      };
-    }),
-    begin: await outcome(() => paseo.credentials.begin({ connector: "github", method: "token" })),
-    reconnect: await outcome(() => paseo.credentials.reconnect({ accountId })),
-    remove: await outcome(() => paseo.credentials.remove(accountId)),
-  }));
-  return () => undefined;
-}`;
-  const pluginDirectories: Record<string, string> = {};
-  for (const [id, requirements] of [
-    ["no-grants", {}],
-    ["github-only", { credentials: ["github"] }],
-  ] as const) {
-    const directory = await mkdtemp(path.join(tmpdir(), `paseo-${id}-`));
-    roots.push(directory);
-    await writeFile(
-      path.join(directory, "paseo-plugin.json"),
-      JSON.stringify({
-        id,
-        requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}`, ...requirements },
-      }),
-    );
-    await writeFile(path.join(directory, "index.server.ts"), pluginSource);
-    pluginDirectories[id] = directory;
-  }
-
-  const daemon = await createTestPaseoDaemon({
-    paseoHomeRoot,
-    cleanup: false,
-    credentialBackend: backend,
-  });
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws`, appVersion: "0.4.0" });
-  try {
-    await client.connect();
-    await client.patchDaemonConfig({ pluginsEnabled: true });
-    for (const directory of Object.values(pluginDirectories)) {
-      await client.installDirectoryPlugin(directory);
-    }
-    const refused = "Plugins cannot manage accounts";
-    const empty = (await client.invokePluginRpc("no-grants", "attempt", {
-      accountId: jira,
-    })) as Record<string, { ok?: unknown; error?: string }>;
-    expect(empty.list).toEqual({ ok: { accounts: [], providers: [] } });
-    for (const operation of ["begin", "reconnect", "remove"]) {
-      expect(empty[operation]?.error).toContain(refused);
-    }
-    const scoped = (await client.invokePluginRpc("github-only", "attempt", {
-      accountId: github,
-    })) as Record<string, { ok?: unknown; error?: string }>;
-    expect(scoped.list).toEqual({ ok: { accounts: ["github"], providers: ["github"] } });
-    expect(scoped.remove?.error).toContain(refused);
-
-    // Nothing changed: the app session still sees both accounts and their secrets.
-    const listed = await client.listCredentials();
-    expect(listed.accounts.map((entry) => entry.id).sort()).toEqual([github, jira]);
-    expect(backend.items.size).toBe(2);
-    // The app session, unlike a plugin session, can disconnect.
-    await expect(client.removeCredential(jira)).resolves.toBe(true);
-    expect(backend.items.has(`ai.fulcra.credentials/${jira}`)).toBe(false);
-  } finally {
-    await client.close().catch(() => undefined);
-    await daemon.close();
-  }
-}, 90_000);
 
 test("keeps reload and enable responsive while compiling a real plugin", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-responsive-plugin-"));

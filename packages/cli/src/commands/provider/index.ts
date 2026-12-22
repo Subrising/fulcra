@@ -17,8 +17,7 @@ export function createProviderCommand(): Command {
       .command("models")
       .description("List models for a provider")
       .argument("<provider>", "Provider name (claude, codex, opencode)")
-      .option("--thinking", "Include thinking option IDs for each model")
-      .option("--refresh", "Read the provider's models again before listing (no daemon restart)"),
+      .option("--thinking", "Include thinking option IDs for each model"),
   ).action(withOutput(runModelsCommand));
 
   addJsonAndDaemonHostOptions(

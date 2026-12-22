@@ -1,15 +1,12 @@
+import { maxSecuredPlaintextByteLength } from "@getpaseo/relay";
 import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
-import { PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE, type SecurityMode } from "@getpaseo/relay/e2ee";
-// FULCRA(relay-v3): the Fulcra relay keeps its own device-key handshake. The upstream protected
-// (Noise) channel is a different wire protocol, so this transport stays on the v3 channel.
 import {
-  base64EncryptedWireByteLength,
-  createClientChannel,
-  maxBase64EncryptedPlaintextByteLength,
-  type EncryptedChannel,
-  type KeyPair,
+  openClientSecureChannel,
+  PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE,
+  type SecureChannel,
+  type SecurityMode,
   type Transport as RelayTransport,
-} from "./relay-v3/index.js";
+} from "@getpaseo/relay/e2ee";
 import type {
   DaemonTransport,
   DaemonTransportFactory,
@@ -29,12 +26,8 @@ type MessageHandler = (data: unknown, isBinary: boolean) => void;
 export interface RelayE2eeTransportOptions {
   daemonPublicKeyB64: string;
   logger: TransportLogger;
-  serverId?: string;
-  getDeviceKeyPair?: () => Promise<KeyPair>;
-  /** Direct device login: offer the device subprotocol on the upgrade. */
-  directDevice?: boolean;
   assertOutboundCapacity?: (wireBytes: number) => void;
-  /** Not supported on the Fulcra relay channel: a request for "protected" fails the handshake. */
+  /** Refuse to open unless the daemon negotiates at least this endpoint security mode. */
   minimumMode?: SecurityMode;
   /** Reports the negotiated mode once the daemon has authenticated the handshake. */
   onSecurityMode?: (mode: SecurityMode) => void;
@@ -44,40 +37,38 @@ export function createRelayE2eeTransportFactory(
   args: RelayE2eeTransportOptions & { baseFactory: DaemonTransportFactory },
 ): DaemonTransportFactory {
   const { baseFactory, ...options } = args;
-  // A relay upgrade carries routing only. Subprotocols pass through only for a direct device socket, where
-  // they name the login (fulcra.device.v1) and carry no secret.
-  return ({ url, protocols }) =>
-    createEncryptedTransport(
-      baseFactory(options.directDevice && protocols ? { url, protocols } : { url }),
-      options,
-    );
+  return ({ url }) => createEncryptedTransport(baseFactory({ url }), options);
 }
 
+export {
+  createRelayUpgradeTransportFactory,
+  describeEndpointSecurityClose,
+} from "./daemon-client-relay-utils.js";
+
+const DAEMON_REQUIRES_PROTECTED_REASON = "daemon requires protected endpoint security";
+
 /**
- * Returns a user-facing message when this client closed the session itself
- * because endpoint security could not be established, so reconnecting cannot help.
- *
- * The daemon's own policy close never reaches the client: both relays replace a
- * daemon-side close with their own code (1012 on the wrangler relay).
+ * The first session message from the daemon is `server_info`. A daemon that can
+ * negotiate protected security advertises it there, so a legacy session with such
+ * a daemon was downgraded in transit and must not proceed to admission.
  */
-export function describeEndpointSecurityClose(event: unknown): string | null {
-  if (!event || typeof event !== "object") return null;
-  const code = "code" in event ? event.code : undefined;
-  const reason = "reason" in event && typeof event.reason === "string" ? event.reason : "";
-  if (code === PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE) {
-    return `Endpoint security handshake failed: ${reason || "protected mode unavailable"}`;
+function readServerInfoProtectedSupport(text: string): boolean | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
   }
-  return null;
+  if (!isRecord(parsed) || parsed.type !== "session" || !isRecord(parsed.message)) return null;
+  const message = parsed.message;
+  if (message.type !== "status" || !isRecord(message.payload)) return null;
+  if (message.payload.status !== "server_info") return null;
+  const features = message.payload.features;
+  return isRecord(features) && features.relayProtectedSecurity === true;
 }
 
-/**
- * Relay upgrades carry routing only. Daemon credentials and subprotocols must
- * never reach the relay; they travel inside the encrypted hello.
- */
-export function createRelayUpgradeTransportFactory(
-  baseFactory: DaemonTransportFactory,
-): DaemonTransportFactory {
-  return ({ url }) => baseFactory({ url });
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 export function createEncryptedTransport(
@@ -86,9 +77,10 @@ export function createEncryptedTransport(
 ): DaemonTransport {
   const { daemonPublicKeyB64, logger, minimumMode, onSecurityMode } = options;
   const assertOutboundCapacity = options.assertOutboundCapacity ?? (() => {});
-  let channel: EncryptedChannel | null = null;
+  let channel: SecureChannel | null = null;
   let opened = false;
   let closed = false;
+  let awaitingServerInfo = true;
 
   const openHandlers = new Set<OpenHandler>();
   const closeHandlers = new Set<CloseHandler>();
@@ -122,6 +114,20 @@ export function createEncryptedTransport(
     if (closed) {
       return;
     }
+    if (awaitingServerInfo && typeof data === "string") {
+      const daemonSupportsProtected = readServerInfoProtectedSupport(data);
+      if (daemonSupportsProtected !== null) {
+        awaitingServerInfo = false;
+        if (daemonSupportsProtected && channel?.securityMode() === "legacy") {
+          logger.warn(
+            { reason: DAEMON_REQUIRES_PROTECTED_REASON },
+            "relay_e2ee_downgrade_rejected",
+          );
+          channel.close(PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE, DAEMON_REQUIRES_PROTECTED_REASON);
+          return;
+        }
+      }
+    }
     emitHandlers(messageHandlers, data, data instanceof ArrayBuffer);
   };
 
@@ -138,7 +144,13 @@ export function createEncryptedTransport(
       }
       return base.send(String(data));
     },
-    close: (code?: number, reason?: string) => base.close(code, reason),
+    // The channel decides the close code. Report it now: a socket close event
+    // arrives asynchronously, and the consumer must not act on an earlier
+    // error before it has seen the code.
+    close: (code?: number, reason?: string) => {
+      base.close(code, reason);
+      emitClose({ code, reason });
+    },
     onmessage: null,
     onclose: null,
     onerror: null,
@@ -146,28 +158,27 @@ export function createEncryptedTransport(
 
   const startHandshake = async () => {
     try {
-      if (minimumMode === "protected") {
-        throw new Error("Protected endpoint security is not available on this relay channel");
-      }
-      const deviceKeyPair = await options.getDeviceKeyPair?.();
-      channel = await createClientChannel(
-        relayTransport,
+      channel = await openClientSecureChannel(relayTransport, {
         daemonPublicKeyB64,
-        {
+        ...(minimumMode ? { minimumMode } : {}),
+        events: {
           onopen: () => {
-            onSecurityMode?.("legacy");
+            onSecurityMode?.(channel?.securityMode() ?? "legacy");
             emitOpen();
           },
           onmessage: (data) => emitMessage(data),
-          onclose: (code, reason, trusted) =>
-            emitClose({ code, reason: trusted ? reason : "Relay connection closed", trusted }),
-          onerror: (error) => emitError(error),
+          onclose: (code, reason) => emitClose({ code, reason }),
+          // Every fatal channel error is followed by a close that carries the
+          // code and reason; forwarding the error first would make the consumer
+          // reconnect before it sees them.
+          onerror: (error) => {
+            logger.warn({ err: normalizeTransportError(error) }, "relay_e2ee_channel_error");
+          },
         },
-        { deviceKeyPair, serverId: options.serverId },
-      );
-    } catch {
-      logger.warn({}, "relay_e2ee_handshake_failed");
-      emitError(new Error("Unable to establish secure relay connection"));
+      });
+    } catch (error) {
+      logger.warn({ err: normalizeTransportError(error) }, "relay_e2ee_handshake_failed");
+      emitError(error);
       // Browser WebSocket.close only accepts 1000 or 3000-4999.
       // Use an app-defined code so this path works in browser and Node runtimes.
       base.close(4001, "E2EE handshake failed");
@@ -183,7 +194,7 @@ export function createEncryptedTransport(
   base.onClose((event) => {
     const record = event as { code?: number; reason?: string } | undefined;
     relayTransport.onclose?.(record?.code ?? 0, record?.reason ?? "");
-    emitClose({ code: record?.code, reason: "Relay connection closed", trusted: false });
+    emitClose(event);
   });
   base.onError((event) => {
     relayTransport.onerror?.(event instanceof Error ? event : new Error(String(event)));
@@ -192,18 +203,14 @@ export function createEncryptedTransport(
 
   return {
     supportsDrain: base.supportsDrain,
-    maxFrameBytes: maxBase64EncryptedPlaintextByteLength(MAX_RELAY_WEBSOCKET_MESSAGE_BYTES),
+    maxFrameBytes: maxSecuredPlaintextByteLength(MAX_RELAY_WEBSOCKET_MESSAGE_BYTES),
     send: (data) => {
       if (!channel) {
         throw new Error("Encrypted channel not ready");
       }
       const payload = normalizeTransportPayload(data);
       // Reject synchronously so the requesting operation fails without closing the transport.
-      const wireBytes = base64EncryptedWireByteLength(
-        typeof payload === "string"
-          ? new TextEncoder().encode(payload).byteLength
-          : payload.byteLength,
-      );
+      const wireBytes = channel.outboundWireByteLength(payload);
       if (wireBytes > MAX_RELAY_WEBSOCKET_MESSAGE_BYTES) {
         throw messageTooLargeError(wireBytes, MAX_RELAY_WEBSOCKET_MESSAGE_BYTES);
       }
@@ -216,13 +223,12 @@ export function createEncryptedTransport(
       });
     },
     close: (code?: number, reason?: string) => {
-      // Record local intent before a synchronous base close callback can race it.
-      emitClose({ code, reason, trusted: true });
       if (channel) {
         channel.close(code, reason);
       } else {
         base.close(code, reason);
       }
+      emitClose({ code, reason });
     },
     onMessage: (handler) => {
       messageHandlers.add(handler);
@@ -264,4 +270,15 @@ function invokeHandler<TArgs extends unknown[]>(handler: (...args: TArgs) => voi
   } catch {
     // no-op
   }
+}
+
+function normalizeTransportError(error: unknown): Record<string, string> {
+  if (error instanceof Error) {
+    return {
+      name: error.name,
+      message: error.message,
+      ...(typeof error.stack === "string" ? { stack: error.stack } : {}),
+    };
+  }
+  return { message: String(error) };
 }

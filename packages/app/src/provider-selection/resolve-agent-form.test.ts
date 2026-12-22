@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   resolveAgentForm,
   resolveFormState,
-  resolveFormStateFromProviderModels,
   resolveEffectiveModel,
   resolveThinkingOptionId,
   mergeSelectedComposerPreferences,
@@ -16,14 +15,7 @@ import {
   type ProviderModelsByProvider,
   type UserModifiedFields,
 } from "./resolve-agent-form";
-import { mergeRoleInitialValues, roleInitialValues } from "./role-defaults";
-import type { FormPreferences } from "@/create-agent-preferences/preferences";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
-import { AGENT_PROVIDER_DEFINITIONS } from "@getpaseo/protocol/provider-manifest";
-import {
-  resolveEffectiveComposerModelId,
-  resolveEffectiveComposerThinkingOptionId,
-} from "./provider-selection";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
 import type {
   AgentModelDefinition,
@@ -102,6 +94,7 @@ function makeState(
       modeId: "",
       model: "",
       thinkingOptionId: "",
+      systemPrompt: "",
 
       ...overrides,
     },
@@ -139,6 +132,34 @@ describe("resolveDefaultModel", () => {
   });
 });
 
+describe("remembered model availability", () => {
+  it("uses the selected host's default when the remembered model belongs to another host", () => {
+    const preferences = {
+      provider: "codex" as const,
+      providerPreferences: { codex: { model: "remote/model" } },
+    };
+    const models: AgentModelDefinition[] = [
+      { provider: "codex", id: "local/first", label: "First" },
+      { provider: "codex", id: "local/default", label: "Default", isDefault: true },
+    ];
+    const resolve = (availableModels: AgentModelDefinition[] | null) =>
+      resolveFormState(
+        undefined,
+        preferences,
+        availableModels,
+        INITIAL_USER_MODIFIED,
+        makeState().form,
+        codexProviderMap,
+      ).model;
+
+    expect(resolve(null)).toBe("remote/model");
+    expect(resolve(models)).toBe("local/default");
+    expect(resolve([{ provider: "codex", id: "remote/model", label: "Remote" }])).toBe(
+      "remote/model",
+    );
+  });
+});
+
 describe("model aliases", () => {
   it("canonicalizes a retired preferred model and restores thinking from its alias key", () => {
     const resolved = resolveFormState(
@@ -148,9 +169,7 @@ describe("model aliases", () => {
         providerPreferences: {
           codex: {
             model: "gpt-5.3-codex-legacy",
-            modelChosenByUser: true,
             thinkingByModel: { "gpt-5.3-codex-legacy": "low" },
-            thinkingChosenByModel: { "gpt-5.3-codex-legacy": true },
           },
         },
       },
@@ -172,12 +191,10 @@ describe("model aliases", () => {
         providerPreferences: {
           codex: {
             model: "gpt-5.3-codex-legacy",
-            modelChosenByUser: true,
             thinkingByModel: {
               "gpt-5.3-codex": "xhigh",
               "gpt-5.3-codex-legacy": "low",
             },
-            thinkingChosenByModel: { "gpt-5.3-codex": true, "gpt-5.3-codex-legacy": true },
           },
         },
       },
@@ -203,7 +220,7 @@ describe("model aliases", () => {
       undefined,
       {
         provider: "codex",
-        providerPreferences: { codex: { model: configuredAlias.id, modelChosenByUser: true } },
+        providerPreferences: { codex: { model: configuredAlias.id } },
       },
       [...ALIASED_CODEX_MODELS, configuredAlias],
       INITIAL_USER_MODIFIED,
@@ -279,11 +296,11 @@ describe("mergeSelectedComposerPreferences", () => {
       mergeSelectedComposerPreferences({
         preferences: {},
         provider: "codex",
-        updates: { model: "gpt-5.4", modelChosenByUser: true },
+        updates: { model: "gpt-5.4" },
       }),
     ).toEqual({
       provider: "codex",
-      providerPreferences: { codex: { model: "gpt-5.4", modelChosenByUser: true } },
+      providerPreferences: { codex: { model: "gpt-5.4" } },
     });
   });
 
@@ -296,25 +313,24 @@ describe("mergeSelectedComposerPreferences", () => {
             codex: {
               mode: "full-access",
               thinkingByModel: { "gpt-5.4-mini": "medium" },
-              featureValues: { fast_mode: true },
+              options: { fast_mode: true },
             },
-            claude: { model: "claude-sonnet-4-6", modelChosenByUser: true },
+            claude: { model: "claude-sonnet-4-6" },
           },
         },
         provider: "codex",
-        updates: { model: "gpt-5.4", modelChosenByUser: true },
+        updates: { model: "gpt-5.4" },
       }),
     ).toEqual({
       provider: "codex",
       providerPreferences: {
         codex: {
           model: "gpt-5.4",
-          modelChosenByUser: true,
           mode: "full-access",
           thinkingByModel: { "gpt-5.4-mini": "medium" },
-          featureValues: { fast_mode: true },
+          options: { fast_mode: true },
         },
-        claude: { model: "claude-sonnet-4-6", modelChosenByUser: true },
+        claude: { model: "claude-sonnet-4-6" },
       },
     });
   });
@@ -327,7 +343,6 @@ describe("mergeSelectedComposerPreferences", () => {
           providerPreferences: {
             codex: {
               model: "gpt-5.4",
-              modelChosenByUser: true,
               mode: "auto",
               thinkingByModel: { "gpt-5.4-mini": "low" },
             },
@@ -344,7 +359,6 @@ describe("mergeSelectedComposerPreferences", () => {
       providerPreferences: {
         codex: {
           model: "gpt-5.4",
-          modelChosenByUser: true,
           mode: "full-access",
           thinkingByModel: { "gpt-5.4-mini": "low", "gpt-5.4": "xhigh" },
         },
@@ -400,169 +414,16 @@ describe("buildProviderDefinitions", () => {
   });
 });
 
-// J6: a fresh draft starts on the host's own defaults instead of "Select model". Everything below comes from
-// the host's provider snapshot; nothing names a provider, model, mode or effort in the app.
-const J6_CLAUDE_MODELS: AgentModelDefinition[] = [
-  {
-    provider: "claude",
-    id: "claude-opus-5-5",
-    label: "Opus 5.5",
-    isDefault: true,
-    defaultThinkingOptionId: "medium",
-    thinkingOptions: [
-      { id: "low", label: "Low" },
-      { id: "medium", label: "Medium", isDefault: true },
-      { id: "high", label: "High" },
-    ],
-  },
-  {
-    provider: "claude",
-    id: "claude-opus-5",
-    label: "Opus 5",
-    defaultThinkingOptionId: "high",
-    thinkingOptions: [
-      { id: "medium", label: "Medium" },
-      { id: "high", label: "High", isDefault: true },
-    ],
-  },
-];
-const J6_CODEX_MODELS: AgentModelDefinition[] = [
-  { ...CODEX_MODELS[0]!, id: "gpt-5.5", label: "GPT-5.5" },
-];
-
-function j6HostEntry(provider: "claude" | "codex"): ProviderSnapshotEntry {
-  return provider === "claude"
-    ? {
-        provider: "claude",
-        status: "ready",
-        enabled: true,
-        label: "Claude",
-        defaultModeId: "auto",
-        modes: [
-          { id: "default", label: "Always Ask", icon: "ShieldCheck", colorTier: "safe" },
-          { id: "auto", label: "Auto", icon: "ShieldAlert", colorTier: "moderate" },
-        ],
-        models: J6_CLAUDE_MODELS,
-      }
-    : {
-        provider: "codex",
-        status: "ready",
-        enabled: true,
-        label: "Codex",
-        defaultModeId: "auto-review",
-        modes: [
-          { id: "auto-review", label: "Auto Review", icon: "ShieldCheck", colorTier: "safe" },
-          { id: "full-access", label: "Full Access", icon: "ShieldAlert", colorTier: "dangerous" },
-        ],
-        models: J6_CODEX_MODELS,
-      };
-}
-
-function j6Resolve(input: {
-  hostOrder: ("claude" | "codex")[];
-  preferences?: FormPreferences;
-  initialValues?: { provider: AgentProvider };
-}) {
-  const entries = input.hostOrder.map(j6HostEntry);
-  const allowedProviderMap = buildProviderDefinitionMapForStatuses({
-    snapshotEntries: entries,
-    providerDefinitions: buildProviderDefinitions(entries),
-    statuses: new Set<ProviderSnapshotEntry["status"]>(["ready", "loading"]),
-  });
-  const providerModels: ProviderModelsByProvider = new Map(
-    entries.map((entry) => [entry.provider, entry.models ?? null]),
-  );
-  const form = resolveFormStateFromProviderModels(
-    input.initialValues,
-    input.preferences ?? {},
-    providerModels,
-    INITIAL_USER_MODIFIED,
-    makeState().form,
-    allowedProviderMap,
-  );
-  // What the composer shows and submits for this form (see provider-selection.ts).
-  const selection = {
-    provider: form.provider,
-    modelId: form.model,
-    modeId: form.modeId,
-    thinkingOptionId: form.thinkingOptionId,
-    availableModels: (form.provider ? providerModels.get(form.provider) : null) ?? [],
-    modeOptions: [],
-  };
-  const effectiveModelId = resolveEffectiveComposerModelId(selection);
-  return {
-    form,
-    effectiveModelId,
-    effectiveThinkingOptionId: resolveEffectiveComposerThinkingOptionId(
-      selection,
-      effectiveModelId,
-    ),
-  };
-}
-
-describe("J6: fresh draft defaults", () => {
-  it("a fresh draft starts on the host's first provider with its default model, mode and effort", () => {
-    const { form, effectiveModelId, effectiveThinkingOptionId } = j6Resolve({
-      hostOrder: ["claude", "codex"],
-    });
-
-    expect(form.provider).toBe("claude");
-    expect(form.modeId).toBe("auto");
-    expect(effectiveModelId).toBe("claude-opus-5-5");
-    expect(effectiveThinkingOptionId).toBe("medium");
-    // Still unpinned: an empty model follows the host's default, then and later.
-    expect(form.model).toBe("");
-  });
-
-  it("follows the host's provider order rather than a provider named in the app", () => {
-    const { form, effectiveModelId } = j6Resolve({ hostOrder: ["codex", "claude"] });
-
-    expect(form.provider).toBe("codex");
-    expect(form.modeId).toBe("auto-review");
-    expect(effectiveModelId).toBe("gpt-5.5");
-  });
-
-  it("a remembered provider still wins over the host's first provider", () => {
-    const { form, effectiveModelId } = j6Resolve({
-      hostOrder: ["claude", "codex"],
-      preferences: { provider: "codex" },
-    });
-
-    expect(form.provider).toBe("codex");
-    expect(form.modeId).toBe("auto-review");
-    expect(effectiveModelId).toBe("gpt-5.5");
-  });
-
-  it("an explicit provider still wins over the host's first provider", () => {
-    const { form } = j6Resolve({
-      hostOrder: ["claude", "codex"],
-      initialValues: { provider: "codex" },
-    });
-
-    expect(form.provider).toBe("codex");
-  });
-
-  it("a remembered model choice still wins over the host's default model and its effort", () => {
-    const { form, effectiveModelId, effectiveThinkingOptionId } = j6Resolve({
-      hostOrder: ["claude", "codex"],
-      preferences: {
-        providerPreferences: { claude: { model: "claude-opus-5", modelChosenByUser: true } },
-      },
-    });
-
-    expect(form.provider).toBe("claude");
-    expect(effectiveModelId).toBe("claude-opus-5");
-    expect(effectiveThinkingOptionId).toBe("high");
-  });
-
-  it("keeps a draft unset when the host offers no usable provider", () => {
+describe("resolveFormState", () => {
+  it("keeps provider, mode, and model unset on first open without preferences or explicit values", () => {
     const resolved = resolveFormState(
       undefined,
       {},
       null,
       INITIAL_USER_MODIFIED,
       makeState().form,
-      new Map(),
+
+      bothProviderMap,
     );
 
     expect(resolved.provider).toBeNull();
@@ -570,9 +431,7 @@ describe("J6: fresh draft defaults", () => {
     expect(resolved.model).toBe("");
     expect(resolved.thinkingOptionId).toBe("");
   });
-});
 
-describe("resolveFormState", () => {
   it("does not auto-select a model on fresh drafts without preferences", () => {
     const resolved = resolveFormState(
       undefined,
@@ -591,10 +450,7 @@ describe("resolveFormState", () => {
   it("auto-selects the model's default thinking option when model is preferred but thinking is not", () => {
     const resolved = resolveFormState(
       undefined,
-      {
-        provider: "codex",
-        providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
-      },
+      { provider: "codex", providerPreferences: { codex: { model: "gpt-5.3-codex" } } },
       CODEX_MODELS,
       INITIAL_USER_MODIFIED,
       makeState({ provider: "codex" }).form,
@@ -609,10 +465,7 @@ describe("resolveFormState", () => {
   it("falls back to model default when saved thinking preference is invalid", () => {
     const resolved = resolveFormState(
       undefined,
-      {
-        provider: "codex",
-        providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
-      },
+      { provider: "codex", providerPreferences: { codex: { model: "gpt-5.3-codex" } } },
       CODEX_MODELS,
       INITIAL_USER_MODIFIED,
       makeState({ provider: "codex" }).form,
@@ -668,10 +521,7 @@ describe("resolveFormState", () => {
 
     const resolved = resolveFormState(
       undefined,
-      {
-        provider: "claude",
-        providerPreferences: { claude: { model: "default", modelChosenByUser: true } },
-      },
+      { provider: "claude", providerPreferences: { claude: { model: "default" } } },
       claudeWithThinking,
       INITIAL_USER_MODIFIED,
       makeState({ provider: "claude" }).form,
@@ -735,6 +585,7 @@ describe("resolveFormState", () => {
         modeId: true,
         model: true,
         thinkingOptionId: true,
+        systemPrompt: false,
       },
       makeState({
         provider: "codex",
@@ -774,14 +625,7 @@ describe("resolveFormState", () => {
       undefined,
       {
         provider: "codex",
-        providerPreferences: {
-          codex: {
-            mode: "full-access",
-            modeChosenByUser: true,
-            model: "gpt-5.3-codex",
-            modelChosenByUser: true,
-          },
-        },
+        providerPreferences: { codex: { mode: "full-access", model: "gpt-5.3-codex" } },
       },
       null,
       INITIAL_USER_MODIFIED,
@@ -799,14 +643,7 @@ describe("resolveFormState", () => {
       undefined,
       {
         provider: "codex",
-        providerPreferences: {
-          codex: {
-            mode: "workspace-write",
-            modeChosenByUser: true,
-            model: "gpt-5.3-codex",
-            modelChosenByUser: true,
-          },
-        },
+        providerPreferences: { codex: { mode: "workspace-write", model: "gpt-5.3-codex" } },
       },
       CODEX_MODELS,
       INITIAL_USER_MODIFIED,
@@ -984,20 +821,16 @@ describe("resolveFormState", () => {
   });
 });
 
-it("keeps the explicit model when a refreshed catalogue no longer lists it", () => {
+it("keeps a user-selected model when a refreshed catalog no longer lists it", () => {
   const resolved = resolveFormState(
     undefined,
-    {
-      provider: "codex",
-      providerPreferences: { codex: { model: "gpt-6-astra", modelChosenByUser: true } },
-    },
+    { provider: "codex" },
     CODEX_MODELS,
-    INITIAL_USER_MODIFIED,
-    makeState().form,
+    { ...INITIAL_USER_MODIFIED, model: true },
+    makeState({ provider: "codex", model: "gpt-6-astra" }).form,
     codexProviderMap,
   );
   expect(resolved.model).toBe("gpt-6-astra");
-  // Label/persistence lookup must not reinterpret the submitted ID as another model.
   expect(resolveEffectiveModel(CODEX_MODELS, resolved.model)).toBeNull();
 });
 
@@ -1006,9 +839,9 @@ describe("resolveAgentForm", () => {
     it.each(["error", "unavailable"] as const)(
       "restores a remembered model after opening against a %s provider snapshot",
       (status) => {
-        const preferences: FormPreferences = {
+        const preferences = {
           provider: "codex",
-          providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
+          providerPreferences: { codex: { model: "gpt-5.3-codex" } },
         };
         const snapshotEntries: ProviderSnapshotEntry[] = [
           {
@@ -1066,7 +899,7 @@ describe("resolveAgentForm", () => {
         initialValues: undefined,
         preferences: {
           provider: "codex",
-          providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
+          providerPreferences: { codex: { model: "gpt-5.3-codex" } },
         },
         providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
         allowedProviderMap: codexProviderMap,
@@ -1085,7 +918,7 @@ describe("resolveAgentForm", () => {
         initialValues: undefined,
         preferences: {
           provider: "codex",
-          providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
+          providerPreferences: { codex: { model: "gpt-5.3-codex" } },
         },
         providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
         allowedProviderMap: codexProviderMap,
@@ -1098,7 +931,7 @@ describe("resolveAgentForm", () => {
         initialValues: undefined,
         preferences: {
           provider: "codex",
-          providerPreferences: { codex: { model: "gpt-5.4-codex", modelChosenByUser: true } },
+          providerPreferences: { codex: { model: "gpt-5.4-codex" } },
         },
         providerModelsByProvider: makeProviderModelsByProvider([["codex", backgroundModels]]),
         allowedProviderMap: codexProviderMap,
@@ -1130,76 +963,6 @@ describe("resolveAgentForm", () => {
       expect(next.form.thinkingOptionId).toBe("low");
     });
 
-    it("role defaults outrank a remembered, chosen model and effort; explicit setup values outrank the role", () => {
-      const models: AgentModelDefinition[] = [
-        { ...CODEX_MODELS[0], isDefault: false },
-        {
-          provider: "codex",
-          id: "gpt-5.4-codex",
-          label: "gpt-5.4-codex",
-          isDefault: true,
-          thinkingOptions: [
-            { id: "low", label: "low" },
-            { id: "high", label: "high", isDefault: true },
-          ],
-        },
-      ];
-      const remembered: FormPreferences = {
-        provider: "codex",
-        providerPreferences: {
-          codex: {
-            model: "gpt-5.3-codex",
-            modelChosenByUser: true,
-            thinkingByModel: { "gpt-5.3-codex": "low", "gpt-5.4-codex": "low" },
-            thinkingChosenByModel: { "gpt-5.3-codex": true, "gpt-5.4-codex": true },
-          },
-        },
-      };
-      const table = {
-        roles: {
-          implementation: {
-            provider: "codex",
-            providers: {
-              codex: {
-                status: "offered" as const,
-                configured: { model: "gpt-5.4-codex", thinkingOptionId: "high" },
-                effective: { model: "gpt-5.4-codex", thinkingOptionId: "high" },
-              },
-            },
-          },
-        },
-      };
-      const role = roleInitialValues({ role: "implementation", table, provider: null });
-      const resolve = (initialValues: Parameters<typeof mergeRoleInitialValues>[0]) =>
-        resolveAgentForm(makeState(), {
-          type: "COMPLETE_RESOLUTION",
-          initialValues: mergeRoleInitialValues(initialValues, role),
-          preferences: remembered,
-          providerModelsByProvider: makeProviderModelsByProvider([["codex", models]]),
-          allowedProviderMap: bothProviderMap,
-        }).form;
-
-      expect(resolve(undefined)).toMatchObject({
-        provider: "codex",
-        model: "gpt-5.4-codex",
-        thinkingOptionId: "high",
-      });
-      expect(resolve({ model: "gpt-5.3-codex", thinkingOptionId: "xhigh" })).toMatchObject({
-        model: "gpt-5.3-codex",
-        thinkingOptionId: "xhigh",
-      });
-      // No role: the remembered choice, exactly as before.
-      expect(
-        resolveAgentForm(makeState(), {
-          type: "COMPLETE_RESOLUTION",
-          initialValues: undefined,
-          preferences: remembered,
-          providerModelsByProvider: makeProviderModelsByProvider([["codex", models]]),
-          allowedProviderMap: bothProviderMap,
-        }).form,
-      ).toMatchObject({ model: "gpt-5.3-codex", thinkingOptionId: "low" });
-    });
-
     it("keeps a user model change after resolution has completed", () => {
       const alternateModels: AgentModelDefinition[] = [
         ...CODEX_MODELS,
@@ -1210,7 +973,7 @@ describe("resolveAgentForm", () => {
         initialValues: undefined,
         preferences: {
           provider: "codex",
-          providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
+          providerPreferences: { codex: { model: "gpt-5.3-codex" } },
         },
         providerModelsByProvider: makeProviderModelsByProvider([["codex", alternateModels]]),
         allowedProviderMap: codexProviderMap,
@@ -1226,7 +989,7 @@ describe("resolveAgentForm", () => {
         initialValues: undefined,
         preferences: {
           provider: "codex",
-          providerPreferences: { codex: { model: "gpt-5.3-codex", modelChosenByUser: true } },
+          providerPreferences: { codex: { model: "gpt-5.3-codex" } },
         },
         providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
         allowedProviderMap: codexProviderMap,
@@ -1305,10 +1068,7 @@ describe("resolveAgentForm", () => {
         modelId: "gpt-5.3-codex",
         providerDef: TEST_CODEX_DEFINITION,
         providerModels: CODEX_MODELS,
-        providerPrefs: {
-          thinkingByModel: { "gpt-5.3-codex": "low" },
-          thinkingChosenByModel: { "gpt-5.3-codex": true },
-        },
+        providerPrefs: { thinkingByModel: { "gpt-5.3-codex": "low" } },
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
@@ -1333,15 +1093,17 @@ describe("resolveAgentForm", () => {
         modelId: "anthropic/sonnet",
         modeId: "",
         thinkingOptionId: "",
+        systemPrompt: "",
         providerDef: TEST_PI_DEFINITION,
         providerModels: [{ provider: "pi", id: "anthropic/sonnet", label: "Sonnet" }],
-        providerPrefs: { mode: "full-access", modeChosenByUser: true },
+        providerPrefs: { mode: "full-access" },
       });
 
       expect(next.form).toMatchObject({
         provider: "pi",
         model: "anthropic/sonnet",
         modeId: "",
+        systemPrompt: "",
       });
     });
 
@@ -1352,15 +1114,63 @@ describe("resolveAgentForm", () => {
         modelId: "gpt-5.3-codex",
         modeId: "full-access",
         thinkingOptionId: "",
+        systemPrompt: "",
         providerDef: TEST_CODEX_DEFINITION,
         providerModels: CODEX_MODELS,
-        providerPrefs: {
-          thinkingByModel: { "gpt-5.3-codex": "low" },
-          thinkingChosenByModel: { "gpt-5.3-codex": true },
-        },
+        providerPrefs: { thinkingByModel: { "gpt-5.3-codex": "low" } },
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
+    });
+
+    it("sets systemPrompt from the profile, preserves it across mode/thinking edits, and clears it on model switch", () => {
+      let state = resolveAgentForm(makeState(), {
+        type: "APPLY_PROFILE_FROM_USER",
+        provider: "codex",
+        modelId: "gpt-5.3-codex",
+        modeId: "auto",
+        thinkingOptionId: "xhigh",
+        systemPrompt: "Always write tests first.",
+        providerDef: TEST_CODEX_DEFINITION,
+        providerModels: CODEX_MODELS,
+      });
+      expect(state.form.systemPrompt).toBe("Always write tests first.");
+
+      state = resolveAgentForm(state, { type: "SET_MODE_FROM_USER", modeId: "full-access" });
+      state = resolveAgentForm(state, {
+        type: "SET_THINKING_OPTION_FROM_USER",
+        thinkingOptionId: "low",
+      });
+      expect(state.form.systemPrompt).toBe("Always write tests first.");
+
+      const afterModelPick = resolveAgentForm(state, {
+        type: "SET_MODEL_FROM_USER",
+        modelId: "gpt-5.3-codex",
+        availableModels: CODEX_MODELS,
+        providerPrefs: undefined,
+      });
+      expect(afterModelPick.form.systemPrompt).toBe("");
+
+      const afterProviderModelPick = resolveAgentForm(state, {
+        type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+        provider: "claude",
+        modelId: "claude-sonnet",
+        providerDef: TEST_CLAUDE_DEFINITION,
+        providerModels: null,
+      });
+      expect(afterProviderModelPick.form.systemPrompt).toBe("");
+
+      const afterProfileWithoutPrompt = resolveAgentForm(state, {
+        type: "APPLY_PROFILE_FROM_USER",
+        provider: "codex",
+        modelId: "gpt-5.3-codex",
+        modeId: "auto",
+        thinkingOptionId: "low",
+        systemPrompt: "",
+        providerDef: TEST_CODEX_DEFINITION,
+        providerModels: CODEX_MODELS,
+      });
+      expect(afterProfileWithoutPrompt.form.systemPrompt).toBe("");
     });
   });
 
@@ -1388,10 +1198,7 @@ describe("resolveAgentForm", () => {
         type: "SET_MODEL_FROM_USER",
         modelId: "gpt-5.3-codex",
         availableModels: CODEX_MODELS,
-        providerPrefs: {
-          thinkingByModel: { "gpt-5.3-codex": "xhigh" },
-          thinkingChosenByModel: { "gpt-5.3-codex": true },
-        },
+        providerPrefs: { thinkingByModel: { "gpt-5.3-codex": "xhigh" } },
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
@@ -1429,10 +1236,7 @@ describe("resolveAgentForm", () => {
         type: "SET_MODEL_FROM_USER",
         modelId: "gpt-5.3-codex",
         availableModels: models,
-        providerPrefs: {
-          thinkingByModel: { "gpt-5.3-codex": "low" },
-          thinkingChosenByModel: { "gpt-5.3-codex": true },
-        },
+        providerPrefs: { thinkingByModel: { "gpt-5.3-codex": "low" } },
       });
 
       expect(next.form.thinkingOptionId).toBe("low");
@@ -1526,10 +1330,7 @@ it("owns input readiness, reopening and user edits in the reducer", () => {
     isPreferencesLoading: true,
     hasSnapshot: false,
     initialValues: undefined,
-    preferences: {
-      provider: "codex",
-      providerPreferences: { codex: { model: "astra", modelChosenByUser: true as const } },
-    },
+    preferences: { provider: "codex", providerPreferences: { codex: { model: "astra" } } },
     allowedProviderMap: new Map(),
     providerModelsByProvider: new Map(),
   };
@@ -1551,202 +1352,196 @@ it("owns input readiness, reopening and user edits in the reducer", () => {
   expect(state.form).toMatchObject({ provider: "codex", model: "astra" });
 });
 
-// The defect, as the owner measured it: a new chat opened on the previous Opus release while the host
-// advertised the current one as its default, and picking the newer model by hand did not stick. The
-// profile held a model nobody had chosen -- every submit used to write the resolved model back -- and a
-// saved model outranks the host's default by design. So the host could advertise whatever it liked and
-// the app would never move.
-describe("a saved model is only a preference when the user chose it", () => {
-  const CLAUDE_MODELS: AgentModelDefinition[] = [
-    { provider: "claude", id: "claude-opus-5", label: "Opus 5" },
-    { provider: "claude", id: "claude-opus-5-5", label: "Opus 5.5", isDefault: true },
-  ];
-
-  it("ignores a model saved without the marker, so the host's default applies again", () => {
-    const resolved = resolveFormState(
-      undefined,
-      { provider: "claude", providerPreferences: { claude: { model: "claude-opus-5" } } },
-      CLAUDE_MODELS,
-      INITIAL_USER_MODIFIED,
-      makeState({ provider: "claude" }).form,
-      claudeProviderMap,
-    );
-    // Empty is the value that means "follow the host": the composer labels it with the default model and
-    // submits no model, so the session takes whatever the host advertises at launch.
-    expect(resolved.model).toBe("");
+it("resolves a remembered model against the new host after its catalog finishes loading", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "second-host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: {
+      provider: "codex",
+      providerPreferences: { codex: { model: "remote/model" } },
+    },
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const firstHost = resolveAgentForm(makeState(), {
+    ...inputs,
+    serverId: "first-host",
+    providerModelsByProvider: makeProviderModelsByProvider([
+      ["codex", [{ provider: "codex", id: "remote/model", label: "Remote" }]],
+    ]),
   });
-
-  it("honours a model the user chose", () => {
-    const resolved = resolveFormState(
-      undefined,
-      {
-        provider: "claude",
-        providerPreferences: { claude: { model: "claude-opus-5", modelChosenByUser: true } },
-      },
-      CLAUDE_MODELS,
-      INITIAL_USER_MODIFIED,
-      makeState({ provider: "claude" }).form,
-      claudeProviderMap,
-    );
-    expect(resolved.model).toBe("claude-opus-5");
+  const opening = resolveAgentForm(firstHost, inputs);
+  expect(opening.form.model).toBe("remote/model");
+  expect(opening.resolution.status).toBe("pending");
+  const ready = resolveAgentForm(opening, {
+    ...inputs,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
   });
-
-  it("still honours an unmarked model carried in initial values", () => {
-    // Initial values describe THIS draft -- a duplicated session, a deep link -- not a stored profile, so
-    // the marker does not apply to them and dropping them would break resuming a draft.
-    const resolved = resolveFormState(
-      { model: "claude-opus-5" },
-      { provider: "claude", providerPreferences: { claude: { model: "claude-opus-5-5" } } },
-      CLAUDE_MODELS,
-      INITIAL_USER_MODIFIED,
-      makeState({ provider: "claude" }).form,
-      claudeProviderMap,
-    );
-    expect(resolved.model).toBe("claude-opus-5");
-  });
+  expect(ready.form.model).toBe("gpt-5.3-codex");
+  expect(ready.form.thinkingOptionId).toBe("xhigh");
+  expect(ready.resolution.status).toBe("completed");
 });
 
-// The whole outcome on one profile, which is how the gap got through the first time: the model was fixed,
-// tested and reported while the mode and the effort beside it were still stuck. This is the exact stale
-// profile the brief named -- opus-5 / high / default, all written by a form that merely resolved them --
-// and all three axes are asserted together so no future change can fix one and quietly leave two.
-describe("a profile stuck on the old defaults returns to the host's, on every axis", () => {
-  const CLAUDE_MODELS: AgentModelDefinition[] = [
+it("retains user input while the opening catalog is pending", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: undefined,
+    preferences: { provider: "codex", providerPreferences: { codex: { model: "remote/model" } } },
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const opening = resolveAgentForm(makeState(), inputs);
+  const edited = resolveAgentForm(opening, {
+    type: "SET_MODEL_FROM_USER",
+    modelId: "manual/model",
+    availableModels: null,
+    providerPrefs: undefined,
+  });
+  const ready = resolveAgentForm(edited, {
+    ...inputs,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", CODEX_MODELS]]),
+  });
+  expect(ready.form.model).toBe("manual/model");
+  expect(ready.resolution.status).toBe("completed");
+});
+
+it("resolves modeless providers once their empty catalog is ready", () => {
+  const ready = resolveAgentForm(makeState(), {
+    type: "COMPLETE_RESOLUTION",
+    initialValues: undefined,
+    preferences: { provider: "pi" },
+    providerModelsByProvider: makeProviderModelsByProvider([["pi", []]]),
+    allowedProviderMap: buildProviderDefinitionMap([TEST_PI_DEFINITION]),
+  });
+  expect(ready.form).toMatchObject({ provider: "pi", model: "" });
+  expect(ready.resolution.status).toBe("completed");
+});
+
+it("ignores equivalent pending inputs with freshly built fork defaults", () => {
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: { provider: "codex", model: "gpt-5.3-codex", modeId: "full-access" },
+    preferences: null,
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const pending = resolveAgentForm(makeState(), inputs);
+  expect(resolveAgentForm(pending, { ...inputs, initialValues: { ...inputs.initialValues } })).toBe(
+    pending,
+  );
+});
+
+it("keeps the new provider's mode and thinking when switching away from pending fork defaults", () => {
+  const claudeModels: AgentModelDefinition[] = [
     {
       provider: "claude",
-      id: "claude-opus-5",
-      label: "Opus 5",
-      defaultThinkingOptionId: "high",
+      id: "sonnet",
+      label: "Sonnet",
+      defaultThinkingOptionId: "low",
       thinkingOptions: [
-        { id: "medium", label: "Medium" },
-        { id: "high", label: "High" },
-      ],
-    },
-    {
-      provider: "claude",
-      id: "claude-opus-5-5",
-      label: "Opus 5.5",
-      isDefault: true,
-      // The manifest's own value for 5.5, which is the Medium the owner asked for.
-      defaultThinkingOptionId: "medium",
-      thinkingOptions: [
-        { id: "medium", label: "Medium" },
+        { id: "low", label: "Low" },
         { id: "high", label: "High" },
       ],
     },
   ];
-  // The real adapter definition, not the suite's TEST_CLAUDE_DEFINITION, whose defaultModeId is "default".
-  // Using the test double here would assert the wrong default and hide exactly this defect.
-  const realClaudeDefinition = AGENT_PROVIDER_DEFINITIONS.find((entry) => entry.id === "claude");
-  const realClaudeMap = buildProviderDefinitionMap(
-    realClaudeDefinition ? [realClaudeDefinition] : [],
-  );
-
-  // What the composer displays and submits, which is where the model and the effort actually land: the
-  // form leaves both empty when nothing was chosen, and these two resolve that emptiness against the
-  // host's inventory. Asserting the form fields alone would prove nothing about what the user sees.
-  const composed = (form: { model: string; modeId: string; thinkingOptionId: string }) => {
-    const selection = {
-      provider: "claude" as const,
-      modelId: form.model,
-      modeId: form.modeId,
-      thinkingOptionId: form.thinkingOptionId,
-      availableModels: CLAUDE_MODELS,
-      modeOptions: realClaudeDefinition?.modes ?? [],
-    };
-    const modelId = resolveEffectiveComposerModelId(selection);
-    return {
-      modelId,
-      thinkingOptionId: resolveEffectiveComposerThinkingOptionId(selection, modelId),
-    };
-  };
-
-  const STALE: FormPreferences = {
-    provider: "claude",
-    providerPreferences: {
-      claude: {
-        model: "claude-opus-5",
-        mode: "default",
-        thinkingByModel: { "claude-opus-5": "high", "claude-opus-5-5": "high" },
-      },
+  const claudePrefs = { mode: "bypassPermissions", thinkingByModel: { sonnet: "high" } };
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: {
+      provider: "codex",
+      model: "gpt-5.3-codex",
+      modeId: "full-access",
+      thinkingOptionId: "low",
     },
+    preferences: { providerPreferences: { claude: claudePrefs } },
+    allowedProviderMap: bothProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([
+      ["codex", null],
+      ["claude", claudeModels],
+    ]),
   };
-
-  it("opens Opus 5.5 / Medium / Auto, not Opus 5 / High / Always Ask", () => {
-    const resolved = resolveFormState(
-      undefined,
-      STALE,
-      CLAUDE_MODELS,
-      INITIAL_USER_MODIFIED,
-      makeState({ provider: "claude" }).form,
-      realClaudeMap,
-    );
-    // "" is the follow-the-host value for both: nothing was chosen, so nothing is submitted.
-    expect(resolved.model).toBe("");
-    expect(resolved.thinkingOptionId).toBe("");
-    // Auto, from the adapter's own defaultModeId, because the saved "default" carries no mark.
-    expect(resolved.modeId).toBe("auto");
-    // And what the user sees and sends: the host's default model, at that model's own default effort.
-    expect(composed(resolved)).toEqual({
-      modelId: "claude-opus-5-5",
-      thinkingOptionId: "medium",
-    });
+  const pending = resolveAgentForm(makeState(), inputs);
+  const switched = resolveAgentForm(pending, {
+    type: "SET_PROVIDER_AND_MODEL_FROM_USER",
+    provider: "claude",
+    modelId: "sonnet",
+    providerDef: TEST_CLAUDE_DEFINITION,
+    providerModels: claudeModels,
+    providerPrefs: claudePrefs,
   });
-
-  it("still honours every one of them when the user did choose it", () => {
-    const chosen: FormPreferences = {
-      provider: "claude",
-      providerPreferences: {
-        claude: {
-          model: "claude-opus-5",
-          modelChosenByUser: true,
-          mode: "default",
-          modeChosenByUser: true,
-          thinkingByModel: { "claude-opus-5": "high" },
-          thinkingChosenByModel: { "claude-opus-5": true },
-        },
-      },
-    };
-    const resolved = resolveFormState(
-      undefined,
-      chosen,
-      CLAUDE_MODELS,
-      INITIAL_USER_MODIFIED,
-      makeState({ provider: "claude" }).form,
-      realClaudeMap,
-    );
-    expect(resolved.model).toBe("claude-opus-5");
-    expect(resolved.modeId).toBe("default");
-    expect(resolved.thinkingOptionId).toBe("high");
+  expect(switched.form).toMatchObject({
+    provider: "claude",
+    model: "sonnet",
+    modeId: "bypassPermissions",
+    thinkingOptionId: "high",
   });
+  expect(resolveAgentForm(switched, inputs).form).toEqual(switched.form);
+});
 
-  it("marks each axis independently", () => {
-    // A user who picked only the mode keeps the mode and follows the host for the rest. Asserted because
-    // a marker implemented as one flag for the whole record would pass the two tests above and fail here.
-    const modeOnly: FormPreferences = {
-      provider: "claude",
-      providerPreferences: {
-        claude: {
-          model: "claude-opus-5",
-          mode: "plan",
-          modeChosenByUser: true,
-          thinkingByModel: { "claude-opus-5": "high" },
-        },
-      },
-    };
-    const resolved = resolveFormState(
-      undefined,
-      modeOnly,
-      CLAUDE_MODELS,
-      INITIAL_USER_MODIFIED,
-      makeState({ provider: "claude" }).form,
-      realClaudeMap,
-    );
-    expect(resolved.modeId).toBe("plan");
-    expect(resolved.model).toBe("");
-    expect(composed(resolved)).toEqual({
-      modelId: "claude-opus-5-5",
-      thinkingOptionId: "medium",
-    });
+it("keeps a new model's thinking preference when pending fork defaults finish resolving", () => {
+  const models: AgentModelDefinition[] = [
+    ...CODEX_MODELS,
+    { ...CODEX_MODELS[0], id: "next-model", defaultThinkingOptionId: "low" },
+  ];
+  const preferences = {
+    providerPreferences: { codex: { thinkingByModel: { "next-model": "xhigh" } } },
+  };
+  const inputs = {
+    type: "INPUTS_CHANGED" as const,
+    serverId: "host",
+    isVisible: true,
+    isCreateFlow: true,
+    isPreferencesLoading: false,
+    hasSnapshot: true,
+    initialValues: { provider: "codex", model: "gpt-5.3-codex", thinkingOptionId: "low" },
+    preferences,
+    allowedProviderMap: codexProviderMap,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", null]]),
+  };
+  const pending = resolveAgentForm(makeState(), inputs);
+  const edited = resolveAgentForm(pending, {
+    type: "SET_MODEL_FROM_USER",
+    modelId: "next-model",
+    availableModels: models,
+    providerPrefs: preferences.providerPreferences.codex,
   });
+  expect(edited.form.thinkingOptionId).toBe("xhigh");
+  const ready = resolveAgentForm(edited, {
+    ...inputs,
+    providerModelsByProvider: makeProviderModelsByProvider([["codex", models]]),
+  });
+  expect(ready.form).toEqual(edited.form);
+});
+
+it("preserves saved thinking when a legacy default-model fork resolves", () => {
+  const resolved = resolveFormState(
+    { provider: "codex", model: "default", thinkingOptionId: "low" },
+    { providerPreferences: { codex: { thinkingByModel: { "gpt-5.3-codex": "xhigh" } } } },
+    CODEX_MODELS,
+    INITIAL_USER_MODIFIED,
+    makeState().form,
+    codexProviderMap,
+  );
+  expect(resolved.model).toBe("gpt-5.3-codex");
+  expect(resolved.thinkingOptionId).toBe("low");
 });

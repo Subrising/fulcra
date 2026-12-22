@@ -22,7 +22,7 @@ import {
 
 interface WorkspaceViewInput {
   isCompact: boolean;
-  workspaceKey: string | null;
+  workspaceKey: string;
   supportsPaneSplits?: boolean;
 }
 
@@ -67,7 +67,6 @@ export function openComposerChanges(input: OpenWorkspaceChangesInput): string | 
 
 /** Opens the workspace pull request at its semantic destination. */
 export function openWorkspacePullRequest(input: OpenWorkspacePullRequestInput): string | null {
-  if (!input.workspaceKey) return null;
   let tabId: string | null;
   if (supportingViewsBelongInExplorer(input) || input.destination === "explorer") {
     const store = useWorkspaceLayoutStore.getState();
@@ -91,10 +90,9 @@ export function openWorkspacePullRequest(input: OpenWorkspacePullRequestInput): 
 
 /** Adds a detected desktop PR once without revealing or selecting its destination. */
 export function autoOpenWorkspacePullRequest(input: {
-  workspaceKey: string | null;
+  workspaceKey: string;
   destination: PullRequestOpenLocation;
 }): string | null {
-  if (!input.workspaceKey) return null;
   const workspaceKey = input.workspaceKey;
   const store = useWorkspaceLayoutStore.getState();
   return store.autoOpenPullRequestTab(workspaceKey, () => {
@@ -130,18 +128,5 @@ export function autoOpenWorkspacePullRequest(input: {
       placement: paneId ? { mode: "prefer", paneId } : undefined,
       insertionPosition: changes ? { afterTabId: changes.tabId } : undefined,
     };
-  });
-}
-
-/** Repeated opens focus Context wherever the user placed it; only a new tab opens beside. */
-export function openWorkspaceContext(input: WorkspaceViewInput): string | null {
-  if (supportingViewsBelongInExplorer(input)) {
-    openExplorerView(input, "context");
-    return null;
-  }
-  return openWorkspaceTargetAtLocation({
-    workspaceKey: input.workspaceKey,
-    target: { kind: "context" },
-    location: "side",
   });
 }

@@ -14,7 +14,6 @@ import {
   createNodeWebSocketFactory,
   type NodeWebSocketFactory,
 } from "../support/helpers/node-ws-factory";
-import { assertTestHome } from "../../../../scripts/test-support/test-home.cjs";
 import { withDisabledE2ESpeechEnv } from "../support/helpers/speech-env";
 import {
   expectNewWorkspaceProjectSelected,
@@ -238,7 +237,6 @@ async function startRestartDaemon(input: {
     return startRestartDaemon(input);
   }
 
-  assertTestHome(input.paseoHome, "the restart e2e daemon");
   const serverDir = path.resolve(__dirname, "../../../server");
   const child = spawnTsx("scripts/supervisor-entrypoint.ts", ["--dev"], {
     cwd: serverDir,
@@ -406,7 +404,7 @@ async function fetchWorkspaceStatuses(
 }
 
 test.describe("Workspace model restart regressions", () => {
-  test("browser-created same-cwd workspace preserves settled legacy agent status and migrated tab ownership", async ({
+  test("browser-created same-cwd workspace preserves repaired restart status and migrated tab ownership", async ({
     page,
     baseURL,
   }) => {
@@ -425,7 +423,7 @@ test.describe("Workspace model restart regressions", () => {
         .toMatchObject({
           id: LEGACY_AGENT_ID,
           workspaceId: seeded.workspaceA,
-          status: "idle",
+          status: "closed",
         });
 
       await expect
@@ -482,10 +480,6 @@ test.describe("Workspace model restart regressions", () => {
           [seeded.workspaceB]: "done",
           [createdWorkspaceId]: "done",
         });
-
-      // A persisted running flag without a live provider handle settles on startup. Ownership must not move.
-      const workspaceStatuses = await fetchWorkspaceStatuses(client, [seeded.workspaceA]);
-      expect(workspaceStatuses[seeded.workspaceA]).toBe("done");
 
       await expectWorkspaceRowDoesNotShowIndicator(page, {
         serverId,

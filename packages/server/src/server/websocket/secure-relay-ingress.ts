@@ -8,6 +8,9 @@
  * `relay-transport.ts`; credentials and authorization live in admission.
  */
 import { EventEmitter } from "node:events";
+import { createDaemonChannel as openExistingDevice } from "@getpaseo/relay/existing-devices";
+import { existingDeviceAdmission } from "./existing-device.js";
+import type { SessionAdmission } from "../websocket-server.js";
 import type pino from "pino";
 import {
   openDaemonSecureChannel,
@@ -30,11 +33,13 @@ export interface RelayIngressSocket {
 }
 
 export interface SecuredRelaySocket {
+  admission?: SessionAdmission;
   socket: EncryptedRelaySocket;
   securityMode: SecurityMode;
 }
 
 export interface SecureRelayIngressOptions {
+  existingDevices?: { home: string; serverId: string };
   daemonKeyPair: KeyPair;
   logger: pino.Logger;
   /**
@@ -63,41 +68,139 @@ export async function admitSecuredRelaySocket(
   }, HANDSHAKE_TIMEOUT_MS);
   try {
     const relayTransport = createRelayTransportAdapter(socket, logger);
-    const emitter = new EventEmitter();
-    const pendingMessages: Array<string | ArrayBuffer> = [];
-    let attached = false;
-    const emitMessage = (data: string | ArrayBuffer) => {
-      if (attached) {
-        emitter.emit("message", data);
-        return;
-      }
-      pendingMessages.push(data);
-    };
-    const channel = await openDaemonSecureChannel(relayTransport, {
-      daemonKeyPair: options.daemonKeyPair,
-      minimumMode: () => (options.requireProtectedMode() ? "protected" : "legacy"),
-      events: {
-        onmessage: emitMessage,
-        onclose: (code, reason) => emitter.emit("close", code, reason),
-        onerror: (error) => {
-          logger.warn({ err: error }, "relay_e2ee_error");
-          emitter.emit("error", error);
-        },
-      },
-    });
-    clearTimeout(handshakeTimeout);
-    const encryptedSocket = createEncryptedRelaySocket({
-      channel,
-      emitter,
-      getTransportBufferedAmount: () => socket.bufferedAmount,
-      terminateTransport: () => socket.terminate(),
-    });
-    await attach({ socket: encryptedSocket, securityMode: channel.securityMode() });
-    attached = true;
-    for (const message of pendingMessages) {
-      emitter.emit("message", message);
+    // Select a protocol only once. Never retry a failed protected handshake on the old path.
+    if (options.existingDevices) {
+      return await new Promise<void>((resolve, reject) => {
+        relayTransport.onclose = () => reject(new Error("Relay closed before hello"));
+        relayTransport.onerror = () => reject(new Error("Relay failed before hello"));
+        relayTransport.onmessage = (first) => {
+          relayTransport.onmessage = null;
+          let v3 = false;
+          if (typeof first.data === "string" && !first.isBinary) {
+            try {
+              const hello = JSON.parse(first.data);
+              v3 = hello?.type === "e2ee_hello" && hello.v === 3 && !("protected" in hello);
+            } catch {
+              // Normal relay validation handles malformed input.
+            }
+          }
+          const opened = v3 ? admitExisting() : admitUpstream();
+          void opened.then(resolve, reject);
+          // Both channel constructors install the receiver before their first await.
+          const consumer = (relayTransport as RelayTransport).onmessage;
+          consumer?.(first);
+        };
+      });
     }
-    pendingMessages.length = 0;
+    await admitUpstream();
+
+    async function admitExisting() {
+      const legacy = options.existingDevices!;
+      const emitter = new EventEmitter();
+      const pending: (string | ArrayBuffer)[] = [];
+      let attached = false;
+      let stopped = false;
+      let accept!: () => void;
+      let refuse!: () => void;
+      const received = new Promise<void>((resolve, reject) => {
+        accept = resolve;
+        refuse = () => {
+          stopped = true;
+          reject(new Error("Device refused"));
+        };
+      });
+      // A close can arrive before the channel promise settles.
+      void received.catch(() => {});
+      try {
+        const channel = await openExistingDevice(
+          relayTransport,
+          options.daemonKeyPair,
+          {
+            onmessage: (data) => {
+              if (stopped) return;
+              if (attached) return void emitter.emit("message", data);
+              if (pending.length >= 16) return refuse();
+              pending.push(data);
+              accept();
+            },
+            onclose: (code) => {
+              refuse();
+              emitter.emit("close", code, "Device disconnected");
+            },
+            onerror: () => {
+              refuse();
+              socket.terminate();
+            },
+          },
+          legacy.serverId,
+        );
+        // Only a decrypted application hello proves possession. Never accept pairing claims.
+        await received;
+        const first = pending[0];
+        if (
+          stopped ||
+          typeof first !== "string" ||
+          JSON.parse(first)?.type !== "hello" ||
+          !channel.devicePublicKeyB64 ||
+          socket.readyState !== 1
+        )
+          throw new Error("Device refused");
+        const admission = existingDeviceAdmission(legacy.home, channel.devicePublicKeyB64);
+        const encrypted = createEncryptedRelaySocket({
+          channel,
+          emitter,
+          getTransportBufferedAmount: () => socket.bufferedAmount,
+          terminateTransport: () => socket.terminate(),
+        });
+        await attach({ socket: encrypted, securityMode: "legacy", admission });
+        if (stopped) throw new Error("Device disconnected");
+        logger.info("fulcra_existing_device_admitted");
+        attached = true;
+        for (const message of pending.splice(0)) emitter.emit("message", message);
+      } catch {
+        stopped = true;
+        logger.warn("fulcra_existing_device_refused");
+        socket.close(4403, "Device refused");
+      }
+    }
+
+    async function admitUpstream() {
+      const emitter = new EventEmitter();
+      const pendingMessages: Array<string | ArrayBuffer> = [];
+      let attached = false;
+      const emitMessage = (data: string | ArrayBuffer) => {
+        if (attached) {
+          emitter.emit("message", data);
+          return;
+        }
+        pendingMessages.push(data);
+      };
+      const channel = await openDaemonSecureChannel(relayTransport, {
+        daemonKeyPair: options.daemonKeyPair,
+        minimumMode: () => (options.requireProtectedMode() ? "protected" : "legacy"),
+        events: {
+          onmessage: emitMessage,
+          onclose: (code, reason) => emitter.emit("close", code, reason),
+          onerror: (error) => {
+            logger.warn({ err: error }, "relay_e2ee_error");
+            emitter.emit("error", error);
+          },
+        },
+      });
+      clearTimeout(handshakeTimeout);
+      const encryptedSocket = createEncryptedRelaySocket({
+        channel,
+        emitter,
+        getTransportBufferedAmount: () => socket.bufferedAmount,
+        terminateTransport: () => socket.terminate(),
+      });
+      await attach({ socket: encryptedSocket, securityMode: channel.securityMode() });
+      attached = true;
+      for (const message of pendingMessages) {
+        emitter.emit("message", message);
+      }
+      pendingMessages.length = 0;
+    }
   } catch (error) {
     if (error instanceof SecureChannelRejectedError) {
       logger.warn({ reason: error.message }, "relay_e2ee_handshake_rejected");

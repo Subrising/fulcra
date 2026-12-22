@@ -48,7 +48,8 @@ afterEach(() => {
   process.env.PATH = originalEnv.PATH;
   process.env.PATHEXT = originalEnv.PATHEXT;
   for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
+    // Windows can briefly retain a lock on the copied executable after its probe exits.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -98,28 +99,6 @@ describe("default provider availability", () => {
         process.env.LOCALAPPDATA = originalLocalAppData;
       }
     }
-  });
-
-  // X2: which REAL providers store their default mode at creation. Claude must (a mode-less Claude session is
-  // stuck in Always Ask). Codex now does too (update-7 W3, the owner's 01:29Z instruction: every new Codex session
-  // defaults to full-access, or the host's Fulcra Settings choice) instead of deferring to the user's Codex config.
-  test("X2: Claude and Codex both store their default mode at creation", () => {
-    expect(new ClaudeAgentClient({ logger: createTestLogger() }).persistsDefaultModeOnCreate).toBe(
-      true,
-    );
-    expect(new CodexAppServerAgentClient(createTestLogger()).persistsDefaultModeOnCreate).toBe(
-      true,
-    );
-  });
-
-  // X4: the same split for the thinking option. Codex without one defers reasoning effort to the user's config.
-  test("X4: Claude opts in to storing its model's default thinking option at creation, and Codex does not", () => {
-    expect(
-      new ClaudeAgentClient({ logger: createTestLogger() }).persistsDefaultThinkingOnCreate,
-    ).toBe(true);
-    expect(
-      new CodexAppServerAgentClient(createTestLogger()).persistsDefaultThinkingOnCreate,
-    ).toBeUndefined();
   });
 
   test("Claude reports unavailable when the default command cannot be resolved", async () => {

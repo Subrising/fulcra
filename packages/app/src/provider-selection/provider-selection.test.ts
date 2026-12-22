@@ -7,8 +7,8 @@ import {
   buildProviderSelectorProviders,
   buildSelectableProviderSelectorProviders,
   buildSelectedTriggerLabel,
+  buildSelectorProvider,
   filterAndRankModelRows,
-  getProviderModelRows,
   matchesModelSearch,
   resolveEffectiveComposerModeId,
   resolveSelectedModelLabel,
@@ -22,7 +22,7 @@ describe("combined model selector data", () => {
         snapshotEntry({ provider: "waiting", status: "loading", models: [] }),
         snapshotEntry({ provider: "codex", status: "ready", models: [codexModel] }),
       ],
-      false,
+      { isConnected: false, selectedProvider: null },
     );
     expect(providers[0].modelSelection).toEqual({
       kind: "error",
@@ -55,13 +55,16 @@ describe("combined model selector data", () => {
 
   it("builds selector providers from ready enabled snapshot entries", () => {
     expect(
-      buildSelectableProviderSelectorProviders([
-        snapshotEntry({
-          provider: "codex",
-          label: "Codex",
-          models: [codexModel],
-        }),
-      ]),
+      buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({
+            provider: "codex",
+            label: "Codex",
+            models: [codexModel],
+          }),
+        ],
+        { selectedProvider: null },
+      ),
     ).toEqual([
       {
         id: "codex",
@@ -92,9 +95,10 @@ describe("combined model selector data", () => {
       isSelectable: false,
     };
 
-    const [provider] = buildSelectableProviderSelectorProviders([
-      snapshotEntry({ provider: "codex", models: [codexModel, compatibilityModel] }),
-    ]);
+    const [provider] = buildSelectableProviderSelectorProviders(
+      [snapshotEntry({ provider: "codex", models: [codexModel, compatibilityModel] })],
+      { selectedProvider: null },
+    );
 
     expect(provider?.modelSelection).toMatchObject({
       kind: "models",
@@ -104,13 +108,16 @@ describe("combined model selector data", () => {
 
   it("synthesizes a default model row for ready enabled providers without explicit models", () => {
     expect(
-      buildSelectableProviderSelectorProviders([
-        snapshotEntry({
-          provider: "codewhale",
-          label: "CodeWhale",
-          models: [],
-        }),
-      ]),
+      buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({
+            provider: "codewhale",
+            label: "CodeWhale",
+            models: [],
+          }),
+        ],
+        { selectedProvider: null },
+      ),
     ).toEqual([
       {
         id: "codewhale",
@@ -135,33 +142,34 @@ describe("combined model selector data", () => {
 
   it("excludes disabled providers from selector data", () => {
     expect(
-      buildSelectableProviderSelectorProviders([
-        snapshotEntry({
-          provider: "codewhale",
-          label: "CodeWhale",
-          enabled: false,
-          models: [],
-        }),
-      ]),
+      buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({
+            provider: "codewhale",
+            label: "CodeWhale",
+            enabled: false,
+            models: [],
+          }),
+        ],
+        { selectedProvider: null },
+      ),
     ).toEqual([]);
   });
 
   it("surfaces non-ready providers with their state-specific selection", () => {
     expect(
-      buildSelectableProviderSelectorProviders([
-        snapshotEntry({ provider: "loading-provider", status: "loading", models: [] }),
-        snapshotEntry({
-          provider: "error-provider",
-          status: "error",
-          error: "boom",
-          models: [],
-        }),
-        snapshotEntry({
-          provider: "unavailable-provider",
-          status: "unavailable",
-          models: [],
-        }),
-      ]),
+      buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({ provider: "loading-provider", status: "loading", models: [] }),
+          snapshotEntry({
+            provider: "error-provider",
+            status: "error",
+            error: "boom",
+            models: [],
+          }),
+        ],
+        { selectedProvider: null },
+      ),
     ).toEqual([
       {
         id: "loading-provider",
@@ -173,78 +181,43 @@ describe("combined model selector data", () => {
         label: "error-provider",
         modelSelection: { kind: "error", message: "boom" },
       },
-      {
-        id: "unavailable-provider",
-        label: "unavailable-provider",
-        modelSelection: { kind: "unavailable" },
-      },
     ]);
   });
 
-  // APP2: a CLI that is not installed is not an error; an installed CLI that fails still is.
-  it("marks a provider whose CLI is not installed as unavailable, not as an error", () => {
-    const [copilot] = buildSelectableProviderSelectorProviders([
-      snapshotEntry({ provider: "copilot", label: "Copilot", status: "unavailable", models: [] }),
-    ]);
-
-    expect(copilot?.modelSelection).toEqual({ kind: "unavailable" });
-  });
-
-  it("keeps an installed provider's failure as an error with its message", () => {
-    const [codex, claude] = buildSelectableProviderSelectorProviders([
-      snapshotEntry({
-        provider: "codex",
-        status: "error",
-        error: "codex app-server exited (1)",
-        models: [],
-      }),
-      snapshotEntry({
-        provider: "claude",
-        status: "unavailable",
-        error: "auth check failed",
-        models: [],
-      }),
-    ]);
-
-    expect(codex?.modelSelection).toEqual({
-      kind: "error",
-      message: "codex app-server exited (1)",
-    });
-    // An unavailable status that carries an error is still shown as that error.
-    expect(claude?.modelSelection).toEqual({ kind: "error", message: "auth check failed" });
-  });
-
-  it("lists not-installed providers last, keeping the host's order otherwise", () => {
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({ provider: "claude", models: [codexModel] }),
-      snapshotEntry({ provider: "copilot", status: "unavailable", models: [] }),
-      snapshotEntry({ provider: "codex", models: [codexModel] }),
-      snapshotEntry({ provider: "opencode", status: "unavailable", models: [] }),
-      snapshotEntry({ provider: "broken", status: "error", error: "boom", models: [] }),
-    ]);
-
-    expect(providers.map((provider) => provider.id)).toEqual([
-      "claude",
-      "codex",
-      "broken",
-      "copilot",
-      "opencode",
-    ]);
-  });
-
-  it("labels a selected not-installed provider as unavailable rather than as an error", () => {
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({ provider: "copilot", status: "unavailable", models: [] }),
-    ]);
-
+  it("leaves out enabled providers that are not installed", () => {
     expect(
-      resolveSelectedModelLabel({
-        providers,
-        selectedProvider: "copilot",
-        selectedModel: "",
-        isLoading: false,
-      }),
-    ).toBe(i18n.t("providerSelection.unavailable"));
+      buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({ provider: "codex", label: "Codex" }),
+          snapshotEntry({ provider: "gemini", status: "unavailable", models: [] }),
+        ],
+        { selectedProvider: null },
+      ).map((provider) => provider.id),
+    ).toEqual(["codex"]);
+  });
+
+  it("keeps a saved choice whose provider is not installed, labelled Unavailable", () => {
+    const providers = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({ provider: "codex", label: "Codex" }),
+        snapshotEntry({ provider: "gemini", status: "unavailable", models: [] }),
+      ],
+      { selectedProvider: "gemini" },
+    );
+    expect(providers.map((provider) => provider.id)).toEqual(["codex", "gemini"]);
+    expect(providers[1].modelSelection).toEqual({ kind: "error", message: "Unavailable" });
+  });
+
+  it("keeps an agent's own provider in its selector when that provider is not installed", () => {
+    expect(
+      buildSelectorProvider(
+        snapshotEntry({ provider: "gemini", status: "unavailable", models: [] }),
+      ),
+    ).toEqual({
+      id: "gemini",
+      label: "gemini",
+      modelSelection: { kind: "error", message: "Unavailable" },
+    });
   });
 
   it("builds selector providers from an already-curated provider list", () => {
@@ -345,18 +318,21 @@ describe("combined model selector data", () => {
   });
 
   it("resolves selected labels from explicit provider model-selection state", () => {
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({
-        provider: "codex",
-        label: "Codex",
-        models: [codexModel],
-      }),
-      snapshotEntry({
-        provider: "codewhale",
-        label: "CodeWhale",
-        models: [],
-      }),
-    ]);
+    const providers = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({
+          provider: "codex",
+          label: "Codex",
+          models: [codexModel],
+        }),
+        snapshotEntry({
+          provider: "codewhale",
+          label: "CodeWhale",
+          models: [],
+        }),
+      ],
+      { selectedProvider: null },
+    );
 
     expect(
       resolveSelectedModelLabel({
@@ -396,13 +372,16 @@ describe("combined model selector data", () => {
   });
 
   it("keeps a stored selected model visible when current snapshot rows no longer offer it", () => {
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({
-        provider: "codex",
-        label: "Codex",
-        models: [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4", isDefault: true }],
-      }),
-    ]);
+    const providers = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({
+          provider: "codex",
+          label: "Codex",
+          models: [{ provider: "codex", id: "gpt-5.4", label: "GPT-5.4", isDefault: true }],
+        }),
+      ],
+      { selectedProvider: null },
+    );
 
     expect(
       resolveSelectedModelLabel({
@@ -415,15 +394,18 @@ describe("combined model selector data", () => {
   });
 
   it("keeps provider snapshot errors visible in the selected trigger label", () => {
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({
-        provider: "opencode",
-        label: "OpenCode",
-        status: "error",
-        error: "OpenCode app.agents timed out after 10s",
-        models: [],
-      }),
-    ]);
+    const providers = buildSelectableProviderSelectorProviders(
+      [
+        snapshotEntry({
+          provider: "opencode",
+          label: "OpenCode",
+          status: "error",
+          error: "OpenCode app.agents timed out after 10s",
+          models: [],
+        }),
+      ],
+      { selectedProvider: null },
+    );
 
     expect(
       resolveSelectedModelLabel({
@@ -433,77 +415,6 @@ describe("combined model selector data", () => {
         isLoading: false,
       }),
     ).toBe("Error");
-  });
-
-  it("retains known same-key models, the real failure and original fetchedAt without changing the selected model", () => {
-    const fetchedAt = "2026-01-01T00:00:00.000Z";
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({
-        provider: "codex",
-        label: "Codex",
-        status: "error",
-        error: "Model discovery timed out",
-        fetchedAt,
-        models: [codexModel],
-      }),
-    ]);
-    expect(providers[0].modelSelection).toEqual({
-      kind: "models",
-      rows: [
-        {
-          favoriteKey: "codex:gpt-5.4",
-          provider: "codex",
-          providerLabel: "Codex",
-          modelId: "gpt-5.4",
-          modelLabel: "GPT-5.4",
-          description: "gpt-5.4",
-          isDefault: undefined,
-        },
-      ],
-      warning: { message: "Model discovery timed out", fetchedAt },
-    });
-    expect(
-      resolveSelectedModelLabel({
-        providers,
-        selectedProvider: "codex",
-        selectedModel: "gpt-5.4",
-        isLoading: false,
-      }),
-    ).toBe("GPT-5.4");
-    expect(getProviderModelRows(providers[0]).map((row) => row.modelId)).toEqual(["gpt-5.4"]);
-  });
-
-  it("clears the warning only when a subsequent ready snapshot succeeds", () => {
-    const failed = snapshotEntry({
-      provider: "codex",
-      status: "error",
-      error: "Timeout",
-      models: [codexModel],
-    });
-    const stale = buildSelectableProviderSelectorProviders([failed]);
-    expect(stale[0].modelSelection).toMatchObject({
-      kind: "models",
-      warning: { message: "Timeout" },
-    });
-    expect(stale[0].modelSelection).not.toHaveProperty("warning.fetchedAt");
-    const ready = buildSelectableProviderSelectorProviders([
-      { ...failed, status: "ready", error: undefined },
-    ]);
-    expect(ready[0].modelSelection).not.toHaveProperty("warning");
-    expect(getProviderModelRows(ready[0])).toEqual(getProviderModelRows(stale[0]));
-  });
-
-  it("does not invent a synthetic default or select compatibility-only rows after a failed snapshot", () => {
-    const providers = buildSelectableProviderSelectorProviders([
-      snapshotEntry({
-        provider: "codex",
-        status: "error",
-        error: "Timeout",
-        models: [{ ...codexModel, isSelectable: false }],
-      }),
-    ]);
-    expect(providers[0].modelSelection).toEqual({ kind: "error", message: "Timeout" });
-    expect(getProviderModelRows(providers[0])).toEqual([]);
   });
 
   it("returns observable submission readiness reasons", () => {
@@ -548,29 +459,30 @@ describe("combined model selector data", () => {
   it("uses the active app language for utility labels", async () => {
     await i18n.changeLanguage("zh-CN");
     try {
-      const providers = buildSelectableProviderSelectorProviders([
-        snapshotEntry({
-          provider: "deepseek-tui",
-          label: "DeepSeek TUI",
-          models: [],
-        }),
-        snapshotEntry({
-          provider: "unavailable-provider",
-          status: "unavailable",
-          models: [],
-        }),
-      ]);
+      const providers = buildSelectableProviderSelectorProviders(
+        [
+          snapshotEntry({
+            provider: "deepseek-tui",
+            label: "DeepSeek TUI",
+            models: [],
+          }),
+        ],
+        { selectedProvider: null },
+      );
 
       expect(getAllModelLabels(providers)).toContain("默认");
-      expect(providers[1]?.modelSelection).toEqual({ kind: "unavailable" });
       expect(
-        resolveSelectedModelLabel({
-          providers,
-          selectedProvider: "unavailable-provider",
-          selectedModel: "",
-          isLoading: false,
-        }),
-      ).toBe("不可用");
+        buildSelectorProvider(
+          snapshotEntry({
+            provider: "unavailable-provider",
+            status: "unavailable",
+            models: [],
+          }),
+        ).modelSelection,
+      ).toEqual({
+        kind: "error",
+        message: "不可用",
+      });
       expect(
         resolveSubmissionReadiness({
           text: "",
@@ -586,7 +498,7 @@ describe("combined model selector data", () => {
           workspaceDirectory: "/repo",
           isConnected: true,
         }),
-      ).toEqual({ ok: false, reason: "初始 prompt 必填" });
+      ).toEqual({ ok: false, reason: "初始提示词必填" });
     } finally {
       await i18n.changeLanguage("en");
     }

@@ -1,6 +1,3 @@
-import { deferredCommandPayload as commandPayload } from "./trusted-operation.js";
-import type { TrustedOperationHandle } from "../plugins/trusted.js";
-import type { TrustedPayloadV11 } from "@getpaseo/protocol/trusted-input";
 import type { Logger } from "pino";
 
 import {
@@ -9,36 +6,19 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
-import { SEAT_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { AgentProviderNotice } from "./agent-sdk-types.js";
+import type { AgentProvider, AgentProviderNotice } from "./agent-sdk-types.js";
 
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
 
 export interface LifecycleAgentManager {
-  withInput<T>(
-    agentId: string,
-    kind: import("@getpaseo/plugin/server").TrustedInputKind,
-    messageId: string | undefined,
-    operation: (handle?: TrustedOperationHandle) => T,
-    payload?: TrustedPayloadV11 | (() => TrustedPayloadV11),
-    handle?: TrustedOperationHandle,
-  ): T;
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
   hasInFlightRun(agentId: string): boolean;
-  cancelAgentRun(
+  cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult>;
+  archiveAgentForClient(
     agentId: string,
-    handle?: TrustedOperationHandle,
-  ): Promise<AgentRunCancellationResult>;
-  clearAgentAttention(agentId: string): Promise<void>;
-  preflightArchiveDescendants(agentId: string): Promise<void>;
-  archiveAgent(agentId: string, handle?: TrustedOperationHandle): Promise<{ archivedAt: string }>;
-  archiveSnapshot(
-    agentId: string,
-    archivedAt: string,
-    handle?: TrustedOperationHandle,
-  ): Promise<StoredAgentRecord>;
-  closeAgent(agentId: string, handle?: TrustedOperationHandle): Promise<void>;
-  assertWorkCloseAllowed?(agentId: string): Promise<void>;
+    options?: { actorAgentId?: string },
+  ): Promise<{ archivedAt: string }>;
+  closeAgent(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -46,7 +26,11 @@ export interface LifecycleAgentManager {
     previousParentAgentId: string | null;
   }>;
   notifyAgentState(agentId: string): void;
-  setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null>;
+  setAgentMode(
+    agentId: string,
+    modeId: string,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<AgentProviderNotice | null>;
   updateAgentMetadata(
     agentId: string,
     updates: {
@@ -59,12 +43,6 @@ export interface LifecycleAgentManager {
 export interface LifecycleAgentStorage {
   get(agentId: string): Promise<StoredAgentRecord | null>;
   upsert(record: StoredAgentRecord): Promise<void>;
-  // Orca R3b. Optional so every existing storage double keeps compiling; AgentStorage implements it.
-  normalizeInterruptedTurn?(
-    agentId: string,
-    marker: { detectedAt: string; bootId: string | null },
-    stillUnloaded: () => boolean,
-  ): Promise<StoredAgentRecord | null>;
 }
 
 export interface AgentLifecycleCommandDependencies {
@@ -73,59 +51,19 @@ export interface AgentLifecycleCommandDependencies {
   logger: Logger;
 }
 
-export interface CancelAgentRunResult {
-  agent: LifecycleAgentSnapshot;
-  cancelled: boolean;
-}
-
-interface RequestedAgentRunCancellation extends CancelAgentRunResult {
-  cancellation: AgentRunCancellationResult;
-}
-
-type CancellationDependencies = Pick<AgentLifecycleCommandDependencies, "agentManager" | "logger"> &
-  Partial<Pick<AgentLifecycleCommandDependencies, "agentStorage">>;
-
-// Orca R3b (review F2). Only the explicit stop command may normalise an unloaded agent's stored record: that is the
-// path the admission patch guards as human input (its anchor is cancelAgentRunCommand's first line). Every other
-// caller -- archiveAgentCommand today -- gets the old behaviour whatever its dependencies carry.
-interface CancellationOptions {
-  readonly operationHandle?: TrustedOperationHandle;
-  readonly normalizeUnloadedStoredTurn?: true;
-}
-
-async function requestAgentRunCancellation(
-  dependencies: CancellationDependencies,
+export async function cancelAgentRunCommand(
+  dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  options: CancellationOptions = {},
-): Promise<RequestedAgentRunCancellation> {
-  const { agentManager, logger } = dependencies;
+): Promise<{ cancelled: boolean }> {
+  const { agentManager, agentStorage, logger } = dependencies;
   const agent = agentManager.getAgent(agentId);
   if (!agent) {
-    // Orca R3b. An agent no process has loaded runs no turn. A stored running/initializing record for it is a
-    // dead turn: stop normalises it to idle (with the interruption marker) and reports not_running, instead of
-    // failing with "not found" and leaving the stored status running forever.
-    const stored = options.normalizeUnloadedStoredTurn
-      ? await dependencies.agentStorage?.get(agentId)
-      : null;
-    if (stored && dependencies.agentStorage?.normalizeInterruptedTurn) {
-      const normalized = await dependencies.agentStorage.normalizeInterruptedTurn(
-        agentId,
-        { detectedAt: new Date().toISOString(), bootId: null },
-        () => agentManager.getAgent(agentId) === null,
-      );
-      const record = normalized ?? (await dependencies.agentStorage.get(agentId)) ?? stored;
-      logger.info(
-        { agentId, normalized: normalized !== null },
-        "cancelAgentRunCommand: agent not loaded; stored turn is not running",
-      );
-      return {
-        agent: { id: record.id, cwd: record.cwd, lifecycle: record.lastStatus },
-        cancelled: false,
-        cancellation: { status: "not_running" },
-      };
+    const record = await agentStorage.get(agentId);
+    if (!record) {
+      logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
+      throw new Error(`Agent ${agentId} not found`);
     }
-    logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
-    throw new Error(`Agent ${agentId} not found`);
+    return { cancelled: false };
   }
 
   const hasInFlightRun = agentManager.hasInFlightRun(agentId);
@@ -134,7 +72,7 @@ async function requestAgentRunCancellation(
       { agentId, lifecycle: agent.lifecycle, hasInFlightRun },
       "cancelAgentRunCommand: skipping because agent is not running",
     );
-    return { agent, cancelled: false, cancellation: { status: "not_running" } };
+    return { cancelled: false };
   }
 
   logger.debug(
@@ -142,44 +80,21 @@ async function requestAgentRunCancellation(
     "cancelAgentRunCommand: interrupting",
   );
   const startedAt = Date.now();
-  const cancellation = await agentManager.cancelAgentRun(agentId, options.operationHandle);
+  const cancellation = await agentManager.cancelAgentRun(agentId);
   logger.debug(
     { agentId, cancellation: cancellation.status, durationMs: Date.now() - startedAt },
     "cancelAgentRunCommand: cancelAgentRun completed",
   );
 
-  return {
-    agent,
-    cancelled: cancellation.status === "settled",
-    cancellation,
-  };
-}
+  if (cancellation.status === "refused") {
+    logger.warn(
+      { agentId },
+      "cancelAgentRunCommand: reported running but no active run was cancelled",
+    );
+    throw new AgentRunCancellationError(agentId, "stop");
+  }
 
-export async function cancelAgentRunCommand(
-  dependencies: CancellationDependencies,
-  agentId: string,
-): Promise<CancelAgentRunResult> {
-  return dependencies.agentManager.withInput(
-    agentId,
-    "cancel",
-    undefined,
-    async (operationHandle) => {
-      const result = await requestAgentRunCancellation(dependencies, agentId, {
-        normalizeUnloadedStoredTurn: true,
-        operationHandle,
-      });
-      if (result.cancellation.status === "refused") {
-        dependencies.logger.warn(
-          { agentId },
-          "cancelAgentRunCommand: reported running but no active run was cancelled",
-        );
-        throw new AgentRunCancellationError(agentId, "stop");
-      }
-
-      return { agent: result.agent, cancelled: result.cancelled };
-    },
-    commandPayload("cancel"),
-  );
+  return { cancelled: cancellation.status === "settled" };
 }
 
 export interface ArchiveAgentResult {
@@ -192,54 +107,22 @@ export interface ArchiveAgentResult {
 export async function archiveAgentCommand(
   dependencies: AgentLifecycleCommandDependencies,
   agentId: string,
-  handle?: TrustedOperationHandle,
+  options?: { actorAgentId?: string },
 ): Promise<ArchiveAgentResult> {
-  return dependencies.agentManager.withInput(
-    agentId,
-    "archive",
-    undefined,
-    async (operationHandle) => {
-      await dependencies.agentManager.preflightArchiveDescendants(agentId);
-      const liveAgent = dependencies.agentManager.getAgent(agentId);
-      let record: StoredAgentRecord | null;
-      if (liveAgent) {
-        await requestAgentRunCancellation(dependencies, agentId, { operationHandle });
-        await dependencies.agentManager.clearAgentAttention(agentId).catch(() => undefined);
-        const archived = await dependencies.agentManager.archiveAgent(agentId, operationHandle);
-        if (liveAgent.internal) {
-          return { agentId, archivedAt: archived.archivedAt, record: null };
-        }
-        record = await dependencies.agentStorage.get(agentId);
-      } else {
-        record = await archiveStoredAgent(dependencies, agentId, operationHandle);
-      }
-
-      if (!record) {
-        throw new Error(`Agent not found in storage after archive: ${agentId}`);
-      }
-      if (!record.archivedAt) {
-        throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
-      }
-
-      return {
-        agentId,
-        archivedAt: record.archivedAt,
-        record,
-      };
-    },
-    commandPayload("archive"),
-    handle,
-  );
+  const { archivedAt } = options?.actorAgentId
+    ? await dependencies.agentManager.archiveAgentForClient(agentId, {
+        actorAgentId: options.actorAgentId,
+      })
+    : await dependencies.agentManager.archiveAgentForClient(agentId);
+  const record = await dependencies.agentStorage.get(agentId);
+  return { agentId, archivedAt, record };
 }
 
 export async function closeAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   agentId: string,
-  handle?: TrustedOperationHandle,
 ): Promise<void> {
-  // FU-349: closing the session is not acceptance. Refuse before any effect when work is unapproved.
-  await dependencies.agentManager.assertWorkCloseAllowed?.(agentId);
-  await dependencies.agentManager.closeAgent(agentId, handle);
+  await dependencies.agentManager.closeAgent(agentId);
 }
 
 export interface UpdateAgentResult {
@@ -253,17 +136,10 @@ export async function updateAgentCommand(
     agentId: string;
     name?: string;
     labels?: Record<string, string>;
-    /** FULCRA(orchestration): only the controller writes the main assistant label, from its seat bindings. */
-    seatWriter?: boolean;
   },
 ): Promise<UpdateAgentResult> {
   const title = input.name?.trim();
   const labels = input.labels && Object.keys(input.labels).length > 0 ? input.labels : undefined;
-  if (labels && Object.hasOwn(labels, SEAT_LABEL) && !input.seatWriter)
-    return {
-      accepted: false,
-      error: `${SEAT_LABEL} follows the main assistant seat. Use "Make main assistant" in team setup.`,
-    };
 
   if (!title && !labels) {
     return {
@@ -306,26 +182,13 @@ export async function setAgentModeCommand(
   input: {
     agentId: string;
     modeId: string;
+    expectedProvider?: AgentProvider;
   },
 ): Promise<{ modeId: string; notice: AgentProviderNotice | null }> {
-  const notice = await dependencies.agentManager.setAgentMode(input.agentId, input.modeId);
+  const notice = await dependencies.agentManager.setAgentMode(
+    input.agentId,
+    input.modeId,
+    input.expectedProvider ? { expectedProvider: input.expectedProvider } : undefined,
+  );
   return { modeId: input.modeId, notice };
-}
-
-async function archiveStoredAgent(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
-  agentId: string,
-  operationHandle?: TrustedOperationHandle,
-): Promise<StoredAgentRecord> {
-  const existing = await dependencies.agentStorage.get(agentId);
-  if (!existing) {
-    throw new Error(`Agent not found: ${agentId}`);
-  }
-
-  if (existing.archivedAt) {
-    return existing;
-  }
-
-  const archivedAt = new Date().toISOString();
-  return dependencies.agentManager.archiveSnapshot(agentId, archivedAt, operationHandle);
 }

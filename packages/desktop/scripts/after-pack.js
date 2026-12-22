@@ -5,16 +5,7 @@ const { smokePackagedDesktopApp } = require("../e2e/packaged-app-smoke.js");
 
 const { installLinuxLauncher } = require("./linux-sandbox");
 
-// See after-sign.js: the packaged name comes from electron-builder, not from this package.json.
-function productFilename(context) {
-  const name = context.packager?.appInfo?.productFilename;
-  if (!name) {
-    throw new Error(
-      "electron-builder did not provide appInfo.productFilename to the afterPack hook",
-    );
-  }
-  return name;
-}
+const EXECUTABLE_NAME = "Fulcra";
 
 // electron-builder arch enum → Node.js arch string
 const ARCH_MAP = { 0: "ia32", 1: "x64", 2: "armv7l", 3: "arm64", 4: "universal" };
@@ -47,7 +38,7 @@ function pruneClaudeAgentSdk(nodeModules, platform, arch) {
   }
 
   // SDK ≥0.2.113 ships per-platform Claude Code binaries via optionalDependencies
-  // (~210 MB each). Paseo requires user-installed `claude` on PATH, matching how
+  // (~210 MB each). Fulcra requires user-installed `claude` on PATH, matching how
   // Codex/OpenCode are integrated, so drop every bundled copy.
   const anthropicDir = path.join(nodeModules, "@anthropic-ai");
   if (fs.existsSync(anthropicDir)) {
@@ -84,10 +75,10 @@ function pruneSharpLibvips(nodeModules, platform, arch) {
   }
 }
 
-function pruneNativeModules(appOutDir, platform, arch, productName) {
+function pruneNativeModules(appOutDir, platform, arch) {
   const resourcesDir =
     platform === "darwin"
-      ? path.join(appOutDir, `${productName}.app`, "Contents", "Resources")
+      ? path.join(appOutDir, `${EXECUTABLE_NAME}.app`, "Contents", "Resources")
       : path.join(appOutDir, "resources");
 
   const nodeModules = path.join(resourcesDir, "app.asar.unpacked", "node_modules");
@@ -123,12 +114,11 @@ function fmtMB(bytes) {
 exports.default = async function afterPack(context) {
   const platform = context.electronPlatformName;
   const arch = ARCH_MAP[context.arch] || process.arch;
-  const productName = productFilename(context);
 
-  pruneNativeModules(context.appOutDir, platform, arch, productName);
+  pruneNativeModules(context.appOutDir, platform, arch);
 
   if (platform === "linux") {
-    installLinuxLauncher(context.appOutDir, productName);
+    installLinuxLauncher(context.appOutDir);
   }
 
   if (platform === "linux" || platform === "win32") {
@@ -137,18 +127,17 @@ exports.default = async function afterPack(context) {
         `Skipping packaged-app smoke: build arch ${arch} differs from host ${process.arch}.`,
       );
     } else {
-      await smokeUnpackedAppIfRequested(context.appOutDir, productName);
+      await smokeUnpackedAppIfRequested(context.appOutDir);
     }
   }
 };
 
-async function smokeUnpackedAppIfRequested(appOutDir, productName) {
+async function smokeUnpackedAppIfRequested(appOutDir) {
   if (process.env.PASEO_DESKTOP_SMOKE !== "1") {
     return;
   }
 
   await smokePackagedDesktopApp({
     appPath: appOutDir,
-    executableName: productName,
   });
 }

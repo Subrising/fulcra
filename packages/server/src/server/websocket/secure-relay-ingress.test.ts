@@ -1,4 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createClientChannel as connectExisting } from "@getpaseo/relay/existing-devices";
 import pino from "pino";
 import {
   createClientChannel,
@@ -61,6 +65,102 @@ class FakeIngressSocket {
 
 const logger = pino({ level: "silent" });
 const allowLegacy = { requireProtectedMode: () => false };
+
+test.each(["existing", "removed", "unknown", "claim", "duplicate", "corrupt", "read-only"])(
+  "existing device compatibility with a copied registry (%s)",
+  async (mode) => {
+    const home = mkdtempSync(join(tmpdir(), "device-copy-"));
+    try {
+      const file = join(home, "paired-devices.json");
+      const deviceKeyPair = generateKeyPair();
+      const daemonKeyPair = generateKeyPair();
+      const device = {
+        deviceId: "dev_0123456789abcdef",
+        publicKeyB64: exportPublicKey(
+          (mode === "unknown" ? generateKeyPair() : deviceKeyPair).publicKey,
+        ),
+        name: "fixture",
+        createdAt: new Date().toISOString(),
+        lastSeenAt: null,
+        permissions: ["workspace.read", "workspace.write", "access.manage", "accounts.manage"],
+        readOnly: mode === "read-only",
+      };
+      const devices = mode === "removed" ? [] : mode === "duplicate" ? [device, device] : [device];
+      const original = join(home, "original");
+      writeFileSync(original, mode === "corrupt" ? "{" : JSON.stringify({ v: 1, devices }), {
+        mode: 0o600,
+      });
+      copyFileSync(original, file);
+      const socket = new FakeIngressSocket();
+      const admissions: SecuredRelaySocket[] = [];
+      const admitted = admitSecuredRelaySocket(
+        socket,
+        {
+          daemonKeyPair,
+          logger,
+          requireProtectedMode: () => true,
+          existingDevices: { home, serverId: "fixture" },
+        },
+        async (secured) => {
+          admissions.push(secured);
+        },
+      );
+      const client: Transport = {
+        send: (data) => socket.message(data),
+        close: () => {},
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+      };
+      socket.onSend = (data) =>
+        client.onmessage?.({
+          data: data instanceof Uint8Array ? data.slice().buffer : data,
+          isBinary: typeof data !== "string",
+        });
+      const channel = await connectExisting(
+        client,
+        exportPublicKey(daemonKeyPair.publicKey),
+        {},
+        { deviceKeyPair, serverId: "fixture" },
+      );
+      await channel.send(JSON.stringify({ type: mode === "claim" ? "pairing.claim" : "hello" }));
+      await admitted;
+      expect(readFileSync(original).equals(readFileSync(file))).toBe(true);
+      if (mode === "existing" || mode === "read-only") {
+        expect(admissions.length).toBe(1);
+        expect(admissions[0].admission?.permissions).toEqual(
+          mode === "read-only" ? ["workspace.read"] : ["workspace.read", "workspace.write"],
+        );
+      } else {
+        expect(admissions.length).toBe(0);
+        expect(socket.closes[0]?.code).toBe(4403);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test("protected relay stays protected with existing device support on", async () => {
+  const socket = new FakeIngressSocket();
+  const daemonKeyPair = generateKeyPair();
+  const modes: string[] = [];
+  const opened = admitSecuredRelaySocket(
+    socket,
+    {
+      daemonKeyPair,
+      logger,
+      requireProtectedMode: () => true,
+      existingDevices: { home: "unused", serverId: "fixture" },
+    },
+    async (next) => {
+      modes.push(next.securityMode);
+    },
+  );
+  await openClientAgainst(socket, exportPublicKey(daemonKeyPair.publicKey));
+  await opened;
+  expect(modes).toEqual(["protected"]);
+});
 
 /** Wires a client secure channel to the fake socket so both ends talk directly. */
 async function openClientAgainst(

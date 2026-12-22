@@ -6,45 +6,59 @@ interface Dependencies {
   dispatch(agentId: string, prompt: string): Promise<unknown>;
   report(agentId: string, error: unknown): void;
 }
-/**
- * FULCRA(FU-657 row 4): Fulcra revive-on-restart owns every restart while it is on (the default). The upstream pass
- * runs only when the owner opts in to it and turns revive off, so one restart never gets two resume prompts.
- */
-export function upstreamRestartRecoveryEnabled(input: {
-  resumeOnStartup: boolean | undefined;
-  reviveOnRestart: boolean | undefined;
-}): boolean {
-  return input.resumeOnStartup === true && input.reviveOnRestart === false;
-}
-
 export function createRestartRecovery(deps: Dependencies) {
   // Candidates are chosen at startup; each settles once its resume was sent or abandoned.
   const resuming = new Map<string, { promise: Promise<void>; resolve(): void }>();
+  let started = false;
+  async function drain(pending: ReturnType<typeof resuming.entries>) {
+    for (const [agentId, settled] of pending) {
+      try {
+        await resume(agentId);
+      } catch (error) {
+        deps.report(agentId, error);
+      } finally {
+        resuming.delete(agentId);
+        settled.resolve();
+      }
+    }
+  }
   const eligible = async (record: StoredAgentRecord) =>
     !record.archivedAt && !record.internal && !record.owner && (await deps.eligible(record));
   async function resume(agentId: string) {
     const record = await deps.storage.get(agentId);
-    if (!record?.resumeOnStartup) return;
-    await deps.storage.upsert({ ...record, resumeOnStartup: false });
+    if (!record?.resumeOnStartup || record.archivedAt) return;
+    const marker = record.interruptedTurn;
+    await deps.storage.upsert({
+      ...record,
+      resumeOnStartup: false,
+      ...(marker ? { interruptedTurn: null } : {}),
+    });
+    if (marker && marker.lastUserMessageAt !== (record.lastUserMessageAt ?? null)) return;
     if (!deps.settings().enabled || !(await eligible(record))) return;
     await deps.dispatch(agentId, deps.settings().prompt);
   }
   return {
     /** Choose candidates before anything else reads or repairs persisted running status. */
     async prepareStartup() {
-      for (const record of await deps.storage.list()) {
+      // Startup recovery repairs persisted running status once before agents are restored.
+      for (const record of await deps.storage.listAll()) {
+        if (record.archivedAt) continue;
+        const interrupted =
+          record.interruptedTurn &&
+          record.interruptedTurn.lastUserMessageAt === (record.lastUserMessageAt ?? null);
         const pending =
           deps.settings().enabled &&
-          (record.resumeOnStartup === true || record.lastStatus === "running") &&
+          (record.resumeOnStartup === true || record.lastStatus === "running" || !!interrupted) &&
           (await eligible(record));
-        await deps.storage.upsert({
-          ...record,
-          resumeOnStartup: pending,
-          lastStatus:
-            record.lastStatus === "running" || record.lastStatus === "initializing"
-              ? "closed"
-              : record.lastStatus,
-        });
+        const lastStatus =
+          record.lastStatus === "running" || record.lastStatus === "initializing"
+            ? "closed"
+            : record.lastStatus;
+        // Each upsert is an fsync'd atomic write and the daemon does not listen until this loop
+        // ends, so skip records that would not change. Large histories are mostly archived agents.
+        if (Boolean(record.resumeOnStartup) !== pending || record.lastStatus !== lastStatus) {
+          await deps.storage.upsert({ ...record, resumeOnStartup: pending, lastStatus });
+        }
         if (pending) {
           let resolve!: () => void;
           const promise = new Promise<void>((settle) => {
@@ -56,21 +70,19 @@ export function createRestartRecovery(deps: Dependencies) {
     },
     async captureRunningAgents() {
       await deps.storage.flush();
-      for (const record of await deps.storage.list()) {
+      // Shutdown recovery captures running state once before the daemon exits.
+      for (const record of await deps.storage.listAll()) {
         if (record.lastStatus === "running" && (await eligible(record)))
           await deps.storage.upsert({ ...record, resumeOnStartup: deps.settings().enabled });
       }
     },
-    /** Resume every candidate in the background; a slow provider holds back only its agent. */
+    /** Share one iterator between two workers. Keep queued agents visible to waitForResume. */
     resumePending() {
-      for (const [agentId, settled] of resuming) {
-        void resume(agentId)
-          .catch((error) => deps.report(agentId, error))
-          .finally(() => {
-            resuming.delete(agentId);
-            settled.resolve();
-          });
-      }
+      if (started || !resuming.size) return;
+      started = true;
+      const pending = resuming.entries();
+      void drain(pending);
+      void drain(pending);
     },
     /** Wait until this agent's resume was sent or abandoned. Others return at once. */
     async waitForResume(agentId: string, signal: AbortSignal) {

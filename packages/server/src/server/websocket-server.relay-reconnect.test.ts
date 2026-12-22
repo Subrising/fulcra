@@ -1,13 +1,3 @@
-import { EventEmitter } from "node:events";
-import { DeviceRegistry } from "./pairing/device-registry.js";
-import { RELAY_DEVICE_DEFAULT_PERMISSIONS } from "./authorization/index.js";
-import { createControllerService } from "./plugins/controller-service.js";
-const deviceAdmission = {
-  deviceId: "dev_testdevice000001",
-  principalId: "device:dev_testdevice000001",
-  permissions: RELAY_DEVICE_DEFAULT_PERMISSIONS,
-};
-import { AccountActionsAudit } from "./plugins/account-actions.js";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -21,7 +11,10 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
-import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import {
+  createProviderSnapshotManagerStub,
+  createTestProjectConfigResources,
+} from "./test-utils/session-stubs.js";
 import {
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -66,9 +59,6 @@ const sessionMock = vi.hoisted(() => {
     cleanup = vi.fn(async () => {
       await this.delivery.close();
     });
-    admitAgentCallerSource = vi.fn();
-    admitManagementSource = vi.fn();
-    revokeManagementSource = vi.fn();
     handleMessage = vi.fn(async () => {});
     handleBinaryFrame = vi.fn((_frame: unknown) => {});
     supports = vi.fn((capability: string) => this.args.clientCapabilities?.[capability] === true);
@@ -133,15 +123,6 @@ vi.mock("./session.js", () => ({
   Session: sessionMock.MockSession,
 }));
 
-const inviteOffer = vi.hoisted(() => ({
-  generate: vi.fn(async () => ({
-    relayEnabled: true,
-    url: "fulcra://pair#offer=invite",
-    qr: null,
-  })),
-}));
-vi.mock("./pairing-offer.js", () => ({ generateLocalPairingOffer: inviteOffer.generate }));
-
 vi.mock("./push/index.js", () => ({
   createPushNotifications: () => ({
     renew: () => undefined,
@@ -152,7 +133,7 @@ vi.mock("./push/index.js", () => ({
 
 import { z } from "zod";
 import { VoiceAssistantWebSocketServer } from "./websocket-server";
-import { parseServerInfoStatusPayload } from "./messages.js";
+import { DAEMON_PERMISSIONS, parseServerInfoStatusPayload } from "./messages.js";
 import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
 
 interface WebSocketServerInternals {
@@ -178,10 +159,6 @@ function parseSentEnvelope(data: unknown): z.infer<typeof WireEnvelopeSchema> {
 
 function sentEnvelopes(socket: MockSocket): z.infer<typeof WireEnvelopeSchema>[] {
   return socket.sent.filter((data) => typeof data === "string").map(parseSentEnvelope);
-}
-
-function sentSessionMessages(socket: MockSocket) {
-  return sentEnvelopes(socket).map((envelope) => envelope.message);
 }
 
 function sentServerInfoEnvelopes(socket: MockSocket): z.infer<typeof WireEnvelopeSchema>[] {
@@ -281,7 +258,7 @@ function createServer(options?: {
   speechReadiness?: SpeechReadinessSnapshot | null;
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
-  auth?: { password: string; localCredential: () => string | null };
+  auth?: { password: string };
 }) {
   const speechReadiness = options?.speechReadiness ?? null;
   const daemonConfigStore = {
@@ -295,8 +272,10 @@ function createServer(options?: {
     "srv_test",
     createStub<AgentManager>({
       subscribe: vi.fn(() => () => {}),
+      onStop: () => () => {},
+      setQueuedFollowUpHook: vi.fn(),
+      releasePendingTurnClaim: vi.fn(),
       setAgentAttentionCallback: vi.fn(),
-      setNativeMessageReceipts: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
@@ -306,12 +285,16 @@ function createServer(options?: {
         erroredAgents: 0,
       })),
     }),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), startPaused: options?.startPaused },
+    {
+      allowedOrigins: new Set(),
+      startPaused: options?.startPaused,
+      ...createTestProjectConfigResources(),
+    },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     options?.auth,
@@ -348,7 +331,6 @@ function createServer(options?: {
       })),
       dispose: vi.fn(),
     }),
-    undefined,
     undefined,
     undefined,
     undefined,
@@ -466,10 +448,7 @@ async function attachRelayAndHello(params: {
   socket: MockSocket;
   clientId: string;
 }) {
-  await params.server.attachExternalSocket(params.socket, {
-    transport: "relay",
-    admission: deviceAdmission,
-  });
+  await params.server.attachExternalSocket(params.socket, { transport: "relay" });
   params.socket.emit("message", JSON.stringify(createHelloMessage(params.clientId)));
   await vi.waitFor(() => expect(params.socket.sent.length).toBeGreaterThan(0));
   const envelope = parseSentEnvelope(params.socket.sent[0]);
@@ -525,355 +504,7 @@ function holdSessionCleanup(session: (typeof sessionMock.instances)[number]): {
   return { finish };
 }
 
-const PLUGIN_DENIAL: Record<string, string> = {
-  "daemon.set_relay_endpoint.request": "Use a local owner connection to change the relay address",
-  "daemon.pairing.invite.request": "This device may not invite new devices to this Mac",
-  "daemon.pairing.invite.allow.request": "Choose who can invite devices from this Mac",
-};
-
 describe("relay external socket reconnect behavior", () => {
-  test("refuses relay endpoint changes from a device despite daemon.manage", async () => {
-    const server = createServer();
-    const socket = new MockSocket();
-    await attachRelayAndHello({ server, socket, clientId: "cid-endpoint" });
-    socket.emit(
-      "message",
-      JSON.stringify({
-        type: "session",
-        message: {
-          type: "daemon.set_relay_endpoint.request",
-          requestId: "endpoint-denial",
-          endpoint: "hostile.example.com:443",
-        },
-      }),
-    );
-    await Promise.resolve();
-    const replies = sentEnvelopes(socket);
-    expect(
-      replies.some(
-        (reply) =>
-          reply.type === "session" &&
-          reply.message.type === "rpc_error" &&
-          reply.message.payload.requestId === "endpoint-denial",
-      ),
-    ).toBe(true);
-    expect(sessionMock.instances[0].handleMessage).not.toHaveBeenCalled();
-    await server.close();
-  });
-  test.each([
-    { type: "daemon.get_pairing_offer.request" },
-    { type: "daemon.list_paired_devices.request" },
-    { type: "daemon.revoke_paired_device.request", deviceId: "dev_AAAAAAAAAAAAAAAA" },
-    { type: "daemon.set_relay_endpoint.request", endpoint: "relay.example.com:443" },
-    { type: "daemon.pairing.invite.request" },
-    { type: "daemon.pairing.invite.allow.request", deviceId: "dev_AAAAAAAAAAAAAAAA", allow: true },
-  ])("refuses plugin service RPC $type", async (rpc) => {
-    // These RPCs must be denied before storage; do not touch the shared mock home.
-    const list = vi.spyOn(DeviceRegistry.prototype, "list").mockReturnValue([]);
-    const revoke = vi.spyOn(DeviceRegistry.prototype, "revoke").mockResolvedValue(undefined);
-    const server = createServer();
-    const socket = new MockSocket();
-    const attachment = await server.attachPluginSocket("pairing-test", socket);
-    socket.emit("message", JSON.stringify(createHelloMessage("plugin:pairing-test")));
-    socket.emit(
-      "message",
-      JSON.stringify({ type: "session", message: { ...rpc, requestId: "plugin-denied" } }),
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(sessionMock.instances[0].handleMessage).not.toHaveBeenCalled();
-    const denial = sentEnvelopes(socket).find(
-      (reply) =>
-        reply.type === "session" &&
-        reply.message.type === "rpc_error" &&
-        reply.message.payload.requestId === "plugin-denied",
-    );
-    expect(denial).toMatchObject({
-      message: {
-        payload: {
-          error: PLUGIN_DENIAL[rpc.type] ?? "Pair new devices from this Mac",
-        },
-      },
-    });
-    expect(list).not.toHaveBeenCalled();
-    expect(revoke).not.toHaveBeenCalled();
-    socket.emit("close", 1000, "done");
-    await attachment.closed;
-    await server.close();
-    list.mockRestore();
-    revoke.mockRestore();
-  });
-  // Pair once, see every Mac: a device may ask for an invite only when this Mac's owner allowed it, and a device
-  // can never grant that itself.
-  async function inviteFromDevice(canInvite: boolean, rpc: Record<string, unknown>) {
-    const can = vi.spyOn(DeviceRegistry.prototype, "canInvite").mockReturnValue(canInvite);
-    const set = vi.spyOn(DeviceRegistry.prototype, "setInvites").mockReturnValue(undefined);
-    inviteOffer.generate.mockClear();
-    const server = createServer();
-    const socket = new MockSocket();
-    await attachRelayAndHello({ server, socket, clientId: `cid-invite-${String(canInvite)}` });
-    socket.emit(
-      "message",
-      JSON.stringify({ type: "session", message: { ...rpc, requestId: "invite" } }),
-    );
-    for (let i = 0; i < 6; i++) await Promise.resolve();
-    const reply = sentEnvelopes(socket).find(
-      (r) =>
-        r.type === "session" &&
-        (r.message.payload as { requestId?: string })?.requestId === "invite",
-    );
-    await server.close();
-    // Snapshot the calls: mockRestore() clears them.
-    const result = {
-      reply,
-      canCalls: [...can.mock.calls],
-      setCalls: [...set.mock.calls],
-      handled: sessionMock.instances[0].handleMessage,
-    };
-    can.mockRestore();
-    set.mockRestore();
-    return result;
-  }
-  test("refuses a pairing invite from a device the owner has not allowed", async () => {
-    const { reply, canCalls, handled } = await inviteFromDevice(false, {
-      type: "daemon.pairing.invite.request",
-    });
-    expect(canCalls).toEqual([[deviceAdmission.deviceId]]);
-    expect(reply).toMatchObject({
-      message: {
-        type: "rpc_error",
-        payload: { error: "This device may not invite new devices to this Mac" },
-      },
-    });
-    expect(inviteOffer.generate).not.toHaveBeenCalled();
-    expect(handled).not.toHaveBeenCalled();
-  });
-  test("gives an allowed device a fresh short-lived offer for a new device", async () => {
-    const { reply } = await inviteFromDevice(true, { type: "daemon.pairing.invite.request" });
-    expect(reply).toMatchObject({
-      message: {
-        type: "daemon.pairing.invite.response",
-        payload: { url: "fulcra://pair#offer=invite" },
-      },
-    });
-    expect(inviteOffer.generate).toHaveBeenCalledOnce();
-    expect(inviteOffer.generate.mock.calls[0]?.[0]).toMatchObject({
-      pairingOfferTtlSeconds: 300,
-      includeQr: false,
-    });
-  });
-  test("a device can never allow invites, even for itself", async () => {
-    const { reply, setCalls } = await inviteFromDevice(true, {
-      type: "daemon.pairing.invite.allow.request",
-      deviceId: deviceAdmission.deviceId,
-      allow: true,
-    });
-    expect(reply).toMatchObject({
-      message: {
-        type: "rpc_error",
-        payload: { error: "Choose who can invite devices from this Mac" },
-      },
-    });
-    expect(setCalls).toEqual([]);
-  });
-  // U7: accounts.manage is granted, and its audit read, only by this Mac's owner; a device can never do either.
-  test("accounts-manage: a device can never allow account management or read its audit, even for itself", async () => {
-    const set = vi
-      .spyOn(DeviceRegistry.prototype, "setAccountsManage")
-      .mockResolvedValue(undefined);
-    const audit = vi.spyOn(AccountActionsAudit.prototype, "list");
-    try {
-      for (const [rpc, error] of [
-        [
-          {
-            type: "daemon.pairing.accounts_manage.allow.request",
-            deviceId: deviceAdmission.deviceId,
-            allow: true,
-          },
-          "Choose which devices can manage accounts from this Mac",
-        ],
-        [
-          { type: "daemon.accounts_audit.list.request" },
-          "Only this Mac's owner can see account activity",
-        ],
-      ] as const) {
-        const { reply } = await inviteFromDevice(true, rpc);
-        expect(reply).toMatchObject({ message: { type: "rpc_error", payload: { error } } });
-      }
-      expect(set).not.toHaveBeenCalled();
-      expect(audit).not.toHaveBeenCalled();
-    } finally {
-      set.mockRestore();
-      audit.mockRestore();
-    }
-  });
-  test("accounts-manage: this Mac's owner allows it, sees it on the device list, and reads the audit", async () => {
-    const set = vi
-      .spyOn(DeviceRegistry.prototype, "setAccountsManage")
-      .mockResolvedValue(undefined);
-    const has = vi.spyOn(DeviceRegistry.prototype, "hasAccountsManage").mockReturnValue(true);
-    const list = vi.spyOn(DeviceRegistry.prototype, "list").mockReturnValue([
-      {
-        deviceId: "dev_AAAAAAAAAAAAAAAA",
-        publicKeyB64: "key",
-        name: "Phone",
-        createdAt: "2026-09-29T00:00:00.000Z",
-        lastSeenAt: null,
-        permissions: [],
-      },
-    ]);
-    const audit = vi.spyOn(AccountActionsAudit.prototype, "list").mockReturnValue([
-      {
-        at: "2026-09-30T01:00:00.000Z",
-        deviceId: "dev_AAAAAAAAAAAAAAAA",
-        action: "switch",
-        accountLabel: "Work",
-      },
-    ]);
-    const server = createServer();
-    const socket = new MockSocket();
-    try {
-      await asInternals<WebSocketServerInternals>(server).attachSocket(
-        socket,
-        createDirectRequest(),
-      );
-      socket.emit(
-        "message",
-        JSON.stringify(
-          createHelloMessage("owner-app", { capabilities: { owned_subscriptions: true } }),
-        ),
-      );
-      await vi.waitFor(() => expect(sentServerInfoEnvelopes(socket)).toHaveLength(1));
-      await vi.waitFor(() => expect(sentServerInfoEnvelopes(socket)).toHaveLength(1));
-      const send = (message: Record<string, unknown>) =>
-        socket.emit("message", JSON.stringify({ type: "session", message }));
-      send({
-        type: "daemon.pairing.accounts_manage.allow.request",
-        requestId: "am-1",
-        deviceId: "dev_AAAAAAAAAAAAAAAA",
-        allow: true,
-      });
-      send({ type: "daemon.list_paired_devices.request", requestId: "list-1" });
-      send({ type: "daemon.accounts_audit.list.request", requestId: "audit-1" });
-      await vi.waitFor(() => {
-        const replies = sentSessionMessages(socket);
-        expect(replies).toContainEqual(
-          expect.objectContaining({
-            type: "daemon.pairing.accounts_manage.allow.response",
-            payload: { requestId: "am-1", deviceId: "dev_AAAAAAAAAAAAAAAA", allow: true },
-          }),
-        );
-        expect(replies).toContainEqual(
-          expect.objectContaining({
-            type: "daemon.list_paired_devices.response",
-            payload: expect.objectContaining({
-              devices: [
-                expect.objectContaining({ deviceId: "dev_AAAAAAAAAAAAAAAA", accountsManage: true }),
-              ],
-            }),
-          }),
-        );
-        expect(replies).toContainEqual(
-          expect.objectContaining({
-            type: "daemon.accounts_audit.list.response",
-            payload: {
-              requestId: "audit-1",
-              entries: [
-                {
-                  at: "2026-09-30T01:00:00.000Z",
-                  deviceId: "dev_AAAAAAAAAAAAAAAA",
-                  deviceName: "Phone",
-                  action: "switch",
-                  accountLabel: "Work",
-                },
-              ],
-            },
-          }),
-        );
-      });
-      expect(set).toHaveBeenCalledWith("dev_AAAAAAAAAAAAAAAA", true, expect.any(Function));
-    } finally {
-      socket.emit("close", 1000, "done");
-      await server.close();
-      set.mockRestore();
-      has.mockRestore();
-      list.mockRestore();
-      audit.mockRestore();
-    }
-  });
-  // L42: a modern client's socket drops any session message without the request's delivery proof, so replies
-  // sent straight to the socket left `devices list` (and the pairing modal's device list) waiting forever.
-  test("answers a modern local owner's pairing and invite RPCs, replies and errors alike", async () => {
-    const setInvites = vi.spyOn(DeviceRegistry.prototype, "setInvites").mockReturnValue(undefined);
-    const list = vi.spyOn(DeviceRegistry.prototype, "list").mockReturnValue([
-      {
-        deviceId: "dev_AAAAAAAAAAAAAAAA",
-        publicKeyB64: "key",
-        name: "Phone",
-        createdAt: "2026-09-29T00:00:00.000Z",
-        lastSeenAt: null,
-        permissions: [],
-      },
-    ]);
-    const server = createServer();
-    const socket = new MockSocket();
-    await asInternals<WebSocketServerInternals>(server).attachSocket(socket, createDirectRequest());
-    socket.emit(
-      "message",
-      JSON.stringify(
-        createHelloMessage("owner-app", { capabilities: { owned_subscriptions: true } }),
-      ),
-    );
-    await vi.waitFor(() => expect(sentServerInfoEnvelopes(socket)).toHaveLength(1));
-    const send = (message: Record<string, unknown>) =>
-      socket.emit("message", JSON.stringify({ type: "session", message }));
-    send({ type: "daemon.list_paired_devices.request", requestId: "list-1" });
-    // The test config store cannot set a relay address, so this request fails inside the handler.
-    send({
-      type: "daemon.set_relay_endpoint.request",
-      requestId: "relay-1",
-      endpoint: "relay.example.com:443",
-    });
-    send({
-      type: "daemon.pairing.invite.allow.request",
-      requestId: "allow-1",
-      deviceId: "dev_AAAAAAAAAAAAAAAA",
-      allow: true,
-    });
-    await vi.waitFor(() => {
-      const replies = sentSessionMessages(socket);
-      expect(replies).toContainEqual(
-        expect.objectContaining({
-          type: "daemon.pairing.invite.allow.response",
-          payload: expect.objectContaining({ requestId: "allow-1", allow: true }),
-        }),
-      );
-      expect(replies).toContainEqual(
-        expect.objectContaining({
-          type: "daemon.list_paired_devices.response",
-          payload: expect.objectContaining({
-            requestId: "list-1",
-            devices: [
-              expect.objectContaining({ deviceId: "dev_AAAAAAAAAAAAAAAA", connected: false }),
-            ],
-          }),
-        }),
-      );
-      expect(replies).toContainEqual(
-        expect.objectContaining({
-          type: "rpc_error",
-          payload: expect.objectContaining({
-            requestId: "relay-1",
-            requestType: "daemon.set_relay_endpoint.request",
-          }),
-        }),
-      );
-    });
-    socket.emit("close", 1000, "done");
-    await server.close();
-    list.mockRestore();
-    setInvites.mockRestore();
-  });
   test("closes only a hello socket when post-admission setup throws", async () => {
     const server = createServer();
     class ThrowOnceSocket extends MockSocket {
@@ -887,16 +518,15 @@ describe("relay external socket reconnect behavior", () => {
       }
     }
     const failed = new ThrowOnceSocket();
-    const relayMetadata = { transport: "relay", admission: deviceAdmission } as const;
     try {
-      await server.attachExternalSocket(failed, relayMetadata);
+      await server.attachExternalSocket(failed, { transport: "relay" });
       failed.emit("message", JSON.stringify(createHelloMessage("plugin:not-a-plugin")));
       await vi.waitFor(() => expect(failed.readyState).toBe(3));
       const initiallyFailed = new ThrowOnceSocket();
       await server.attachExternalSocket(
         initiallyFailed,
-        relayMetadata,
-        undefined,
+        { transport: "relay" },
+        null,
         createHelloMessage("plugin:initially-invalid"),
       );
       await vi.waitFor(() => expect(initiallyFailed.readyState).toBe(3));
@@ -912,7 +542,7 @@ describe("relay external socket reconnect behavior", () => {
     const server = createServer({ logger });
     const socket = new MockSocket();
     try {
-      await server.attachExternalSocket(socket, { transport: "relay", admission: deviceAdmission });
+      await server.attachExternalSocket(socket, { transport: "relay" });
       socket.emit("message", '{"type":"hello","auth":{"kind":"password","password":"log-secret"},');
       await vi.waitFor(() => expect(socket.readyState).toBe(3));
       expect(JSON.stringify(logger.error.mock.calls)).not.toContain("log-secret");
@@ -920,47 +550,112 @@ describe("relay external socket reconnect behavior", () => {
       await server.close();
     }
   });
+  test("admits a relay hello password, but rejects a wrong or missing password", async () => {
+    const server = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+      },
+    });
+    try {
+      const passwordSocket = new MockSocket();
+      await server.attachExternalSocket(passwordSocket, { transport: "relay" });
+      passwordSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("relay-password"),
+          auth: { kind: "password", password: "correct-password" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(passwordSocket)).toHaveLength(1));
 
-  test("refuses anonymous relay admission", async () => {
-    const server = createServer();
-    const socket = new MockSocket();
-    await server.attachExternalSocket(socket, { transport: "relay" });
-    expect(socket.readyState).toBe(3);
-    expect(sessionMock.instances).toHaveLength(0);
-    await server.close();
-  });
-  test("revocation immediately detaches a live device socket", async () => {
-    const server = createServer();
-    const socket = new MockSocket();
-    await attachRelayAndHello({ server, socket, clientId: "cid-revoke" });
-    expect(sessionMock.instances[0].getPermissions()).not.toContain("access.manage");
-    expect(sessionMock.instances[0].getPermissions()).not.toContain("command-centre.manage");
-    server.closeDeviceSockets(deviceAdmission.deviceId);
-    expect(socket.readyState).toBe(3);
-    expect(sessionMock.instances[0].cleanup).toHaveBeenCalledOnce();
-    expect(sessionMock.instances[0].revokeManagementSource).toHaveBeenCalledWith(socket);
-    socket.emit(
-      "message",
-      JSON.stringify({
-        type: "session",
-        message: { type: "daemon.get_pairing_offer.request", requestId: "late" },
-      }),
-    );
-    expect(sessionMock.instances[0].handleMessage).not.toHaveBeenCalled();
-    await server.close();
+      const legacySocket = new MockSocket();
+      await server.attachExternalSocket(legacySocket, { transport: "relay" });
+      legacySocket.emit("message", JSON.stringify(createHelloMessage("relay-legacy")));
+      await vi.waitFor(() => expect(legacySocket.readyState).toBe(3));
+      expect(sentServerInfoEnvelopes(legacySocket)).toHaveLength(0);
+
+      const wrongSocket = new MockSocket();
+      await server.attachExternalSocket(wrongSocket, { transport: "relay" });
+      wrongSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("relay-wrong"),
+          auth: { kind: "password", password: "wrong" },
+        }),
+      );
+      await vi.waitFor(() => expect(wrongSocket.readyState).toBe(3));
+      expect(wrongSocket.sent).toContain(
+        JSON.stringify({
+          type: "hello.rejected",
+          reason: "incorrect_password",
+          accepts: ["password"],
+        }),
+      );
+    } finally {
+      await server.close();
+    }
   });
 
-  test("revocation cleans a disconnected principal without waiting for reconnect grace", async () => {
-    const server = createServer();
-    const socket = new MockSocket();
-    await attachRelayAndHello({ server, socket, clientId: "cid-revoke-disconnected" });
-    socket.emit("close", 1006, "network lost");
-    expect(sessionMock.instances[0].cleanup).not.toHaveBeenCalled();
-    server.closeDeviceSockets(deviceAdmission.deviceId);
-    expect(sessionMock.instances[0].cleanup).toHaveBeenCalledOnce();
-    await server.close();
+  test("rejects localCredential on non-loopback direct TCP and admits stale localCredential on passwordless daemons", async () => {
+    const protectedServer = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+      },
+    });
+    const passwordlessServer = createServer({
+      auth: {
+        password: "",
+      },
+    });
+    try {
+      const nonLoopbackRequest = {
+        headers: {
+          host: "192.168.1.50:6767",
+          origin: "http://192.168.1.50:6767",
+          "user-agent": "vitest",
+        },
+        socket: { remoteAddress: "192.168.1.50" },
+        url: "/ws",
+      };
+      const protectedSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(protectedServer).attachSocket(
+        protectedSocket,
+        nonLoopbackRequest,
+      );
+      protectedSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("nonloopback-local-cred"),
+          auth: { kind: "localCredential", token: "local-token" },
+        }),
+      );
+      await vi.waitFor(() => expect(protectedSocket.readyState).toBe(3));
+      expect(sentServerInfoEnvelopes(protectedSocket)).toHaveLength(0);
+      const passwordlessStaleSocket = new MockSocket();
+      await asInternals<WebSocketServerInternals>(passwordlessServer).attachSocket(
+        passwordlessStaleSocket,
+        nonLoopbackRequest,
+      );
+      passwordlessStaleSocket.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("passwordless-stale-local-cred"),
+          auth: { kind: "localCredential", token: "stale-token" },
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(sentServerInfoEnvelopes(passwordlessStaleSocket)).toHaveLength(1),
+      );
+      expect(
+        parseServerInfoStatusPayload(
+          sentServerInfoEnvelopes(passwordlessStaleSocket)[0]?.message?.payload,
+        )?.localCredentialAuth,
+      ).toBe(false);
+    } finally {
+      await protectedServer.close();
+      await passwordlessServer.close();
+    }
   });
-
   beforeEach(() => {
     sessionMock.instances.length = 0;
     vi.useFakeTimers();
@@ -1053,7 +748,7 @@ describe("relay external socket reconnect behavior", () => {
   test("rejects ordinary sockets that claim the reserved plugin client id", async () => {
     const server = createServer();
     const socket = new MockSocket();
-    await server.attachExternalSocket(socket, { transport: "relay", admission: deviceAdmission });
+    await server.attachExternalSocket(socket, { transport: "relay" });
     socket.emit("message", JSON.stringify(createHelloMessage("plugin:not-a-plugin")));
 
     await vi.waitFor(() => expect(socket.readyState).toBe(3));
@@ -1083,6 +778,15 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
+  test("closing a live session at shutdown does not schedule another cleanup after reconnect grace", async () => {
+    const server = createServer();
+    await attachRelayAndHello({ server, socket: new MockSocket(), clientId: "shutdown-client" });
+    const session = sessionMock.instances[0];
+    await server.close();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(session.cleanup).toHaveBeenCalledTimes(1);
+  });
+
   test("rejects sockets attached after shutdown begins", async () => {
     const server = createServer();
     const existingSocket = new MockSocket();
@@ -1097,10 +801,7 @@ describe("relay external socket reconnect behavior", () => {
 
     const lateSocket = new MockSocket();
     try {
-      await server.attachExternalSocket(lateSocket, {
-        transport: "relay",
-        admission: deviceAdmission,
-      });
+      await server.attachExternalSocket(lateSocket, { transport: "relay" });
       lateSocket.emit("message", JSON.stringify(createHelloMessage("late-client")));
 
       expect({
@@ -1116,33 +817,10 @@ describe("relay external socket reconnect behavior", () => {
     }
   });
 
-  test("controller service uses the reserved plugin identity through the real hello boundary", async () => {
-    const server = createServer({ startPaused: true });
-    const frames: unknown[] = [];
-    const revoke = vi.fn();
-    const service = await createControllerService(server, {
-      epoch: "11111111-1111-4111-8111-111111111111",
-      emit: (frame) => frames.push(frame),
-      revoke,
-    });
-    try {
-      service.ready();
-      expect(revoke).not.toHaveBeenCalled();
-      expect(sessionMock.instances).toHaveLength(1);
-      expect(frames).toContainEqual(expect.objectContaining({ type: "daemon-open" }));
-    } finally {
-      service.close();
-      await server.close();
-    }
-  });
-
   test("accepts plugin startup sessions while application sessions remain paused", async () => {
     const server = createServer({ startPaused: true });
     const applicationSocket = new MockSocket();
-    await server.attachExternalSocket(applicationSocket, {
-      transport: "relay",
-      admission: deviceAdmission,
-    });
+    await server.attachExternalSocket(applicationSocket, { transport: "relay" });
     expect(applicationSocket.readyState).toBe(3);
 
     const pluginSocket = new MockSocket();
@@ -1244,105 +922,8 @@ describe("relay external socket reconnect behavior", () => {
     const hubInfo = parseServerInfoStatusPayload(hubEnvelope.message?.payload);
 
     expect(sessionMock.instances).toHaveLength(2);
-    expect(ownerInfo.permissions).toEqual(RELAY_DEVICE_DEFAULT_PERMISSIONS);
+    expect(ownerInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     expect(hubInfo?.permissions).toEqual(["hub.execute"]);
-    await server.close();
-  });
-
-  test("L1: a Hub session gets no directRoutes; a paired device gets the list", async () => {
-    const server = createServer();
-    server.enableDirectDeviceLogin({ daemonKeyPair: {} as never, deviceGate: {} as never });
-    const clientId = "route-audience-client";
-    const deviceSocket = new MockSocket();
-    const hubSocket = new MockSocket();
-
-    const deviceInfo = await attachRelayAndHello({ server, socket: deviceSocket, clientId });
-    await server.attachExternalSocket(
-      hubSocket,
-      { transport: "hub", hubDaemonId: "daemon-1" },
-      { principalId: "hub:daemon-1", permissions: ["hub.execute"] },
-    );
-    hubSocket.emit("message", JSON.stringify(createHelloMessage(clientId)));
-    await vi.waitFor(() => expect(hubSocket.sent.length).toBeGreaterThan(0));
-    const hubInfo = parseServerInfoStatusPayload(
-      parseSentEnvelope(hubSocket.sent[0]).message?.payload,
-    );
-
-    expect(deviceInfo.features?.directDeviceLogin).toBe(true);
-    expect(Array.isArray(deviceInfo.directRoutes)).toBe(true);
-    expect(hubInfo?.directRoutes).toBeUndefined();
-    await server.close();
-  });
-
-  test("N3: relay off detaches a direct device channel that ignores the close frame", async () => {
-    const server = createServer();
-    server.enableDirectDeviceLogin({ daemonKeyPair: {} as never, deviceGate: {} as never });
-    const socket = new MockSocket();
-    await attachRelayAndHello({ server, socket, clientId: "n3-client" });
-    // attachDirectDeviceSocket tracks the admitted channel; this test registers it directly.
-    asInternals<{ directDeviceChannels: Set<unknown> }>(server).directDeviceChannels.add(socket);
-    const session = sessionMock.instances[0];
-
-    server.enableDirectDeviceLogin(null);
-    expect(asInternals<{ sessions: Map<unknown, unknown> }>(server).sessions.has(socket)).toBe(
-      false,
-    );
-
-    // The device sends a request after relay off and never answers the close frame.
-    socket.emit(
-      "message",
-      JSON.stringify({ type: "session", message: { type: "ping", requestId: "late" } }),
-    );
-    await Promise.resolve();
-    expect(session.handleMessage).not.toHaveBeenCalled();
-    await server.close();
-  });
-
-  test("F3: a direct device channel is tracked only while the raw socket is open, and untracked on close", async () => {
-    const server = createServer();
-    const internals = asInternals<{
-      directDeviceChannels: Set<unknown>;
-      trackDirectDeviceChannel: (ws: unknown, channel: unknown) => void;
-    }>(server);
-    const closedRaw = Object.assign(new EventEmitter(), { readyState: 3, OPEN: 1 });
-    const closedChannel = {};
-    internals.trackDirectDeviceChannel(closedRaw, closedChannel);
-    expect(internals.directDeviceChannels.has(closedChannel)).toBe(false);
-
-    const openRaw = Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1 });
-    const openChannel = {};
-    internals.trackDirectDeviceChannel(openRaw, openChannel);
-    expect(internals.directDeviceChannels.has(openChannel)).toBe(true);
-    openRaw.emit("close");
-    expect(internals.directDeviceChannels.has(openChannel)).toBe(false);
-    await server.close();
-  });
-
-  test("F4: a direct device is not admitted when the relay went off or the socket closed during the handshake", async () => {
-    const server = createServer();
-    const internals = asInternals<{
-      directDeviceChannels: Set<unknown>;
-      admitDirectDeviceChannel: (ws: unknown, channel: unknown, meta: unknown) => Promise<void>;
-    }>(server);
-    const open = () => Object.assign(new EventEmitter(), { readyState: 1, OPEN: 1 });
-    const meta = { transport: "relay", admission: deviceAdmission };
-
-    // Relay off mid-handshake: login is null.
-    const offChannel = new MockSocket();
-    expect(() => internals.admitDirectDeviceChannel(open(), offChannel, meta)).toThrow();
-    expect(internals.directDeviceChannels.size).toBe(0);
-    expect(sessionMock.instances).toHaveLength(0);
-
-    server.enableDirectDeviceLogin({ daemonKeyPair: {} as never, deviceGate: {} as never });
-    // Raw socket already closing.
-    const closing = Object.assign(new EventEmitter(), { readyState: 2, OPEN: 1 });
-    expect(() => internals.admitDirectDeviceChannel(closing, new MockSocket(), meta)).toThrow();
-    expect(internals.directDeviceChannels.size).toBe(0);
-
-    // Open and enabled: admitted and tracked.
-    const okChannel = new MockSocket();
-    await internals.admitDirectDeviceChannel(open(), okChannel, meta);
-    expect(internals.directDeviceChannels.has(okChannel)).toBe(true);
     await server.close();
   });
 
@@ -1356,7 +937,7 @@ describe("relay external socket reconnect behavior", () => {
       closeReason = typeof reason === "string" ? reason : "";
     });
 
-    await server.attachExternalSocket(socket, { transport: "relay", admission: deviceAdmission });
+    await server.attachExternalSocket(socket, { transport: "relay" });
     socket.emit(
       "message",
       JSON.stringify({
@@ -1380,7 +961,6 @@ describe("relay external socket reconnect behavior", () => {
 
     await server.attachExternalSocket(socket, {
       transport: "relay",
-      admission: deviceAdmission,
       relayConnectionId: "relay-conn-1",
     });
     socket.emit("message", JSON.stringify(createHelloMessage("cid-control-log")));
@@ -1573,7 +1153,7 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
-  test("never resumes the owner session from a device with the same clientId", async () => {
+  test("reuses one session when switching from direct to relay with the same clientId", async () => {
     const server = createServer();
     const clientId = "cid-switch-path";
 
@@ -1592,9 +1172,8 @@ describe("relay external socket reconnect behavior", () => {
       socket: relaySocket,
       clientId,
     });
-    expect(sessionMock.instances).toHaveLength(2);
+    expect(sessionMock.instances).toHaveLength(1);
 
-    const before = relaySocket.sent.length;
     const { onMessage } = session.args;
     expect(onMessage).toBeTypeOf("function");
     if (typeof onMessage === "function") {
@@ -1605,7 +1184,7 @@ describe("relay external socket reconnect behavior", () => {
     }
 
     expect(directSocket.sent.length).toBeGreaterThan(0);
-    expect(relaySocket.sent.length).toBe(before);
+    expect(relaySocket.sent.length).toBeGreaterThan(0);
 
     directSocket.emit("close", 1006, "");
     await vi.advanceTimersByTimeAsync(1_000);
@@ -1651,14 +1230,19 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.stableProjectIdentity).toBe(true);
     expect(serverInfo.features?.canonicalSubmittedPrompts).toBe(true);
     expect(serverInfo.features?.providersSnapshotCwd).toBe(true);
+    expect(serverInfo.features?.daemonToolsConfig).toBe(true);
     expect(serverInfo.features?.hopliteProvider).toBe(false);
+    expect(serverInfo.features?.fxProvider).toBe(false);
     expect(serverInfo.features?.pluginLogs).toBe(true);
+    expect(serverInfo.features?.pushNotificationPreferences).toBe(true);
     expect(serverInfo.features?.workspaceMarkUnread).toBe(true);
     expect(serverInfo.features?.["terminal-input-mode-replay"]).toBe(true);
     expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
+    expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
+    expect(serverInfo.features?.agentMessageQueue).toBe(true);
     expect(serverInfo.features?.agentTurnIdentity).toBeUndefined();
-    expect(serverInfo.permissions).toEqual(RELAY_DEVICE_DEFAULT_PERMISSIONS);
+    expect(serverInfo.permissions).toEqual(DAEMON_PERMISSIONS);
     await server.close();
   });
 

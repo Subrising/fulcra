@@ -888,43 +888,6 @@ describe.skipIf(process.platform === "win32").each([
   });
 });
 
-test("receipt retention is optional and must exceed the six-hour retry lifetime", () => {
-  expect(PersistedConfigSchema.parse({}).daemon?.receiptRetentionMs).toBeUndefined();
-  expect(
-    PersistedConfigSchema.parse({ daemon: { receiptRetentionMs: 86400000 } }).daemon
-      ?.receiptRetentionMs,
-  ).toBe(86400000);
-  for (const receiptRetentionMs of [0, -1, 21600000, 21600000.5, Infinity])
-    expect(PersistedConfigSchema.safeParse({ daemon: { receiptRetentionMs } }).success).toBe(false);
-});
-
-test("daemon.memoryGuard accepts warnAllowAvailableGB and rejects a negative value", () => {
-  expect(
-    PersistedConfigSchema.parse({ daemon: { memoryGuard: { warnAllowAvailableGB: 4 } } }).daemon
-      ?.memoryGuard,
-  ).toEqual({ warnAllowAvailableGB: 4 });
-  expect(
-    PersistedConfigSchema.safeParse({ daemon: { memoryGuard: { warnAllowAvailableGB: -1 } } })
-      .success,
-  ).toBe(false);
-});
-
-test("daemon.memoryGuard is optional, never defaulted into the file, and rejects unknown fields", () => {
-  expect(PersistedConfigSchema.parse({}).daemon?.memoryGuard).toBeUndefined();
-  expect(PersistedConfigSchema.parse({ daemon: {} }).daemon?.memoryGuard).toBeUndefined();
-  expect(
-    PersistedConfigSchema.parse({ daemon: { memoryGuard: { swapUsedPercent: 70 } } }).daemon
-      ?.memoryGuard,
-  ).toEqual({ swapUsedPercent: 70 });
-  expect(
-    PersistedConfigSchema.parse({ daemon: { memoryGuard: { swapDiskFreeGB: 20 } } }).daemon
-      ?.memoryGuard,
-  ).toEqual({ swapDiskFreeGB: 20 });
-  expect(
-    PersistedConfigSchema.safeParse({ daemon: { memoryGuard: { swapUsed: 70 } } }).success,
-  ).toBe(false);
-});
-
 describe.skipIf(process.platform === "win32").each([
   { name: "startup", save: savePersistedConfig },
   { name: "runtime", save: savePersistedConfigAsync },
@@ -1125,4 +1088,70 @@ describe("speech provider config normalization", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+});
+
+test.each([
+  ["goose", ["goose", "acp"], true],
+  ["goose", ["/opt/bin/goose", "acp"], false],
+  ["hermes", ["hermes", "acp"], true],
+  ["hermes", ["/opt/bin/hermes", "acp"], false],
+  ["mistral-vibe", ["vibe-acp"], true],
+  ["mistral-vibe", ["/opt/bin/vibe-acp"], false],
+] as const)(
+  "migrates the legacy %s entry and preserves command overrides (%j)",
+  (provider, command, isDefaultCommand) => {
+    const overrides = {
+      enabled: false,
+      label: `My ${provider}`,
+      env: { PROVIDER_ENV: "value" },
+      models: [{ id: "primary", label: "Primary" }],
+      additionalModels: [{ id: "secondary", label: "Secondary" }],
+    };
+    const parsed = PersistedConfigSchema.parse({
+      agents: {
+        providers: {
+          [provider]: { ...overrides, extends: "acp", description: "Old description", command },
+        },
+      },
+    });
+    expect(parsed.agents?.providers?.[provider]).toEqual({
+      ...overrides,
+      ...(isDefaultCommand ? {} : { command }),
+    });
+  },
+);
+
+test("loadPersistedConfig normalizes legacy mistral-vibe ACP entry in memory without rewriting config.json on disk", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "paseo-config-vibe-migration-"));
+  try {
+    const originalRaw =
+      JSON.stringify(
+        {
+          agents: {
+            providers: {
+              "mistral-vibe": {
+                extends: "acp",
+                label: "Mistral Vibe",
+                description: "Mistral's open-source coding assistant",
+                command: ["vibe-acp"],
+                env: { VIBE_HOME: "/custom/vibe" },
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ) + "\n";
+    writeFileSync(path.join(home, "config.json"), originalRaw, { mode: 0o600 });
+
+    const loaded = loadPersistedConfig(home);
+    expect(loaded.agents?.providers?.["mistral-vibe"]).toEqual({
+      label: "Mistral Vibe",
+      env: { VIBE_HOME: "/custom/vibe" },
+    });
+    // Disk file remains untouched so rolling back to an older daemon preserves extends: "acp".
+    expect(readFileSync(path.join(home, "config.json"), "utf8")).toBe(originalRaw);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

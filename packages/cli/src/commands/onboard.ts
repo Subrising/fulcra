@@ -115,9 +115,12 @@ function printNextSteps(pairingUrl: string | null, paseoHome: string, richUi: bo
   const daemonLogPath = path.join(paseoHome, "daemon.log");
   const nextStepsLines = [
     pairingUrl
-      ? "1. Open Fulcra and scan the QR code above, or paste the pairing link."
-      : "1. Open Fulcra and connect to your daemon.",
-    `2. Example: paseo run --home ${JSON.stringify(paseoHome)} --output-schema schema.json "extract fields"`,
+      ? "1. Open Paseo and scan the QR code above, or paste the pairing link."
+      : "1. Open Paseo and connect to your daemon.",
+    "2. Web app: https://app.paseo.sh",
+    "3. Desktop app: https://github.com/getpaseo/paseo/releases/latest",
+    "4. Docs: https://paseo.sh/docs",
+    `5. Example: paseo run --home ${JSON.stringify(paseoHome)} --output-schema schema.json "extract fields"`,
   ];
   const quickReferenceLines = [
     "1. paseo --help",
@@ -151,7 +154,7 @@ export function onboardCommand(): Command {
     .option("--listen <listen>", "Listen target (host:port, port, or unix socket path)")
     .option("--port <port>", "Port to listen on (default: 6767)")
     .option("--relay", "Enable relay connection without prompting")
-    .option("--no-relay", "Never connect to a relay (pairing away from this network is off)")
+    .option("--no-relay", "Disable relay connection")
     .option("--no-mcp", "Disable the Agent MCP HTTP endpoint")
     .option(
       "--hostnames <hosts>",
@@ -230,7 +233,7 @@ function persistSetupChoices(paseoHome: string, options: OnboardOptions): void {
 export async function runOnboard(options: OnboardOptions): Promise<void> {
   const richUi = process.stdin.isTTY && process.stdout.isTTY;
   if (richUi) {
-    intro("Welcome to Fulcra");
+    intro("Welcome to Paseo");
   }
 
   if (options.listen && options.port) {
@@ -245,7 +248,7 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
   const alreadyRunning = await readDaemonInstance(paseoHome);
   persistSetupChoices(paseoHome, options);
   if (richUi) {
-    renderNote(paseoHome, "Fulcra home");
+    renderNote(paseoHome, "Paseo home");
   }
 
   const voiceEnabled = await resolveAndPersistVoice(paseoHome, options);
@@ -272,7 +275,7 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
   if (options.relay === false) {
     log.message("Relay pairing skipped because --no-relay was provided.");
     printNextSteps(null, paseoHome, richUi);
-    if (richUi) outro("Fulcra daemon is running.");
+    if (richUi) outro("Paseo daemon is running.");
     return;
   }
 
@@ -286,7 +289,7 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
     if (!shouldEnable) {
       printDirectConnectionGuidance();
       printNextSteps(null, paseoHome, richUi);
-      if (richUi) outro("Fulcra daemon is running.");
+      if (richUi) outro("Paseo daemon is running.");
       return;
     }
     pairing = await resolveLocalPairingOffer({ paseoHome, enableRelay: true });
@@ -297,7 +300,7 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
     log.warn("Relay pairing URL is unavailable for this daemon configuration.");
     printNextSteps(null, paseoHome, richUi);
     if (richUi) {
-      outro("Fulcra daemon is running.");
+      outro("Paseo daemon is running.");
     }
     return;
   }
@@ -311,6 +314,6 @@ export async function runOnboard(options: OnboardOptions): Promise<void> {
   );
   printNextSteps(pairing.url, paseoHome, richUi);
   if (richUi) {
-    outro("Fulcra is ready!");
+    outro("Paseo is ready!");
   }
 }

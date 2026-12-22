@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
+import { resolveCallerPath } from "../../utils/paths.js";
 import type { CommandError, CommandOptions, SingleResult } from "../../output/index.js";
 import { toWorkspaceRow, workspaceSchema, type WorkspaceRow } from "./shared.js";
 
@@ -121,39 +122,64 @@ function buildWorktreeWorkspaceSource(options: WorkspaceCreateOptions, path: str
   }
 }
 
+function buildManagedWorkspaceSource(options: WorkspaceCreateOptions) {
+  assertOptionsAbsent([options.path], "--path cannot be set with --isolation managed");
+  assertOptionsAbsent([options.project], "--project cannot be set with --isolation managed");
+  assertOptionsAbsent(
+    [
+      options.mode,
+      options.worktreeSlug,
+      options.newBranch,
+      options.base,
+      options.branch,
+      options.prNumber,
+      options.forge,
+    ],
+    "Worktree options require --isolation worktree",
+  );
+  return { kind: "managed_directory" as const };
+}
+
 export function buildWorkspaceSource(options: WorkspaceCreateOptions) {
+  if (options.isolation === "managed") {
+    return buildManagedWorkspaceSource(options);
+  }
+  if (options.isolation === undefined) {
+    if (
+      options.path !== undefined ||
+      options.project !== undefined ||
+      options.mode !== undefined ||
+      options.worktreeSlug !== undefined ||
+      options.newBranch !== undefined ||
+      options.base !== undefined ||
+      options.branch !== undefined ||
+      options.prNumber !== undefined ||
+      options.forge !== undefined
+    ) {
+      throw new Error(
+        "--isolation <local|worktree|managed> is required when specifying path, project, or worktree options",
+      );
+    }
+    return buildManagedWorkspaceSource(options);
+  }
+  const callerPath =
+    options.path === undefined ? undefined : resolveCallerPath(options.path, options.daemonTarget);
   if (options.isolation === "local") {
-    return buildLocalWorkspaceSource(options, options.path ?? process.cwd());
+    return buildLocalWorkspaceSource(options, callerPath ?? process.cwd());
   }
   if (options.isolation === "worktree") {
-    const sourcePath = options.path ?? (options.project ? undefined : process.cwd());
+    const sourcePath = callerPath ?? (options.project ? undefined : process.cwd());
     return buildWorktreeWorkspaceSource(options, sourcePath);
   }
   throw new Error(`Unsupported workspace isolation: ${String(options.isolation)}`);
 }
 
-type ConnectWorkspaceClient = (
-  options: Parameters<typeof connectToDaemon>[0],
-) => Promise<
-  Pick<Awaited<ReturnType<typeof connectToDaemon>>, "createWorkspace" | "close" | "fetchAgent">
->;
-
-export function runCreateCommand(
-  options: WorkspaceCreateOptions,
-  command: Command,
-  connect: ConnectWorkspaceClient,
-): Promise<SingleResult<WorkspaceRow>>;
-export function runCreateCommand(
-  options: WorkspaceCreateOptions,
-  command: Command,
-): Promise<SingleResult<WorkspaceRow>>;
 export async function runCreateCommand(
   options: WorkspaceCreateOptions,
   _command: Command,
-  connect: ConnectWorkspaceClient = connectToDaemon,
 ): Promise<SingleResult<WorkspaceRow>> {
   const host = getDaemonHost({ target: options.daemonTarget });
-  const client = await connect({ target: options.daemonTarget }).catch((error: unknown) => {
+  const client = await connectToDaemon({ target: options.daemonTarget }).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error);
     throw {
       code: "DAEMON_NOT_RUNNING",
@@ -169,7 +195,7 @@ export async function runCreateCommand(
       ...(options.background !== undefined ? { background: options.background } : {}),
       ...(callerAgentId ? { callerAgentId } : {}),
     });
-    if (payload.error || !payload.workspace) {
+    if (!payload.workspace) {
       throw new Error(payload.error ?? "Workspace creation failed");
     }
     return { type: "single", data: toWorkspaceRow(payload.workspace), schema: workspaceSchema };

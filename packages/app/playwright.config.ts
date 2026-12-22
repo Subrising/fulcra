@@ -6,16 +6,13 @@ const baseURL =
   process.env.E2E_BASE_URL ?? `http://localhost:${process.env.E2E_METRO_PORT ?? "8081"}`;
 const relayDeploymentSpec = "**/relay-deployment-reconnect.real.spec.ts";
 
-function videoMode(): "off" | "on" | "on-first-retry" | "retain-on-failure" {
-  if (process.env.E2E_RECORD_VIDEO === "0") return "off";
+function videoMode(): "on" | "on-first-retry" | "retain-on-failure" {
   if (process.env.E2E_RECORD_VIDEO === "1") return "on";
   if (process.env.CI) return "on-first-retry";
   return "retain-on-failure";
 }
 
 export default defineConfig({
-  // Workspace builds are native ESM. Rewriting them delays each worker's first connection.
-  build: { external: ["**/packages/*/dist/**"] },
   testDir: "./e2e/browser",
   globalSetup: "./e2e/support/global-setup.ts",
   timeout: 60_000,
@@ -26,11 +23,14 @@ export default defineConfig({
   // spec on one worker avoids repeating its file-level setup across daemons.
   fullyParallel: false,
   workers: Number(process.env.E2E_WORKERS ?? (process.env.CI ? "2" : "1")),
+  // Workspace packages are already compiled. Tests import them at run time, so
+  // on a cold cache every worker transpiles the same files and writes them into
+  // Playwright's shared transform cache without locking. A worker that reads an
+  // entry mid-write loads an empty module and fails with "does not provide an
+  // export named".
+  build: { external: ["**/packages/*/dist/**"] },
   retries: process.env.CI ? 1 : 0,
-  reporter:
-    process.env.E2E_REPORT_CI === "1"
-      ? [["list"], ["../../.github/scripts/browser-ci-reporter.mjs"]]
-      : [["list"]],
+  reporter: [["list"]],
   use: {
     baseURL,
     trace: process.env.CI ? "on-first-retry" : "retain-on-failure",
@@ -40,14 +40,8 @@ export default defineConfig({
   projects: [
     {
       name: "browser",
-      testIgnore: [
-        "**/*.real.spec.ts",
-        ...(process.env.E2E_STATIC_WEB === "1" ? ["**/root-error-recovery.spec.ts"] : []),
-      ],
-      use: {
-        ...devices["Desktop Chrome"],
-        ...(process.env.E2E_BROWSER_CHANNEL ? { channel: process.env.E2E_BROWSER_CHANNEL } : {}),
-      },
+      testIgnore: ["**/*.real.spec.ts"],
+      use: { ...devices["Desktop Chrome"] },
     },
     {
       name: "real-provider",

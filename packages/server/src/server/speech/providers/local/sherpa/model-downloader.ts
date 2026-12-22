@@ -1,5 +1,5 @@
-import { hasCompleteModelFiles, recordModelCompletion } from "./model-integrity.js";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
+import { createHash } from "node:crypto";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -133,8 +133,7 @@ export async function isSherpaOnnxModelInstalled(
   const spec = getSherpaOnnxModelSpec(modelId);
   const { modelDir, archivePath } = getSherpaOnnxModelPaths(modelsDir, modelId);
   return (
-    !(await isNonEmptyFile(archivePath)) &&
-    (await hasCompleteModelFiles(modelDir, spec.requiredFiles))
+    !(await isNonEmptyFile(archivePath)) && (await hasRequiredFiles(modelDir, spec.requiredFiles))
   );
 }
 
@@ -179,6 +178,21 @@ export async function ensureSherpaOnnxModel(
           options.onProgress?.({ phase: "downloading", receivedBytes, totalBytes }),
       });
     }
+    const archiveSize = (await stat(archivePath)).size;
+    if (archiveSize !== spec.downloadSizeBytes) {
+      await rm(modelDir, { recursive: true, force: true });
+      await rm(archivePath, { force: true });
+      throw new Error(
+        `Model archive size mismatch: expected ${spec.downloadSizeBytes}, got ${archiveSize}`,
+      );
+    }
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(archivePath)) hash.update(chunk);
+    if (!spec.sha256 || hash.digest("hex") !== spec.sha256) {
+      await rm(modelDir, { recursive: true, force: true });
+      await rm(archivePath, { force: true });
+      throw new Error(`Model archive sha256 mismatch for ${path.basename(archivePath)}`);
+    }
     options.onProgress?.({ phase: "extracting" });
 
     logger.info(
@@ -208,8 +222,6 @@ export async function ensureSherpaOnnxModel(
           `Downloaded and extracted ${path.basename(archivePath)}, but required files are missing.`,
         );
       }
-
-      await recordModelCompletion(extractedModelDir, spec.requiredFiles);
 
       logger.info(
         {

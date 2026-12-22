@@ -1,14 +1,15 @@
-import { createHash } from "node:crypto";
-import { canonicalJson } from "@getpaseo/protocol/trusted-input";
-import { fromByteArray } from "base64-js";
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, expectTypeOf, test, vi } from "vitest";
 import { z } from "zod";
 import {
+  DaemonAuthenticationError,
   DaemonClient,
-  DaemonClientClosedError,
   DaemonConnectionError,
-  NativeQueueUncertainError,
-  type NativeQueueReceipt,
+  DaemonHelloRejectedError,
+  ProjectRemoveBlockedError,
+  getDaemonAuthFailureReason,
+  getDaemonHelloRejection,
+  normalizeHelloRejection,
   supportsUsageReports,
   type DaemonClientTrace,
   type CreateAgentRequestOptions,
@@ -17,6 +18,7 @@ import {
   type PluginClientBundle,
   type PluginClientBundleStore,
 } from "./daemon-client";
+import { createHostChannelTransport } from "./hosts/index.js";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { ChunkedTransport } from "@getpaseo/protocol/chunked-transport";
 import { BROWSER_AUTOMATION_COMMAND_NAMES } from "@getpaseo/protocol/browser-automation/rpc-schemas";
@@ -108,11 +110,18 @@ function createMockTransport() {
   return {
     transport,
     sent,
-    triggerOpen: (options?: { preserveSent?: boolean; features?: Record<string, boolean> }) => {
+    triggerOpen: (options?: {
+      preserveSent?: boolean;
+      features?: Record<string, boolean>;
+      skipServerInfo?: boolean;
+    }) => {
       onOpen();
       if (!options?.preserveSent) {
         // Ignore HELLO handshake payloads in assertions.
         sent.length = 0;
+      }
+      if (options?.skipServerInfo) {
+        return;
       }
       onMessage(
         JSON.stringify({
@@ -662,6 +671,38 @@ class FakeDaemon {
     },
   };
 
+  finishTransfer(): void {
+    // Four MiB of JSON whitespace precedes this valid application message.
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({
+        type: "session",
+        message: {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "srv_heartbeat_test",
+            hostname: null,
+            version: null,
+            features: { binaryChunkingV1: true },
+          },
+        },
+      }),
+    );
+    const frame = new Uint8Array(bytes.length + 4);
+    frame.set([0x31, 1, 0, 2]);
+    frame.set(bytes, 4);
+    this.onMessage(frame);
+    this.onMessage(JSON.stringify({ type: "pong" }));
+    this.daemonAnswersPingsAfter("fast");
+  }
+
+  receiveChunk(start: boolean): void {
+    const frame = new Uint8Array(1024 * 1024 + 4);
+    frame.set([0x31, 1, 0, start ? 1 : 0]);
+    frame.fill(32, 4);
+    this.onMessage(frame);
+  }
+
   openConnection(): void {
     this.onOpen();
     this.onMessage(
@@ -672,12 +713,20 @@ class FakeDaemon {
           payload: {
             status: "server_info",
             serverId: "srv_heartbeat_test",
+            features: { binaryChunkingV1: true },
             hostname: null,
             version: null,
           },
         },
       }),
     );
+  }
+
+  socketFailsOnHello(): void {
+    this.transport.send = () => {
+      throw new Error("WebSocket not open");
+    };
+    this.onOpen();
   }
 
   daemonAnswersPingsAfter(delay: "fast" | `${number}s`): void {
@@ -698,6 +747,10 @@ class FakeDaemon {
 
   daemonClosesWith(reason: string): void {
     this.onClose({ reason });
+  }
+
+  daemonSendsPong(): void {
+    this.onMessage(JSON.stringify({ type: "pong" }));
   }
 
   triggerError(event?: unknown): void {
@@ -721,13 +774,14 @@ class DaemonClientSession {
   private readonly daemon = new FakeDaemon();
   private readonly client: DaemonClient;
 
-  constructor() {
+  constructor(options: { livenessHeartbeat?: boolean } = {}) {
     this.client = new DaemonClient({
       url: "ws://test",
       clientId: "clsk_heartbeat_test",
       logger: noopLogger,
       reconnect: { enabled: false },
       transportFactory: () => this.daemon.transport,
+      ...options,
     });
     clients.push(this.client);
   }
@@ -876,7 +930,7 @@ test("dedupes in-flight checkout status requests per agentId", async () => {
   });
 });
 
-test("passes password as HTTP bearer header and WebSocket subprotocols (plain, encoded, legacy)", async () => {
+test("passes password as HTTP bearer header and WebSocket subprotocol", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
   const transportFactory = vi.fn(() => mock.transport);
@@ -898,9 +952,7 @@ test("passes password as HTTP bearer header and WebSocket subprotocols (plain, e
   expect(transportFactory).toHaveBeenCalledWith({
     url: "ws://test",
     headers: { Authorization: "Bearer shared-secret" },
-    // A current host selects fulcra.v1 (no secret echoed); fulcra.auth carries any password encoded; the legacy form
-    // is kept only for token-safe passwords, for hosts from before the change.
-    protocols: ["fulcra.v1", "fulcra.auth.c2hhcmVkLXNlY3JldA", "paseo.bearer.shared-secret"],
+    protocols: ["paseo.bearer.shared-secret"],
   });
 });
 
@@ -927,6 +979,31 @@ test("keeps relay upgrade credentials out of the socket request", async () => {
   expect(requests[0]).toEqual({ url: "ws://relay.test/ws?role=client&serverId=srv_test&v=2" });
   await client.close();
   await expect(connecting).rejects.toThrow("Daemon client closed");
+});
+
+test("omits rt-* routeId from client transition logs", async () => {
+  const mock = createMockTransport();
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const logged: string[] = [];
+  const logger = {
+    debug: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    info: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    warn: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    error: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+  };
+  const client = new DaemonClient({
+    url: `wss://relay.test:443/ws?role=client&serverId=${routeId}&v=2`,
+    clientId: "clsk_relay_route_log_test",
+    reconnect: { enabled: false },
+    logger: logger as unknown as ConstructorParameters<typeof DaemonClient>[0]["logger"],
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  void connecting.catch(() => {});
+  await client.close();
+  await expect(connecting).rejects.toThrow("Daemon client closed");
+  expect(logged.join("\n")).not.toContain(routeId);
 });
 
 test("keeps relay upgrade credentials out of the socket request without E2EE", async () => {
@@ -966,7 +1043,7 @@ test("refuses relay password auth without an encrypted hello", async () => {
     },
   });
   clients.push(client);
-  await expect(client.connect()).rejects.toThrow("Couldn't open a connection to this Mac");
+  await expect(client.connect()).rejects.toThrow("Relay credentials require E2EE");
   expect(requests).toEqual([]);
 });
 
@@ -991,10 +1068,179 @@ test("stops reconnecting after a password rejection on an established connection
   socket.triggerClose({ code: 4003, reason: "Incorrect password" });
   await new Promise((resolve) => setTimeout(resolve, 30));
   expect(client.authFailureReason).toBe("incorrect_password");
+  expect(client.helloRejection).toEqual({
+    reason: "incorrect_password",
+    accepts: [],
+  });
   expect(attempts).toBe(1);
 });
 
-test("encodes a password containing spaces for both header and WebSocket subprotocol admission", async () => {
+test("normalizeHelloRejection sanitizes, bounds, deduplicates, and clears legacy incompatible_protocol accepts", () => {
+  const sanitized = normalizeHelloRejection({
+    reason: `  ${"r".repeat(80)}  `,
+    accepts: [
+      " password ",
+      "password",
+      "",
+      "   ",
+      "invite",
+      ...Array.from({ length: 20 }, (_, i) => `kind_${i}_${"x".repeat(70)}`),
+    ],
+    message:
+      "Line 1\n\t\u001b[31mVisit https://evil.test\u001b[0m \u202E\u200B\u061C\uFEFF\u0007  now",
+  });
+
+  expect([...sanitized.reason]).toHaveLength(64);
+  expect(sanitized.accepts).toHaveLength(16);
+  expect(sanitized.accepts[0]).toBe("password");
+  expect(sanitized.accepts[1]).toBe("invite");
+  expect([...sanitized.accepts[2]]).toHaveLength(64);
+  expect(sanitized.message).toBe("Line 1 Visit https://evil.test now");
+
+  const truncated = normalizeHelloRejection({
+    reason: "maintenance",
+    accepts: [],
+    message: "🚀".repeat(250),
+  });
+  expect(truncated.message).toBeDefined();
+  expect([...truncated.message!]).toHaveLength(200);
+  expect(truncated.message!.endsWith("…")).toBe(true);
+
+  const blankMessage = normalizeHelloRejection({
+    reason: "maintenance",
+    message: "  \u202E\u200B\n\r\t  ",
+  });
+  expect(blankMessage.message).toBeUndefined();
+
+  const legacyIncompatible = normalizeHelloRejection({
+    reason: "incompatible_protocol",
+    accepts: ["password"],
+    message: "ignored or kept",
+  });
+  expect(legacyIncompatible.accepts).toEqual([]);
+});
+
+test("stops reconnecting and rejects connect() on incompatible_protocol even with legacy accepts", async () => {
+  const socket = createMockTransport();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_incompatible_protocol_test",
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      attempts += 1;
+      return socket.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  socket.triggerOpen({ skipServerInfo: true });
+  socket.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "incompatible_protocol",
+      accepts: ["password"],
+    }),
+  );
+  socket.triggerClose({ code: 4003, reason: "Incompatible protocol version" });
+
+  const error = await connectPromise.catch((caught: unknown) => caught);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  expect(error).toBeInstanceOf(DaemonHelloRejectedError);
+  expect(error).not.toBeInstanceOf(DaemonAuthenticationError);
+  expect(getDaemonAuthFailureReason(error)).toBeNull();
+  expect(getDaemonHelloRejection(error)).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(client.authFailureReason).toBeNull();
+  expect(client.helloRejection).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(attempts).toBe(1);
+});
+
+test("stops reconnecting and surfaces sanitized rejection for unknown future reasons", async () => {
+  const socket = createMockTransport();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_future_reason_test",
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      attempts += 1;
+      return socket.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  socket.triggerOpen({ skipServerInfo: true });
+  socket.triggerMessage(
+    JSON.stringify({
+      type: "hello.rejected",
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Re-pair\nvia QR \u202E",
+    }),
+  );
+  socket.triggerClose({ code: 4401, reason: "Pairing required" });
+
+  const error = await connectPromise.catch((caught: unknown) => caught);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  expect(error).toBeInstanceOf(DaemonHelloRejectedError);
+  expect(getDaemonHelloRejection(error)).toEqual({
+    reason: "pairing_required",
+    accepts: ["invite"],
+    message: "Re-pair via QR",
+  });
+  expect(client.helloRejection).toEqual({
+    reason: "pairing_required",
+    accepts: ["invite"],
+    message: "Re-pair via QR",
+  });
+  expect(client.authFailureReason).toBeNull();
+  expect(attempts).toBe(1);
+});
+
+test("synthesizes helloRejection from legacy incompatible protocol close frame and halts reconnect", async () => {
+  const socket = createMockTransport();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_legacy_close_incompatible",
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      attempts += 1;
+      return socket.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  socket.triggerOpen({ skipServerInfo: true });
+  socket.triggerClose({ code: 4003, reason: "Incompatible protocol version" });
+
+  const error = await connectPromise.catch((caught: unknown) => caught);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  expect(error).toBeInstanceOf(DaemonHelloRejectedError);
+  expect(getDaemonHelloRejection(error)).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(client.helloRejection).toEqual({
+    reason: "incompatible_protocol",
+    accepts: [],
+  });
+  expect(attempts).toBe(1);
+});
+
+test("sends a password containing spaces in hello without an invalid WebSocket subprotocol", async () => {
   const mock = createMockTransport();
   const transportFactory = vi.fn(() => mock.transport);
   const client = new DaemonClient({
@@ -1011,8 +1257,7 @@ test("encodes a password containing spaces for both header and WebSocket subprot
   await connected;
   expect(transportFactory).toHaveBeenCalledWith({
     url: "ws://test",
-    headers: { Authorization: "Bearer b64u.dHdvIHdvcmRz" },
-    protocols: ["fulcra.v1", "fulcra.auth.dHdvIHdvcmRz"],
+    headers: {},
   });
   expect(JSON.parse(assertStr(mock.sent[0]))).toMatchObject({
     type: "hello",
@@ -1020,38 +1265,13 @@ test("encodes a password containing spaces for both header and WebSocket subprot
   });
 });
 
-test("uses a local credential over a saved password when the desktop bridge provides one", async () => {
+test("uses the saved host password", async () => {
   const mock = createMockTransport();
   const transportFactory = vi.fn(() => mock.transport);
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "desktop-managed",
-    password: "stale-password",
-    localCredential: async () => "current-local-token",
-    reconnect: { enabled: false },
-    transportFactory,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  await vi.waitFor(() => expect(transportFactory).toHaveBeenCalled());
-  mock.triggerOpen({ preserveSent: true });
-  await connected;
-  expect(transportFactory).toHaveBeenCalledWith({ url: "ws://test", headers: {} });
-  expect(JSON.parse(assertStr(mock.sent[0]))).toMatchObject({
-    type: "hello",
-    auth: { kind: "localCredential", token: "current-local-token" },
-  });
-});
-
-test("uses the saved host password when the desktop bridge has no credential for the target", async () => {
-  const mock = createMockTransport();
-  const transportFactory = vi.fn(() => mock.transport);
-  const localCredential = vi.fn(async () => undefined);
   const client = new DaemonClient({
     url: "ws://remote-host",
     clientId: "remote-saved-host",
     password: "saved-password",
-    localCredential,
     reconnect: { enabled: false },
     transportFactory,
   });
@@ -1060,7 +1280,6 @@ test("uses the saved host password when the desktop bridge has no credential for
   await vi.waitFor(() => expect(transportFactory).toHaveBeenCalled());
   mock.triggerOpen({ preserveSent: true });
   await connected;
-  expect(localCredential).toHaveBeenCalledOnce();
   expect(JSON.parse(assertStr(mock.sent[0]))).toMatchObject({
     type: "hello",
     auth: { kind: "password", password: "saved-password" },
@@ -1097,10 +1316,11 @@ test("advertises client capabilities in hello", async () => {
     clientType: "cli",
     protocolVersion: 1,
     capabilities: {
-      app_archive_confirmation: false,
+      agent_active_turn_behaviors: true,
       all_providers: true,
       selective_agent_timeline: true,
       timeline_replacement_invalidation: true,
+      timeline_rewind_operations: true,
       provider_snapshot_references: true,
       explicit_event_subscriptions: true,
       owned_subscriptions: true,
@@ -1114,11 +1334,15 @@ test("advertises client capabilities in hello", async () => {
       terminal_reflowable_snapshot: true,
       terminal_chunked_replay: true,
       timeline_notifications: true,
+      timeline_provider_switches: true,
       plugin_timeline_items: true,
+      plugin_binary_payloads: true,
       workspace_setup_blocked: true,
-      command_centre_permission: true,
       workspace_setup_observation: true,
+      workspace_waiting_status: true,
       hello_rejection: true,
+      evolvable_hello_rejection: true,
+      background_agents: true,
       browser_host: {
         supportedCommands: ["list_tabs"],
         hostKind: "desktop app",
@@ -1462,7 +1686,7 @@ test("keeps the transport connected when a session RPC ping times out", async ()
   await connectPromise;
   expect(client.getConnectionState().status).toBe("connected");
 
-  await expect(client.ping({ timeoutMs: 1 })).rejects.toThrow("Timeout waiting for message");
+  await expect(client.ping({ timeoutMs: 1 })).rejects.toThrow("No response to ping after");
 
   expect(client.getConnectionState().status).toBe("connected");
 });
@@ -1496,6 +1720,47 @@ test("waits for the daemon to acknowledge push token revocation", async () => {
   await revocation;
 });
 
+test("registers a push token with or without notification preferences", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_push_preferences",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pushNotificationPreferences: true } });
+  await connectPromise;
+
+  client.registerPushToken("ExponentPushToken[legacy-call]");
+  expect(parseSentFrame(mock.sent.at(-1))).toEqual({
+    type: "register_push_token",
+    token: "ExponentPushToken[legacy-call]",
+  });
+
+  const preferences = {
+    enabled: true,
+    events: {
+      agentPermission: true,
+      agentError: true,
+      agentFinished: true,
+      terminalNeedsInput: true,
+      terminalFinished: false,
+    },
+    plugins: {
+      enabled: true,
+      muted: ["review-bot"],
+    },
+  };
+  client.registerPushToken("ExponentPushToken[with-prefs]", preferences);
+  expect(parseSentFrame(mock.sent.at(-1))).toEqual({
+    type: "register_push_token",
+    token: "ExponentPushToken[with-prefs]",
+    preferences,
+  });
+});
+
 test("bounds the wait for push token revocation", async () => {
   useHeartbeatClock();
   const mock = createMockTransport();
@@ -1511,13 +1776,39 @@ test("bounds the wait for push token revocation", async () => {
   await connectPromise;
 
   const revocation = client.unregisterPushToken("ExponentPushToken[test-device]");
-  const rejection = expect(revocation).rejects.toThrow("Timeout waiting for message (2000ms)");
+  const rejection = expect(revocation).rejects.toThrow(
+    "No response to push.unregister.request after 2000ms",
+  );
   await vi.advanceTimersByTimeAsync(1_999);
   expect(client.getConnectionState().status).toBe("connected");
 
   await vi.advanceTimersByTimeAsync(1);
   await rejection;
   expect(client.getConnectionState().status).toBe("connected");
+});
+
+test("identifies the request when marking an agent as read times out", async () => {
+  useHeartbeatClock();
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_attention_timeout",
+    reconnect: { enabled: false },
+    transportFactory: () => transport.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  transport.triggerOpen();
+  await connected;
+
+  const outcome = client.clearAgentAttention("agent-1").catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await outcome).toMatchObject({
+    name: "DaemonConnectionError",
+    code: "DAEMON_REQUEST_TIMEOUT",
+    message: "No response to clear_agent_attention after 60000ms",
+  });
+  expect(client.isConnected).toBe(true);
 });
 
 test("defaults session RPC waiters to sixty seconds", async () => {
@@ -1564,8 +1855,108 @@ test("defaults session RPC waiters to sixty seconds", async () => {
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (60000ms)");
+  await expect(responsePromise).rejects.toThrow("No response to fetch_agent_request after 60000ms");
 });
+
+test.each([
+  [
+    "archive_workspace_request",
+    (client: DaemonClient) => client.archiveWorkspace("workspace-1"),
+    (requestId: string) => ({
+      type: "archive_workspace_response" as const,
+      payload: {
+        requestId,
+        workspaceId: "workspace-1",
+        archivedAt: "2026-01-01T00:00:00.000Z",
+        error: null,
+      },
+    }),
+  ],
+  [
+    "paseo_worktree_archive_request",
+    (client: DaemonClient) => client.archivePaseoWorktree({ worktreePath: "/repo/worktree" }),
+    (requestId: string) => ({
+      type: "paseo_worktree_archive_response" as const,
+      payload: { requestId, success: true, removedAgents: [], error: null },
+    }),
+  ],
+  [
+    "workspace.recovery.restore.request",
+    (client: DaemonClient) => client.restoreWorkspace("workspace-1"),
+    (requestId: string) => ({
+      type: "workspace.recovery.restore.response" as const,
+      payload: { requestId, workspaceId: "workspace-1", accepted: true, error: null },
+    }),
+  ],
+  [
+    "workspace.archive.undo.request",
+    (client: DaemonClient) => client.undoWorkspaceArchive("workspace-1"),
+    (requestId: string) => ({
+      type: "workspace.archive.undo.response" as const,
+      payload: { requestId, workspaceId: "workspace-1", accepted: true, error: null },
+    }),
+  ],
+  [
+    "open_project_request",
+    (client: DaemonClient) => client.openProject("/repo/worktree"),
+    (requestId: string) => ({
+      type: "open_project_response" as const,
+      payload: { requestId, workspace: null, error: null },
+    }),
+  ],
+  [
+    "create_paseo_worktree_request",
+    (client: DaemonClient) => client.createPaseoWorktree({ cwd: "/repo", worktreeSlug: "topic" }),
+    (requestId: string) => ({
+      type: "create_paseo_worktree_response" as const,
+      payload: { requestId, workspace: null, error: null, setupTerminalId: null },
+    }),
+  ],
+] as const)(
+  "waits on %s across queued and bounded daemon stages until response or disconnect",
+  async (_type, run, buildResponse) => {
+    useHeartbeatClock();
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "worktree-lifecycle-wait-test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => transport.transport,
+    });
+    clients.push(client);
+
+    const connecting = client.connect();
+    transport.triggerOpen();
+    await connecting;
+
+    const pending = run(client);
+    const sentFrame = JSON.parse(assertStr(transport.sent.at(-1))) as {
+      message: { requestId: string };
+    };
+    let settled = false;
+    void pending.then(
+      () => {
+        settled = true;
+        return undefined;
+      },
+      () => {
+        settled = true;
+        return undefined;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(200_000);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    transport.triggerMessage(wrapSessionMessage(buildResponse(sentFrame.message.requestId)));
+    await expect(pending).resolves.not.toThrow();
+
+    const disconnected = run(client);
+    transport.triggerClose({ code: 1006, reason: "gone" });
+    await expect(disconnected).rejects.toMatchObject({ code: "DAEMON_CONNECTION_LOST" });
+  },
+);
 
 test("honors explicit fetchAgent timeout below the session RPC default", async () => {
   useHeartbeatClock();
@@ -1612,7 +2003,7 @@ test("honors explicit fetchAgent timeout below the session RPC default", async (
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (5000ms)");
+  await expect(responsePromise).rejects.toThrow("No response to fetch_agent_request after 5000ms");
 });
 
 test("preserves legacy fetchAgent id overload", async () => {
@@ -1776,7 +2167,9 @@ test("honors explicit fetchAgentTimeline timeout below the session RPC default",
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (2000ms)");
+  await expect(responsePromise).rejects.toThrow(
+    "No response to fetch_agent_timeline_request after 2000ms",
+  );
 });
 
 test("lists the full agent prompt index", async () => {
@@ -1869,7 +2262,7 @@ test("honors explicit fetchAgents timeout below the session RPC default", async 
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (1200ms)");
+  await expect(responsePromise).rejects.toThrow("No response to fetch_agents_request after 1200ms");
 });
 
 test("honors explicit shutdownServer timeout below the session RPC default", async () => {
@@ -1915,7 +2308,9 @@ test("honors explicit shutdownServer timeout below the session RPC default", asy
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (1500ms)");
+  await expect(responsePromise).rejects.toThrow(
+    "No response to shutdown_server_request after 1500ms",
+  );
 });
 
 test("honors explicit getDaemonStatus timeout below the session RPC default", async () => {
@@ -1961,7 +2356,44 @@ test("honors explicit getDaemonStatus timeout below the session RPC default", as
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (1500ms)");
+  await expect(responsePromise).rejects.toThrow(
+    "No response to daemon.get_status.request after 1500ms",
+  );
+});
+
+test("forwards forceRefresh in getDaemonStatus", async () => {
+  useHeartbeatClock();
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    client: { type: "cli" },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { daemonStatusRpc: true } });
+  await connectPromise;
+
+  const pending = client.getDaemonStatus({
+    requestId: "req-daemon-status-force",
+    forceRefresh: true,
+    includeProviders: true,
+  });
+
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "daemon.get_status.request",
+    requestId: "req-daemon-status-force",
+    forceRefresh: true,
+    includeProviders: true,
+  });
+
+  await client.close();
+  await expect(pending).rejects.toThrow("Daemon client closed");
 });
 
 test("honors explicit getDaemonPairingOffer timeout below the session RPC default", async () => {
@@ -2007,7 +2439,9 @@ test("honors explicit getDaemonPairingOffer timeout below the session RPC defaul
   expect(settled).toBe(false);
 
   await vi.advanceTimersByTimeAsync(1);
-  await expect(responsePromise).rejects.toThrow("Timeout waiting for message (1500ms)");
+  await expect(responsePromise).rejects.toThrow(
+    "No response to daemon.get_pairing_offer.request after 1500ms",
+  );
 });
 
 test("gates config reload on the daemon capability", async () => {
@@ -2146,8 +2580,7 @@ describe("plugin catalog", () => {
         payload: { requestId: request.requestId, plugins: respond(request) },
       }),
     );
-    // FULCRA(FU-657): Fulcra's catalog is an object that keeps trusted host fields; read `.plugins`.
-    return { request, plugins: (await response).plugins };
+    return { request, plugins: await response };
   }
 
   test("reuses retained client bundles the daemon leaves out", async () => {
@@ -2414,7 +2847,9 @@ test("keeps enable and disable inside the session RPC deadline", async () => {
       expect(settled).toBe(false);
 
       await vi.advanceTimersByTimeAsync(1);
-      await expect(pending).rejects.toThrow("Timeout waiting for message (60000ms)");
+      await expect(pending).rejects.toThrow(
+        `No response to plugin.${action}.request after 60000ms`,
+      );
     }
   } finally {
     vi.useRealTimers();
@@ -2488,6 +2923,70 @@ test("rejects a pending plugin reload when the connection closes", async () => {
   const reconnecting = client.connect();
   mock.triggerOpen();
   await reconnecting;
+  expect(mock.sent).toEqual([]);
+});
+
+test("toggles plugin required state when host advertises pluginRequired", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pluginRequired: true } });
+  await connectPromise;
+
+  const pending = client.setPluginRequired("example", true);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toEqual({
+    type: "plugin.set_required.request",
+    requestId: expect.any(String),
+    pluginId: "example",
+    required: true,
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "plugin.set_required.response",
+      payload: {
+        requestId: request.requestId,
+        plugin: {
+          id: "example",
+          path: "/plugins/example",
+          enabled: true,
+          required: true,
+          status: "running",
+        },
+      },
+    }),
+  );
+
+  await expect(pending).resolves.toMatchObject({ id: "example", required: true });
+});
+
+test("rejects setPluginRequired when host predates pluginRequired", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { pluginManagement: true } });
+  await connectPromise;
+
+  await expect(client.setPluginRequired("example", true)).rejects.toThrow(
+    "Update the host to configure required plugins.",
+  );
   expect(mock.sent).toEqual([]);
 });
 
@@ -2581,7 +3080,7 @@ test("keeps default connect timeout shorter than session RPC waiters", async () 
   }
 });
 
-test("foreground verification replaces a silently broken socket without waiting for heartbeats", async () => {
+test("foreground tears down a silently dead socket after two fresh five-second windows and reconnects at once", async () => {
   useHeartbeatClock();
   const first = new FakeDaemon();
   const second = new FakeDaemon();
@@ -2599,10 +3098,167 @@ test("foreground verification replaces a silently broken socket without waiting 
   await connection;
 
   client.ensureConnected({ verify: true });
-  await vi.advanceTimersByTimeAsync(3_000);
+  expect(first.pingTimestamps()).toEqual(["0s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  // The first silent window is followed by a second check at once, not ten seconds later.
+  expect(first.closesFromClient()).toEqual([]);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s"]);
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(first.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  // The reconnect is immediate: no 1.5s backoff after a foreground liveness teardown.
   expect(attempts).toBe(2);
   second.openConnection();
   expect(client.getConnectionState()).toEqual({ status: "connected" });
+  // The replacement runs the normal heartbeat cadence.
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(second.pingTimestamps()).toEqual(["20s"]);
+  expect(second.closesFromClient()).toEqual([]);
+});
+
+test("foreground replaces a stale connect attempt and retries at the base delay if it fails", async () => {
+  useHeartbeatClock();
+  const stalled = new FakeDaemon();
+  const replacement = new FakeDaemon();
+  const healthy = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("foreground-stalled", [
+    stalled,
+    replacement,
+    healthy,
+  ]);
+  const connection = client.connect();
+  void connection.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(client.getConnectionState().status).toBe("connecting");
+
+  client.ensureConnected({ verify: true });
+  expect(attempts()).toBe(2);
+  expect(stalled.closesFromClient()).toHaveLength(1);
+
+  replacement.daemonClosesWith("network still waking");
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(3);
+  healthy.openConnection();
+  await connection;
+  expect(client.getConnectionState().status).toBe("connected");
+});
+
+test("foreground preserves RPCs waiting for a pending handshake", async () => {
+  useHeartbeatClock();
+  const stalled = new FakeDaemon();
+  const replacement = new FakeDaemon();
+  const { client } = connectThroughReplacements("foreground-queued", [stalled, replacement]);
+  const connection = client.connect();
+  void connection.catch(() => undefined);
+  const ping = client.ping({ requestId: "queued-ping", timeoutMs: 10_000 });
+  void ping.catch(() => undefined);
+
+  await vi.advanceTimersByTimeAsync(5_000);
+  client.ensureConnected({ verify: true });
+  replacement.openConnection();
+
+  await connection;
+  await expect(ping).resolves.toMatchObject({ requestId: "queued-ping" });
+});
+
+test("a failed hello retires the deadline of the foreground replacement", async () => {
+  useHeartbeatClock();
+  const stalled = new FakeDaemon();
+  const closing = new FakeDaemon();
+  const healthy = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements(
+    "foreground-failed-hello",
+    [stalled, closing, healthy],
+    { connectTimeoutMs: 4_000 },
+  );
+  const connection = client.connect();
+  void connection.catch(() => undefined);
+  await vi.advanceTimersByTimeAsync(3_100);
+  client.ensureConnected({ verify: true });
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(3_900);
+  closing.socketFailsOnHello();
+
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(client.lastError).toBe("WebSocket not open");
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(3);
+  healthy.openConnection();
+  await connection;
+});
+
+test("foreground keeps a connect attempt that just started", async () => {
+  useHeartbeatClock();
+  const pending = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("foreground-fresh", [pending]);
+  const connection = client.connect();
+  await vi.advanceTimersByTimeAsync(500);
+
+  client.ensureConnected({ verify: true });
+  expect(attempts()).toBe(1);
+  expect(pending.closesFromClient()).toEqual([]);
+
+  pending.openConnection();
+  await connection;
+  expect(client.getConnectionState().status).toBe("connected");
+});
+
+test("a handshake error followed by a close consumes one reconnect attempt", async () => {
+  useHeartbeatClock();
+  const [first, failed, recovered] = [
+    new FakeDaemon(),
+    new FakeDaemon(),
+    new FakeDaemon(),
+  ] as const;
+  const { client, attempts } = connectThroughReplacements("error-and-close", [
+    first,
+    failed,
+    recovered,
+  ]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  first.daemonClosesWith("connection lost");
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(attempts()).toBe(2);
+  failed.triggerError(new Error("read ECONNRESET"));
+  failed.daemonClosesWith("abnormal closure");
+  await vi.advanceTimersByTimeAsync(2_999);
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(3);
+  recovered.openConnection();
+  expect(client.getConnectionState().status).toBe("connected");
+});
+
+test("foreground resets the retry delay after failed connections in the background", async () => {
+  useHeartbeatClock();
+  const daemons = Array.from({ length: 7 }, () => new FakeDaemon());
+  const { client, attempts } = connectThroughReplacements("foreground-backoff", daemons);
+  const connection = client.connect();
+  daemons[0]!.openConnection();
+  await connection;
+
+  daemons[0]!.daemonClosesWith("network suspended");
+  for (let retry = 0; retry < 4; retry += 1) {
+    await vi.advanceTimersByTimeAsync(1_500 * 2 ** retry);
+    expect(attempts()).toBe(retry + 2);
+    daemons[retry + 1]!.daemonClosesWith("network suspended");
+  }
+
+  client.ensureConnected({ verify: true });
+  expect(attempts()).toBe(6);
+  daemons[5]!.daemonClosesWith("network still waking");
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(6);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(7);
+  daemons[6]!.openConnection();
+  expect(client.getConnectionState().status).toBe("connected");
 });
 
 test("foreground verification preserves a healthy socket and deduplicates simultaneous checks", async () => {
@@ -2627,7 +3283,503 @@ test("foreground verification preserves a healthy socket and deduplicates simult
   expect(daemon.closesFromClient()).toEqual([]);
 });
 
-test("an obsolete foreground probe cannot close a replacement connection", async () => {
+test("chunks prevent heartbeat misses until silence causes two misses", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "bulk-resume",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => daemon.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  let measurementError: unknown;
+  void client.measureLatency({ timeoutMs: 5_000 }).catch((error: unknown) => {
+    measurementError = error;
+  });
+  // Chunks complete every four seconds for the first 36 seconds; no pong ever arrives.
+  for (let index = 0; index < 9; index++) {
+    await vi.advanceTimersByTimeAsync(4_000);
+    daemon.receiveChunk(index === 0);
+    expect(daemon.closesFromClient()).toEqual([]);
+  }
+  expect(measurementError).toEqual(
+    expect.objectContaining({
+      message: "Latency measurement timed out (5000ms)",
+    }),
+  );
+  // Progress inside the foreground window returned the heartbeat to its normal cadence.
+  expect(daemon.pingTimestamps()).toEqual(["0s", "15s"]);
+  await vi.advanceTimersByTimeAsync(19_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "15s", "40s"]);
+  await vi.advanceTimersByTimeAsync(24_999);
+  expect(daemon.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "15s", "40s", "65s"]);
+  expect(daemon.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+});
+
+test("foreground preserves a multi-MB transfer with its pong queued behind chunks", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "bulk-resume",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => daemon.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(3_001);
+  expect(daemon.closesFromClient()).toEqual([]);
+  for (let index = 0; index < 5; index++) {
+    await vi.advanceTimersByTimeAsync(4_000);
+    daemon.receiveChunk(index === 0);
+    expect(daemon.closesFromClient()).toEqual([]);
+  }
+  // The first chunk landed seven seconds after foreground: the first window was silent, the
+  // second saw progress, so the cycle ended without a teardown and the cadence is normal again.
+  expect(daemon.pingTimestamps()).toEqual(["0s", "5s", "20s"]);
+  daemon.finishTransfer();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+});
+
+test("chunk progress beyond the daemon lease keeps sending heartbeat pings", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "long-download",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => daemon.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  for (let index = 0; index < 12; index++) {
+    await vi.advanceTimersByTimeAsync(4_000);
+    daemon.receiveChunk(index === 0);
+    // Each completed window starts the next ping ten seconds later,
+    // even though the response and all queued pongs are still in flight.
+    const now = (index + 1) * 4;
+    const expected = ["0s"];
+    if (now >= 15) expected.push("15s");
+    if (now >= 40) expected.push("40s");
+    expect(daemon.pingTimestamps()).toEqual(expected);
+    expect(daemon.closesFromClient()).toEqual([]);
+  }
+  daemon.finishTransfer();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+});
+
+function connectThroughReplacements(
+  clientId: string,
+  daemons: FakeDaemon[],
+  options?: { reconnect?: { enabled: boolean }; connectTimeoutMs?: number },
+): { client: DaemonClient; attempts: () => number } {
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId,
+    logger: noopLogger,
+    ...options,
+    transportFactory: () => {
+      const daemon = daemons[Math.min(attempts, daemons.length - 1)]!;
+      attempts += 1;
+      return daemon.transport;
+    },
+  });
+  clients.push(client);
+  return { client, attempts: () => attempts };
+}
+
+test("foreground supersedes a heartbeat that straddled the suspension without counting a miss", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("resume-before-expiry", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  first.daemonGoesSilent();
+  await vi.advanceTimersByTimeAsync(10_000); // heartbeat ping outstanding when the OS suspends JS
+  await vi.advanceTimersByTimeAsync(14_990); // resume: AppState lands before the stale timer
+  client.ensureConnected({ verify: true });
+  expect(first.pingTimestamps()).toEqual(["10s", "24.99s"]);
+  await vi.advanceTimersByTimeAsync(10); // the stale deadline passes without a miss
+  await vi.advanceTimersByTimeAsync(4_990);
+  expect(first.closesFromClient()).toEqual([]);
+  expect(first.pingTimestamps()).toEqual(["10s", "24.99s", "29.99s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("foreground does not inherit a miss recorded before the app was suspended", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("resume-after-expiry", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  first.daemonGoesSilent();
+  await vi.advanceTimersByTimeAsync(25_000); // ping at 10s missed at 25s, before or during suspension
+  client.ensureConnected({ verify: true });
+  expect(first.pingTimestamps()).toEqual(["10s", "25s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  // Two fresh windows: the old miss would have torn down here.
+  expect(first.closesFromClient()).toEqual([]);
+  expect(first.pingTimestamps()).toEqual(["10s", "25s", "30s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("a slow but healthy socket survives foreground after a miss before the suspension", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("resume-slow-pong", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  daemon.daemonGoesSilent();
+  await vi.advanceTimersByTimeAsync(25_000); // one miss
+  daemon.daemonAnswersPingsAfter("5.5s");
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts()).toBe(1);
+});
+
+test("a pong that arrives after the first foreground window keeps the connection and restores the cadence", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonAnswersPingsAfter("5.5s");
+  const { client, attempts } = connectThroughReplacements("slow-pong", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "5s"]);
+  await vi.advanceTimersByTimeAsync(55_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(attempts()).toBe(1);
+  // After the late pong the heartbeat runs ten seconds after each settled probe again.
+  expect(daemon.pingTimestamps()).toEqual(["0s", "5s", "15.5s", "31s", "46.5s"]);
+});
+
+test("a latency measurement outstanding at foreground keeps its own deadline, then the cycle runs", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("latency-then-foreground", [
+    first,
+    second,
+  ]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  const measurement = client.measureLatency({ timeoutMs: 1_000 });
+  const measurementError = measurement.then(
+    () => null,
+    (error: unknown) => error,
+  );
+  client.ensureConnected({ verify: true });
+  expect(first.pingTimestamps()).toEqual(["0s"]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(measurementError).resolves.toEqual(
+    expect.objectContaining({ message: "Latency measurement timed out (1000ms)" }),
+  );
+  expect(first.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "1s", "6s"]);
+  expect(first.closesFromClient()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("a shared latency probe's activity from before foreground does not satisfy the fresh check", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("stale-activity", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  void client.measureLatency({ timeoutMs: 5_000 }).catch(() => {});
+  first.receiveChunk(true); // a frame arrived while the measurement was outstanding, then the socket died
+  client.ensureConnected({ verify: true });
+  expect(first.pingTimestamps()).toEqual(["0s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  // The measurement's own deadline passed; the foreground cycle starts its first fresh window now.
+  expect(first.closesFromClient()).toEqual([]);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s", "10s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("a latency measurement that joined a heartbeat probe survives the foreground check", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonAnswersPingsAfter("2s");
+  const { client, attempts } = connectThroughReplacements("latency-joins-heartbeat", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  await vi.advanceTimersByTimeAsync(10_000); // the first heartbeat ping is outstanding
+  const measurement = client.measureLatency({ timeoutMs: 5_000 });
+  await vi.advanceTimersByTimeAsync(1_000);
+  client.ensureConnected({ verify: true });
+  expect(daemon.pingTimestamps()).toEqual(["10s", "11s"]);
+  // The heartbeat's pong lands at 12s and answers the measurement that joined it.
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(measurement).resolves.toBe(2000);
+  await vi.advanceTimersByTimeAsync(19_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(attempts()).toBe(1);
+  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "22s"]);
+});
+
+test("a joined latency measurement outlives a silent foreground window until its own deadline", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonAnswersPingsAfter("7s");
+  const { client, attempts } = connectThroughReplacements("latency-outlives-window", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  await vi.advanceTimersByTimeAsync(10_000); // the first heartbeat ping is outstanding
+  const measurement = client.measureLatency({ timeoutMs: 10_000 });
+  await vi.advanceTimersByTimeAsync(1_000);
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000); // the first window closes silent at 16s
+  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "16s"]);
+  // The heartbeat's pong lands at 17s, inside the second window and before the 20s deadline.
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(measurement).resolves.toBe(7000);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(attempts()).toBe(1);
+  expect(daemon.pingTimestamps()).toEqual(["10s", "11s", "16s", "27s"]);
+});
+
+// Fake timers cannot suspend: a suspension is modelled as the wall clock jumping forward while
+// the pending window timer stays queued, then firing late on resume.
+async function suspendFor(ms: number): Promise<void> {
+  vi.setSystemTime(Date.now() + ms);
+}
+
+test("a foreground window that spanned a second suspension is discarded when the timer fires first", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("suspended-mid-cycle-timer", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000); // window 1 silent, window 2 outstanding
+  expect(daemon.pingTimestamps()).toEqual(["0s", "5s"]);
+  await suspendFor(60_000);
+  daemon.daemonAnswersPingsAfter("fast"); // the socket is healthy on resume
+  await vi.advanceTimersByTimeAsync(5_000); // window 2's timer fires late
+  client.ensureConnected({ verify: true }); // then AppState lands
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts()).toBe(1);
+});
+
+test("a foreground window that spanned a second suspension is discarded when AppState fires first", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("suspended-mid-cycle-appstate", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "5s"]);
+  await suspendFor(60_000);
+  daemon.daemonAnswersPingsAfter("fast");
+  client.ensureConnected({ verify: true }); // AppState lands before the queued timer
+  await vi.advanceTimersByTimeAsync(5_000); // window 2's timer fires late
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts()).toBe(1);
+});
+
+test("a dead socket after a second suspension mid-cycle still gets two fresh windows", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("suspended-mid-cycle-dead", [
+    first,
+    second,
+  ]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  first.receiveChunk(true); // a frame before the second suspension is not evidence after it
+  await suspendFor(60_000);
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000); // the late timer discards window 2 and starts over
+  expect(first.pingTimestamps()).toEqual(["0s", "5s", "10s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.closesFromClient()).toEqual([]);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s", "10s", "15s"]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+});
+
+test("repeated foreground events share one cycle and do not restart its windows", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("repeated-foreground", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  for (let elapsedSeconds = 1; elapsedSeconds <= 9; elapsedSeconds++) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    client.ensureConnected({ verify: true });
+    expect(first.closesFromClient()).toEqual([]);
+  }
+  expect(first.pingTimestamps()).toEqual(["0s", "5s"]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(attempts()).toBe(2);
+  second.openConnection();
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+test("a late pong from the replaced socket does not count for the replacement", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  second.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("late-pong", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts()).toBe(2);
+  second.openConnection();
+  client.ensureConnected({ verify: true });
+  expect(second.pingTimestamps()).toEqual(["10s"]);
+  await vi.advanceTimersByTimeAsync(2_000);
+  first.daemonSendsPong();
+  await vi.advanceTimersByTimeAsync(8_000);
+  expect(second.pingTimestamps()).toEqual(["10s", "15s"]);
+  expect(second.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+  expect(first.closesFromClient()).toEqual([{ code: 1001, reason: "Liveness check timed out" }]);
+});
+
+test("closing the client in the middle of a foreground cycle stops it", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  first.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("close-mid-cycle", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s"]);
+  await client.close();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(first.pingTimestamps()).toEqual(["0s", "5s"]);
+  expect(first.closesFromClient()).toEqual([{ code: 1000, reason: "Client closed" }]);
+  expect(attempts()).toBe(1);
+  expect(client.getConnectionState()).toEqual({ status: "disposed" });
+});
+
+test("a foreground teardown with reconnect disabled reports the timeout and stays down", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("no-reconnect", [daemon], {
+    reconnect: { enabled: false },
+  });
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(client.getConnectionState()).toEqual({
+    status: "disconnected",
+    reason: "Liveness check timed out (5000ms)",
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts()).toBe(1);
+});
+
+test("the immediate reconnect after a foreground teardown backs off normally if it fails", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  const second = new FakeDaemon();
+  const third = new FakeDaemon();
+  first.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("no-storm", [first, second, third]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(attempts()).toBe(2);
+  second.daemonClosesWith("connection refused");
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(3);
+  third.openConnection();
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+});
+
+test("an obsolete heartbeat cannot close a replacement connection", async () => {
   useHeartbeatClock();
   const first = new FakeDaemon();
   const second = new FakeDaemon();
@@ -2720,6 +3872,18 @@ test("starts pinging one interval after connecting and holds the cadence", async
   expect(session.pingTimestamps()).toEqual(["10s", "20s", "30s"]);
 });
 
+test("a client with the liveness heartbeat off never pings on its own", async () => {
+  useHeartbeatClock();
+  const session = new DaemonClientSession({ livenessHeartbeat: false });
+  session.daemonAnswersPingsAfter("fast");
+
+  await session.connect();
+  await session.advance(60_000);
+
+  expect(session.state()).toEqual({ status: "connected" });
+  expect(session.pingTimestamps()).toEqual([]);
+});
+
 test("stops pinging once the connection is gone", async () => {
   useHeartbeatClock();
   const session = new DaemonClientSession();
@@ -2742,6 +3906,30 @@ test("sends only one ping while a slow pong is still outstanding", async () => {
   await session.advance(20_000);
 
   expect(session.pingTimestamps()).toEqual(["10s"]);
+});
+
+test("a heartbeat sharing a latency measurement still saves the RTT", async () => {
+  useHeartbeatClock();
+  const session = new DaemonClientSession();
+  session.daemonAnswersPingsAfter("2s");
+  await session.connect();
+  await session.advance(9_000);
+  const measurement = session.measureLatency({ timeoutMs: 5_000 });
+  await session.advance(2_000);
+  await expect(measurement).resolves.toBe(2000);
+  expect(session.lastLivenessRttMs()).toBe(2000);
+});
+
+test("a measurement that joins an in-flight ping reports that ping's round trip", async () => {
+  useHeartbeatClock();
+  const session = new DaemonClientSession();
+  session.daemonAnswersPingsAfter("2s");
+  await session.connect();
+  await session.advance(11_000); // the heartbeat ping sent at 10s is still outstanding
+  const measurement = session.measureLatency({ timeoutMs: 5_000 });
+  await session.advance(1_000);
+  await expect(measurement).resolves.toBe(2000);
+  expect(session.lastLivenessRttMs()).toBe(2000);
 });
 
 test("reports the round-trip time of the last successful heartbeat", async () => {
@@ -3274,6 +4462,101 @@ test("readFile resolves from binary file frames when the daemon supports them", 
   expect(new TextDecoder().decode(result.bytes)).toBe("hello");
 });
 
+test("readFileConditional sends ifRevision and handles notModified without binary bytes", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_cond_hit");
+
+  const responsePromise = client.readFileConditional("/tmp/project", "logo.png", {
+    ifRevision: "1:2:5:100",
+    requestId: "req-cond-hit",
+  });
+
+  expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
+    type: "session",
+    message: {
+      type: "file_explorer_request",
+      cwd: "/tmp/project",
+      path: "logo.png",
+      mode: "file",
+      acceptBinary: true,
+      ifRevision: "1:2:5:100",
+      requestId: "req-cond-hit",
+    },
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "file_explorer_response",
+      payload: {
+        cwd: "/tmp/project",
+        path: "logo.png",
+        mode: "file",
+        directory: null,
+        file: null,
+        error: null,
+        requestId: "req-cond-hit",
+        notModified: true,
+        revision: "1:2:5:100",
+        modifiedAt: "2026-12-10T00:00:00.000Z",
+        size: 5,
+        mimeType: "image/png",
+        kind: "image",
+      },
+    }),
+  );
+
+  await expect(responsePromise).resolves.toEqual({
+    status: "not_modified",
+    path: "logo.png",
+    mime: "image/png",
+    size: 5,
+    kind: "image",
+    modifiedAt: "2026-12-10T00:00:00.000Z",
+    revision: "1:2:5:100",
+  });
+});
+
+test("readFileConditional resolves modified bytes when changed or when old daemon ignores ifRevision", async () => {
+  const { mock, client } = await connectFileClient("clsk_file_cond_modified");
+
+  const responsePromise = client.readFileConditional("/tmp/project", "logo.png", {
+    ifRevision: "old-rev",
+    requestId: "req-cond-mod",
+  });
+
+  mock.triggerMessage(
+    encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileBegin,
+      requestId: "req-cond-mod",
+      metadata: {
+        mime: "image/png",
+        size: 5,
+        encoding: "binary",
+        modifiedAt: "2026-12-10T01:00:00.000Z",
+        revision: "new-rev",
+      },
+    }),
+  );
+  mock.triggerMessage(
+    encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileChunk,
+      requestId: "req-cond-mod",
+      payload: new TextEncoder().encode("world"),
+    }),
+  );
+  mock.triggerMessage(
+    encodeFileTransferFrame({
+      opcode: FileTransferOpcode.FileEnd,
+      requestId: "req-cond-mod",
+    }),
+  );
+
+  const result = await responsePromise;
+  expect(result.status).toBe("modified");
+  if (result.status !== "modified") throw new Error("expected modified");
+  expect(result.revision).toBe("new-rev");
+  expect(new TextDecoder().decode(result.bytes)).toBe("world");
+});
+
 test("readFile drops an old daemon's over-budget binary chunks and reports the refusal", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({
@@ -3738,6 +5021,62 @@ test("rejects an internal create before sending when the host predates internal 
   expect(mock.sent).toHaveLength(0);
 });
 
+test.each([
+  ["refusing unmatched requests", { preapproved: [], unmatched: "deny" as const }],
+  ["a native tool approval", { preapproved: [{ kind: "tool" as const, name: "Bash" }] }],
+])("a host that cannot evaluate tool policies is not sent %s", async (_label, toolPolicy) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  const update = "Update the host to use this tool policy.";
+  await expect(
+    client.createAgent({ config: { provider: "codex", cwd: "/tmp/project", toolPolicy } }),
+  ).rejects.toThrow(update);
+  await expect(
+    client.resumeAgent({ provider: "codex", sessionId: "session-1" }, { toolPolicy }),
+  ).rejects.toThrow(update);
+  expect(mock.sent).toHaveLength(0);
+});
+
+test("metadata needs a host that advertises entityMetadata and sends nothing to one that does not", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  const update = "Update the host to use metadata.";
+  await expect(
+    client.createAgent({ provider: "codex", cwd: "/tmp/project", metadata: { key: "value" } }),
+  ).rejects.toThrow(update);
+  await expect(
+    client.createWorkspace({
+      source: { kind: "directory", path: "/tmp/project" },
+      metadata: { key: "value" },
+    }),
+  ).rejects.toThrow(update);
+  await expect(client.setAgentMetadata("agent-1", { key: null })).rejects.toThrow(update);
+  await expect(client.setWorkspaceMetadata("workspace-1", { key: null })).rejects.toThrow(update);
+  expect(mock.sent).toHaveLength(0);
+});
+
 test("sends internal workspace creation and internal listings only to hosts that support them", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -4008,6 +5347,75 @@ test("sends project.add.request without creating a workspace", async () => {
     },
     error: null,
   });
+});
+
+test("WebSocket transport throws DAEMON_CONNECTION_LOST when closing or draining during addProject", async () => {
+  const logger = createMockLogger();
+  let wsOpen: (() => void) | null = null;
+  let wsMessage: ((event: { data: string }) => void) | null = null;
+  const fakeWs = {
+    readyState: 1,
+    bufferedAmount: 0,
+    send: () => undefined,
+    close: () => {
+      fakeWs.readyState = 3;
+    },
+    addEventListener: (event: string, listener: (ev?: unknown) => void) => {
+      if (event === "open") wsOpen = () => listener();
+      if (event === "message") wsMessage = listener as (ev: { data: string }) => void;
+    },
+    removeEventListener: () => undefined,
+  };
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    webSocketFactory: () => fakeWs,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  wsOpen?.();
+  wsMessage?.({
+    data: wrapSessionMessage({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "srv_ws_close_test",
+        hostname: null,
+        version: null,
+        features: { projectAdd: true, stableProjectIdentity: true },
+      },
+    }),
+  });
+  await connectPromise;
+
+  fakeWs.readyState = 2;
+  let syncFailure: unknown;
+  try {
+    await client.addProject("/tmp/project-closing", "req-add-closing");
+  } catch (error) {
+    syncFailure = error;
+  }
+  expect(syncFailure).toBeInstanceOf(DaemonConnectionError);
+  expect((syncFailure as DaemonConnectionError).code).toBe("DAEMON_CONNECTION_LOST");
+  expect((syncFailure as DaemonConnectionError).message).toBe("WebSocket not open (readyState=2)");
+
+  fakeWs.readyState = 1;
+  fakeWs.bufferedAmount = 2 * 1024 * 1024;
+  const drainPromise = client.addProject("/tmp/project-draining", "req-add-draining");
+  fakeWs.readyState = 3;
+  let drainFailure: unknown;
+  try {
+    await drainPromise;
+  } catch (error) {
+    drainFailure = error;
+  }
+  expect(drainFailure).toBeInstanceOf(DaemonConnectionError);
+  expect((drainFailure as DaemonConnectionError).code).toBe("DAEMON_CONNECTION_LOST");
+  expect((drainFailure as DaemonConnectionError).message).toBe("WebSocket closed while draining");
 });
 
 test("marks a workspace unread through the dotted RPC", async () => {
@@ -4285,6 +5693,98 @@ test("sends project.remove.request", async () => {
   );
 
   await expect(removePromise).resolves.toEqual({ removedWorkspaceIds: ["ws-main"] });
+});
+
+test("sends force on project.remove.request and throws ProjectRemoveBlockedError when blocked", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const blockedPromise = client.removeProject("remote:github.com/acme/app", {
+    force: false,
+    requestId: "req-remove-blocked",
+  });
+
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "project.remove.request",
+    requestId: "req-remove-blocked",
+    projectId: "remote:github.com/acme/app",
+  });
+
+  const blockedEntries = [
+    {
+      workspaceId: "ws-dirty",
+      warnings: [
+        {
+          code: "worktree.uncommitted_changes",
+          params: { files: 1, additions: 2, deletions: 0 },
+          message: "1 file has uncommitted changes that will be deleted.",
+        },
+      ],
+    },
+  ];
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.remove.response",
+      payload: {
+        requestId: "req-remove-blocked",
+        projectId: "remote:github.com/acme/app",
+        accepted: false,
+        removedWorkspaceIds: [],
+        error: "1 file has uncommitted changes that will be deleted.",
+        blocked: blockedEntries,
+      },
+    }),
+  );
+
+  await expect(blockedPromise).rejects.toSatisfy((error: unknown) => {
+    expect(error).toBeInstanceOf(ProjectRemoveBlockedError);
+    const blockedError = error as ProjectRemoveBlockedError;
+    expect(blockedError.message).toBe("1 file has uncommitted changes that will be deleted.");
+    expect(blockedError.projectId).toBe("remote:github.com/acme/app");
+    expect(blockedError.blocked).toEqual(blockedEntries);
+    expect(blockedError.removedWorkspaceIds).toEqual([]);
+    return true;
+  });
+
+  const forcedPromise = client.removeProject("remote:github.com/acme/app", {
+    force: true,
+    requestId: "req-remove-forced",
+  });
+
+  expect(parseSentFrame(mock.sent[1])).toEqual({
+    type: "project.remove.request",
+    requestId: "req-remove-forced",
+    projectId: "remote:github.com/acme/app",
+    force: true,
+  });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "project.remove.response",
+      payload: {
+        requestId: "req-remove-forced",
+        projectId: "remote:github.com/acme/app",
+        accepted: true,
+        removedWorkspaceIds: ["ws-dirty"],
+        error: null,
+      },
+    }),
+  );
+
+  await expect(forcedPromise).resolves.toEqual({ removedWorkspaceIds: ["ws-dirty"] });
 });
 
 test("sends worktree base-ref fields in create_paseo_worktree_request", async () => {
@@ -4581,9 +6081,7 @@ test("reconnects after relay close with replaced-by-new-connection reason", asyn
 
 test("stops reconnecting after the transport closes for an endpoint security failure", async () => {
   const close = { code: 4002, reason: "legacy security below required minimum" };
-  // FULCRA(FU-657): the Fulcra relay channel does not trust close text from the relay, so the
-  // reason reads "Relay connection closed". The refusal (no reconnect) stays the same.
-  const error = "Endpoint security handshake failed: Relay connection closed";
+  const error = "Endpoint security handshake failed: legacy security below required minimum";
   useHeartbeatClock();
   try {
     let attempts = 0;
@@ -4664,6 +6162,97 @@ test("logs configured runtime generation in connection transition events", async
       z.object({ generation: z.number().nullable().optional() }).parse(payload).generation,
     ).toBe(7);
   }
+});
+
+test("closing a client while subscription releases are in flight reports only the disposal", async () => {
+  const mock = createMockTransport();
+  let transportsCreated = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
+    transportFactory: () => {
+      transportsCreated += 1;
+      return mock.transport;
+    },
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const subscriptions = ["/tmp/one", "/tmp/two"].map((cwd) =>
+    client.observeCheckoutDiff(cwd, { mode: "uncommitted" }),
+  );
+  await vi.waitFor(() => expect(mock.sent).toHaveLength(2));
+  for (const [index, frame] of [...mock.sent].entries()) {
+    const request = parseSentFrame(frame);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "subscribe_checkout_diff_response",
+        payload: {
+          subscriptionId: `checkout-sub-${index}`,
+          cwd: request.cwd,
+          files: [],
+          error: null,
+          requestId: request.requestId,
+        },
+      }),
+    );
+  }
+  await Promise.all(subscriptions.map((subscription) => subscription.ready));
+
+  // The host runtime releases its handlers and closes the previous client without waiting.
+  const releases = subscriptions.map((subscription) =>
+    subscription.release().catch(() => undefined),
+  );
+  await vi.waitFor(() => expect(mock.sent).toHaveLength(4));
+
+  const statuses: string[] = [];
+  client.subscribeConnectionStatus((state) => statuses.push(state.status));
+  statuses.length = 0;
+
+  await client.close();
+  await Promise.all(releases);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(statuses).toEqual(["disposed"]);
+  expect(client.lastError).toBeNull();
+  expect(transportsCreated).toBe(1);
+});
+
+test("transitions out of connected synchronously when close() starts", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+  expect(client.isConnected).toBe(true);
+
+  const closePromise = client.close();
+
+  // Synchronously — before awaiting close() — connectionState must no longer report "connected"
+  // while the transport is already disposed.
+  expect(client.isConnected).toBe(false);
+  expect(client.getConnectionState()).toEqual({ status: "disposed" });
+
+  const observed: string[] = [];
+  client.subscribeConnectionStatus((state) => observed.push(state.status));
+  expect(observed).toEqual(["disposed"]);
+
+  await closePromise;
 });
 
 test("subscribes to checkout diff updates via RPC handshake", async () => {
@@ -5775,6 +7364,108 @@ test("fetches scoped recent provider sessions", async () => {
   });
 });
 
+test.each([
+  {
+    scenario: "successful rows after the default RPC deadline",
+    delayMs: 61_000,
+    payload: {
+      requestId: "recent-listing-deadline",
+      entries: [
+        {
+          providerId: "slow-acp",
+          providerLabel: "Slow ACP",
+          providerHandleId: "slow-session",
+          cwd: "/tmp/import-listing",
+          title: "Slow provider session",
+          firstPromptPreview: null,
+          lastPromptPreview: null,
+          lastActivityAt: "2026-04-30T12:34:56.000Z",
+        },
+      ],
+    },
+  },
+  {
+    scenario: "the server's provider timeout after ninety seconds",
+    delayMs: 90_001,
+    payload: {
+      requestId: "recent-listing-deadline",
+      entries: [],
+      providerErrors: [
+        {
+          provider: "slow-acp",
+          message: "Timed out listing importable sessions for provider 'slow-acp' after 90000ms",
+        },
+      ],
+    },
+  },
+])("recent provider listing receives $scenario", async ({ delayMs, payload }) => {
+  useHeartbeatClock();
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_import_listing_deadline",
+    reconnect: { enabled: false },
+    transportFactory: () => transport.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  transport.triggerOpen();
+  await connected;
+
+  const outcome = client
+    .fetchRecentProviderSessions({
+      requestId: "recent-listing-deadline",
+      providers: ["slow-acp"],
+      limit: 1,
+    })
+    .then(
+      (response) => ({ status: "success", response }),
+      (error: unknown) => ({ status: "error", error }),
+    );
+
+  await vi.advanceTimersByTimeAsync(delayMs);
+  transport.triggerMessage(
+    wrapSessionMessage({ type: "fetch_recent_provider_sessions_response", payload }),
+  );
+
+  expect(await outcome).toEqual({ status: "success", response: payload });
+  expect(client.isConnected).toBe(true);
+});
+
+test("recent provider listing still expires when the daemon never answers", async () => {
+  useHeartbeatClock();
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_import_listing_no_response",
+    reconnect: { enabled: false },
+    transportFactory: () => transport.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  transport.triggerOpen();
+  await connected;
+
+  const errors: unknown[] = [];
+  const listing = client
+    .fetchRecentProviderSessions({ providers: ["slow-acp"] })
+    .catch((error: unknown) => {
+      errors.push(error);
+    });
+
+  await vi.advanceTimersByTimeAsync(90_001);
+  expect(errors).toEqual([]);
+  await vi.advanceTimersByTimeAsync(9_999);
+  expect(errors).toEqual([
+    expect.objectContaining({
+      name: "DaemonConnectionError",
+      code: "DAEMON_REQUEST_TIMEOUT",
+    }),
+  ]);
+  await listing;
+  expect(client.isConnected).toBe(true);
+});
+
 test("imports an agent by provider handle id", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -6065,12 +7756,17 @@ test("requests provider snapshots conditionally and expands the compact response
   mock.triggerOpen();
   await connectPromise;
 
-  const promise = client.getProvidersSnapshot({ cwd: "/repo", ifNoneMatch: "previous-hash" });
+  const promise = client.getProvidersSnapshot({
+    cwd: "/repo",
+    ifNoneMatch: "previous-hash",
+    knownHashes: ["previous-hash", "another-directory-hash"],
+  });
   const request = parseSentFrame(mock.sent[0]);
   expect(request).toMatchObject({
     type: "get_providers_snapshot_request",
     cwd: "/repo",
     ifNoneMatch: "previous-hash",
+    knownHashes: ["previous-hash", "another-directory-hash"],
   });
 
   mock.triggerMessage(
@@ -6995,17 +8691,8 @@ test("rejects and logs a correlated response that violates the protocol schema",
             seqEnd: 1,
             sourceSeqRanges: [{ startSeq: 1, endSeq: 1 }],
             collapsed: [],
-            item: {
-              type: "tool_call",
-              callId: "call_cli_invalid",
-              name: "shell",
-              status: "inProgress",
-              detail: {
-                type: "unknown",
-                input: { command: "pwd" },
-                output: null,
-              },
-            },
+            // A known item type missing its required text is a producer bug, not a newer variant.
+            item: { type: "assistant_message" },
           },
         ],
         error: null,
@@ -7018,6 +8705,87 @@ test("rejects and logs a correlated response that violates the protocol schema",
     message: expect.stringMatching(/validation/i),
   });
   expect(warnings).toEqual(["Message validation failed"]);
+});
+
+test("resolves a timeline page from a newer daemon without the entries it does not recognize", async () => {
+  const mock = createMockTransport();
+  const warnings: Array<{ fields: unknown; message: string }> = [];
+  const logger: Logger = {
+    ...noopLogger,
+    warn: (fields, message) => warnings.push({ fields, message: message ?? "" }),
+  };
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const entry = (seq: number, item: Record<string, unknown>) => ({
+    timestamp: "2026-11-29T00:00:00.000Z",
+    provider: "codex",
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+    item,
+  });
+  const response = client.fetchAgentTimeline("agent_cli", { requestId: "req-newer" });
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId: "req-newer",
+        agentId: "agent_cli",
+        agent: null,
+        direction: "tail",
+        projection: "projected",
+        epoch: "epoch-1",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+        startCursor: { epoch: "epoch-1", seq: 1 },
+        endCursor: { epoch: "epoch-1", seq: 3 },
+        hasOlder: false,
+        hasNewer: false,
+        entries: [
+          entry(1, { type: "assistant_message", text: "Before" }),
+          entry(2, { type: "hologram", frames: 3 }),
+          entry(3, {
+            type: "tool_call",
+            callId: "call-1",
+            name: "shell",
+            status: "inProgress",
+            error: null,
+            detail: { type: "shell", command: "pwd" },
+          }),
+        ],
+        error: null,
+        cacheHint: "from a newer daemon",
+      },
+    }),
+  );
+
+  await expect(response).resolves.toMatchObject({
+    entries: [{ seqStart: 1, item: { type: "assistant_message", text: "Before" } }],
+  });
+  expect((await response).entries).toHaveLength(1);
+  expect(warnings).toEqual([
+    {
+      fields: {
+        msgType: "fetch_agent_timeline_response",
+        skipped: ["message.payload.entries.1", "message.payload.entries.2"],
+      },
+      message: "Skipped message elements this client does not recognize",
+    },
+  ]);
 });
 
 test("does not reject a request for an invalid correlated progress event", async () => {
@@ -7169,150 +8937,6 @@ test("dispatches terminals_changed events to typed listeners", async () => {
   ]);
 });
 
-test.each([
-  [undefined, false],
-  [{}, false],
-  [{ usageSources: false, providerUsageList: false }, false],
-  [{ usageSources: true }, true],
-  [{ providerUsageList: true }, true],
-  [{ usageSources: true, providerUsageList: true }, true],
-] as const)("usage support for features %j is %s", (features, expected) => {
-  expect(supportsUsageReports(features)).toBe(expected);
-});
-
-test("uses modern usage RPC when both capabilities are advertised", async () => {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  mock.triggerOpen({ features: { usageSources: true, providerUsageList: true } });
-  await connected;
-  const updates: unknown[] = [];
-  const result = client.listUsageReports(
-    {
-      requestId: "modern-usage",
-      reportIds: ["claude:work"],
-      forceRefresh: true,
-    },
-    (report) => updates.push(report),
-  );
-  expect(parseSentFrame(mock.sent[0])).toEqual({
-    type: "usage.list_reports.request",
-    requestId: "modern-usage",
-    reportIds: ["claude:work"],
-    forceRefresh: true,
-  });
-  const payload = {
-    requestId: "modern-usage",
-    reports: [
-      {
-        id: "claude:work",
-        sourceId: "claude",
-        sourceLabel: "Claude",
-        account: { label: "Work" },
-        fetchedAt: "2026-09-30T00:00:00.000Z",
-        report: { status: "available", windows: [] },
-      },
-    ],
-  };
-  const report = payload.reports[0];
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "usage.list_reports.update",
-      payload: { requestId: "foreign", report },
-    }),
-  );
-  expect(updates).toEqual([]);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "usage.list_reports.update",
-      payload: { requestId: payload.requestId, report },
-    }),
-  );
-  expect(updates).toEqual([report]);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "usage.list_reports.response",
-      payload: { requestId: payload.requestId, error: null },
-    }),
-  );
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "usage.list_reports.update",
-      payload: { requestId: payload.requestId, report },
-    }),
-  );
-  expect(await result).toStrictEqual(payload);
-  expect(updates).toEqual([report]);
-});
-
-test("rejects usage requests when the host has neither capability", async () => {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "clsk_unit_test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  mock.triggerOpen({ features: {} });
-  await connected;
-  await expect(client.listUsageReports()).rejects.toThrow("Update the host to see usage.");
-  expect(mock.sent).toEqual([]);
-});
-
-test("usage request timeout detaches its update listener", async () => {
-  vi.useFakeTimers();
-  try {
-    const mock = createMockTransport();
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId: "clsk_unit_test",
-      logger: createMockLogger(),
-      reconnect: { enabled: false },
-      transportFactory: () => mock.transport,
-    });
-    clients.push(client);
-    const connected = client.connect();
-    mock.triggerOpen({ features: { usageSources: true } });
-    await connected;
-    const updates: unknown[] = [];
-    const result = client.listUsageReports({ requestId: "timeout-usage" }, (report) =>
-      updates.push(report),
-    );
-    const rejected = expect(result).rejects.toThrow("Timeout waiting for message (60000ms)");
-    await vi.advanceTimersByTimeAsync(60_001);
-    await rejected;
-    mock.triggerMessage(
-      wrapSessionMessage({
-        type: "usage.list_reports.update",
-        payload: {
-          requestId: "timeout-usage",
-          report: {
-            id: "source:late",
-            account: {},
-            sourceId: "source",
-            sourceLabel: "Source",
-            fetchedAt: "2026-01-01T00:00:00.000Z",
-            report: { status: "available", windows: [] },
-          },
-        },
-      }),
-    );
-    expect(updates).toEqual([]);
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
 test("sends provider.usage.list.request and resolves provider.usage.list.response", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -7388,127 +9012,84 @@ test("sends provider.usage.list.request and resolves provider.usage.list.respons
   });
 });
 
-async function observationUsageClient(features: Record<string, boolean>) {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "usage-observation-test",
-    logger: createMockLogger(),
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  mock.triggerOpen({ features });
-  await connected;
-  return { client, mock };
-}
-
-const unsupportedObservationFeatures: Record<string, boolean>[] = [
-  {},
-  { pooledAccountUsageObservation: false },
-];
-test.each(unsupportedObservationFeatures)(
-  "observation-only usage refuses unsupported hosts without dispatch (%s)",
-  async (features) => {
-    const { client, mock } = await observationUsageClient(features);
-    await expect(
-      client.listProviderUsage({ observationOnly: true, agentId: "chat" }),
-    ).rejects.toThrow("observation-only usage");
-    expect(mock.sent).toEqual([]);
-  },
-);
-test("observation-only usage forwards the exact option, scope and response echo", async () => {
-  const { client, mock } = await observationUsageClient({ pooledAccountUsageObservation: true });
-  const reading = client.listProviderUsage({
-    requestId: "observation",
-    agentId: "chat",
-    accounts: true,
-    observationOnly: true,
-  });
-  expect(JSON.parse(assertStr(mock.sent[0]))).toEqual({
-    type: "session",
-    message: {
-      type: "provider.usage.list.request",
-      requestId: "observation",
-      agentId: "chat",
-      accounts: true,
-      observationOnly: true,
+test.each([
+  {
+    status: "available",
+    report: {
+      status: "available",
+      windows: [],
+      balances: undefined,
+      details: undefined,
+      planLabel: undefined,
     },
-  });
-  const payload = {
-    requestId: "observation",
-    fetchedAt: "2026-10-04T00:00:00Z",
-    providers: [],
-    accounts: [],
-    observationOnly: true,
-    sessionAccount: null,
-  };
-  mock.triggerMessage(wrapSessionMessage({ type: "provider.usage.list.response", payload }));
-  await expect(reading).resolves.toEqual(payload);
-});
-test("observation-only usage refuses a generating refresh without dispatch", async () => {
-  const { client, mock } = await observationUsageClient({ pooledAccountUsageObservation: true });
-  await expect(client.listProviderUsage({ observationOnly: true, refresh: true })).rejects.toThrow(
-    "generating refresh",
-  );
-  expect(mock.sent).toEqual([]);
-});
-test.each([undefined, false])(
-  "observation-only usage requires a literal echo (%s)",
-  async (observationOnly) => {
-    const { client, mock } = await observationUsageClient({ pooledAccountUsageObservation: true });
-    const reading = client.listProviderUsage({ requestId: "echo", observationOnly: true });
+  },
+  { status: "error", report: { status: "error", error: "" } },
+  {
+    status: "unavailable",
+    report: { status: "unavailable", problem: { kind: "no_quota", detail: "" } },
+  },
+] as const)(
+  "maps released-host $status usage and filters report IDs",
+  async ({ status, report }) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { providerUsageList: true } });
+    await connected;
+    const result = client.listUsageReports({
+      requestId: "legacy-usage",
+      reportIds: ["claude"],
+      forceRefresh: true,
+    });
+    expect(parseSentFrame(mock.sent[0])).toEqual({
+      type: "provider.usage.list.request",
+      requestId: "legacy-usage",
+    });
+    const provider = {
+      providerId: "claude",
+      displayName: "Claude",
+      status,
+      windows: [],
+      planLabel: null,
+      fetchedAt: null,
+      error: null,
+    };
     mock.triggerMessage(
       wrapSessionMessage({
         type: "provider.usage.list.response",
         payload: {
-          requestId: "echo",
-          fetchedAt: "2026-10-04T00:00:00Z",
-          providers: [],
-          observationOnly,
+          requestId: "legacy-usage",
+          fetchedAt: "2026-09-30T00:00:00.000Z",
+          providers: [provider, { ...provider, providerId: "codex" }],
         },
       }),
     );
-    await expect(reading).rejects.toThrow("observation-only usage reply");
+    expect(await result).toStrictEqual({
+      requestId: "legacy-usage",
+      reports: [
+        {
+          id: "claude",
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          icon: readFileSync(
+            new URL("../../../plugins/claude-usage-source/icon.svg", import.meta.url),
+            "utf8",
+          ),
+          account: {},
+          fetchedAt: "2026-09-30T00:00:00.000Z",
+          report,
+        },
+      ],
+    });
   },
 );
-test("observation-only usage rejects superseded server info at reply publication", async () => {
-  const { client, mock } = await observationUsageClient({ pooledAccountUsageObservation: true });
-  const reading = client.listProviderUsage({ requestId: "changed", observationOnly: true });
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "replacement",
-        hostname: null,
-        version: null,
-        features: { pooledAccountUsageObservation: true },
-      },
-    }),
-  );
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "provider.usage.list.response",
-      payload: {
-        requestId: "changed",
-        fetchedAt: "2026-10-04T00:00:00Z",
-        providers: [],
-        observationOnly: true,
-      },
-    }),
-  );
-  await expect(reading).rejects.toThrow("reconnect the host");
-});
-test("observation-only usage never queues against a disconnected runtime", async () => {
-  const { client, mock } = await observationUsageClient({ pooledAccountUsageObservation: true });
-  mock.triggerClose({ code: 1000, reason: "closed" });
-  await expect(client.listProviderUsage({ observationOnly: true })).rejects.toThrow(
-    "reconnect the host",
-  );
-  expect(mock.sent).toEqual([]);
-});
 
 test("sends close_items_request and resolves close_items_response", async () => {
   const logger = createMockLogger();
@@ -7561,6 +9142,71 @@ test("sends close_items_request and resolves close_items_response", async () => 
     terminals: [{ terminalId: "term-1", success: true }],
     requestId: "req-close-items",
   });
+});
+
+test("closeItems scales timeout proportionally and preserves failedAgents", async () => {
+  vi.useFakeTimers();
+  try {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_close_items_timeout",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    // 20 agents -> 15_000 + 20 * 5_000 = 115_000 ms (does not time out at 60_000 ms).
+    const agentIds = Array.from({ length: 20 }, (_, i) => `agent-${i}`);
+    let settled = false;
+    const batchPromise = client.closeItems({ agentIds }, "req-scaled-batch").then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(settled).toBe(false);
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "close_items_response",
+        payload: {
+          agents: [{ agentId: "agent-0", archivedAt: "2026-04-01T00:00:00.000Z" }],
+          failedAgents: [{ agentId: "agent-1", error: "archive failed" }],
+          terminals: [],
+          requestId: "req-scaled-batch",
+        },
+      }),
+    );
+
+    await expect(batchPromise).resolves.toEqual({
+      agents: [{ agentId: "agent-0", archivedAt: "2026-04-01T00:00:00.000Z" }],
+      failedAgents: [{ agentId: "agent-1", error: "archive failed" }],
+      terminals: [],
+      requestId: "req-scaled-batch",
+    });
+
+    // Large batch caps timeout at 300_000 ms.
+    const hugeBatch = client.closeItems(
+      { agentIds: Array.from({ length: 100 }, (_, i) => `huge-${i}`) },
+      "req-huge-batch",
+    );
+    const rejection = expect(hugeBatch).rejects.toThrow(
+      "No response to close_items_request after 300000ms",
+    );
+    await vi.advanceTimersByTimeAsync(299_999);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("waitForFinish with timeout=0 omits timeoutMs and has no client deadline", async () => {
@@ -7942,6 +9588,301 @@ test("uploadFile stops sending chunks when the connection closes between sends",
   ).toBe(false);
 });
 
+test("uploadFile outlives the 60s RPC deadline while chunks are still streaming", async () => {
+  vi.useFakeTimers();
+  try {
+    const mock = createMockTransport();
+    let releaseSecondChunk: (() => void) | null = null;
+    const baseSend = mock.transport.send;
+    let chunkCount = 0;
+    mock.transport.send = (data) => {
+      const result = baseSend(data);
+      if (typeof data !== "string") {
+        const frame = decodeFileTransferFrame(assertUint8Array(data));
+        if (frame.opcode === FileTransferOpcode.FileChunk) {
+          chunkCount += 1;
+          if (chunkCount === 1) {
+            return new Promise<void>((resolve) => {
+              releaseSecondChunk = resolve;
+            });
+          }
+        }
+      }
+      return result;
+    };
+
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "upload-slow-uplink",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connection = client.connect();
+    mock.triggerOpen();
+    await connection;
+
+    const upload = client.uploadFile({
+      fileName: "large.jpg",
+      mimeType: "image/jpeg",
+      bytes: new Uint8Array(10),
+      chunkSize: 5,
+      requestId: "req-slow-uplink",
+    });
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(releaseSecondChunk).not.toBeNull();
+
+    // Exceed the 60s default session RPC timeout while the first chunk is still draining.
+    await vi.advanceTimersByTimeAsync(75_000);
+    releaseSecondChunk?.();
+    await vi.advanceTimersByTimeAsync(10);
+
+    const file = {
+      type: "uploaded_file" as const,
+      id: "upload_req-slow-uplink",
+      fileName: "large.jpg",
+      mimeType: "image/jpeg",
+      size: 10,
+      path: "/tmp/paseo/uploads/upload_req-slow-uplink/large.jpg",
+    };
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "file.upload.response",
+        payload: { requestId: "req-slow-uplink", file, error: null },
+      }),
+    );
+
+    await expect(upload).resolves.toEqual({
+      requestId: "req-slow-uplink",
+      file,
+      error: null,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("uploadFile times out 60s after FileEnd if the daemon never responds", async () => {
+  vi.useFakeTimers();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "upload-post-end-timeout",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      livenessHeartbeat: false,
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connection = client.connect();
+    mock.triggerOpen();
+    await connection;
+
+    const upload = client.uploadFile({
+      fileName: "hang.jpg",
+      mimeType: "image/jpeg",
+      bytes: new Uint8Array(10),
+      chunkSize: 5,
+      requestId: "req-hang",
+    });
+    const caught = upload.catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(10);
+    // FileEnd has now been sent; waiting 60s without file.upload.response must time out.
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const error = await caught;
+    expect(error).toBeInstanceOf(DaemonConnectionError);
+    expect((error as DaemonConnectionError).code).toBe("DAEMON_REQUEST_TIMEOUT");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("uploadFile flushes unpaced transports (supportsDrain=false) via session ping/pong every 1 MiB", async () => {
+  const mock = createMockTransport();
+  mock.transport.supportsDrain = false;
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "upload-unpaced-android",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    livenessHeartbeat: false,
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  mock.triggerOpen();
+  await connection;
+
+  const totalBytes = 2 * 1024 * 1024 + 256 * 1024; // 2.25 MiB -> 2 flush barriers at 1 MiB and 2 MiB
+  const upload = client.uploadFile({
+    fileName: "photo.png",
+    mimeType: "image/png",
+    bytes: new Uint8Array(totalBytes),
+    requestId: "req-unpaced",
+  });
+
+  const sentChunkBytes = () =>
+    mock.sent
+      .filter((frame) => typeof frame !== "string")
+      .map(assertUint8Array)
+      .map(decodeFileTransferFrame)
+      .filter((frame) => frame.opcode === FileTransferOpcode.FileChunk)
+      .reduce((sum, frame) => sum + frame.payload.byteLength, 0);
+
+  const findPingRequests = () =>
+    mock.sent
+      .filter((frame): frame is string => typeof frame === "string")
+      .map((raw) => JSON.parse(raw))
+      .filter((env) => env.type === "session" && env.message?.type === "ping")
+      .map((env) => env.message.requestId as string);
+
+  // First 1 MiB window must pause and emit a session ping before queuing more chunks.
+  await vi.waitFor(() => {
+    expect(findPingRequests()).toHaveLength(1);
+  });
+  expect(sentChunkBytes()).toBe(1024 * 1024);
+
+  // Answer first flush ping -> second 1 MiB window streams and pauses at 2 MiB.
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "pong",
+      payload: {
+        requestId: findPingRequests()[0],
+        serverReceivedAt: Date.now(),
+        serverSentAt: Date.now(),
+      },
+    }),
+  );
+
+  await vi.waitFor(() => {
+    expect(findPingRequests()).toHaveLength(2);
+  });
+  expect(sentChunkBytes()).toBe(2 * 1024 * 1024);
+
+  // Answer second flush ping -> final 256 KiB and FileEnd are sent.
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "pong",
+      payload: {
+        requestId: findPingRequests()[1],
+        serverReceivedAt: Date.now(),
+        serverSentAt: Date.now(),
+      },
+    }),
+  );
+
+  await vi.waitFor(() => {
+    const frames = mock.sent
+      .filter((frame) => typeof frame !== "string")
+      .map(assertUint8Array)
+      .map(decodeFileTransferFrame);
+    expect(frames.at(-1)?.opcode).toBe(FileTransferOpcode.FileEnd);
+  });
+  expect(sentChunkBytes()).toBe(totalBytes);
+
+  const file = {
+    type: "uploaded_file" as const,
+    id: "upload_req-unpaced",
+    fileName: "photo.png",
+    mimeType: "image/png",
+    size: totalBytes,
+    path: "/tmp/paseo/uploads/upload_req-unpaced/photo.png",
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "file.upload.response",
+      payload: { requestId: "req-unpaced", file, error: null },
+    }),
+  );
+  await expect(upload).resolves.toEqual({ requestId: "req-unpaced", file, error: null });
+});
+
+test("sendAgentMessage and createAgent forward uploaded image attachments with role='image' without leaking into config", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "uploaded-images-wire",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    livenessHeartbeat: false,
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connection = client.connect();
+  mock.triggerOpen({ features: { creationLifecycle: true } });
+  await connection;
+
+  const uploadedImageAttachment = {
+    type: "uploaded_file" as const,
+    id: "upload_1",
+    fileName: "photo.jpg",
+    mimeType: "image/jpeg",
+    size: 2048,
+    path: "/tmp/paseo/uploads/upload_1/photo.jpg",
+    role: "image" as const,
+  };
+
+  const sendPromise = client.sendAgentMessage("agent-1", "Describe", {
+    messageId: "msg-1",
+    attachments: [uploadedImageAttachment],
+  });
+  const sendMsg = parseSentFrame(mock.sent.at(-1)!);
+  expect(sendMsg).toMatchObject({
+    type: "send_agent_message_request",
+    agentId: "agent-1",
+    text: "Describe",
+    attachments: [uploadedImageAttachment],
+  });
+  expect(sendMsg.images).toBeUndefined();
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "send_agent_message_response",
+      payload: {
+        requestId: sendMsg.requestId as string,
+        agentId: "agent-1",
+        accepted: true,
+        error: null,
+      },
+    }),
+  );
+  await sendPromise;
+
+  const createPromise = client.createAgent({
+    provider: "claude",
+    cwd: "/tmp/repo",
+    workspaceId: "ws-1",
+    initialPrompt: "Inspect",
+    attachments: [uploadedImageAttachment],
+  });
+  await vi.waitFor(() => {
+    expect(parseSentFrame(mock.sent.at(-1)!).type).toBe("agent.create.request");
+  });
+  const createMsg = parseSentFrame(mock.sent.at(-1)!);
+  expect(createMsg).toMatchObject({
+    type: "agent.create.request",
+    attachments: [uploadedImageAttachment],
+  });
+  expect((createMsg.config as Record<string, unknown>).attachments).toBeUndefined();
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.create.response",
+      payload: {
+        requestId: createMsg.requestId as string,
+        agent: null,
+        error: "done",
+      },
+    }),
+  );
+  await expect(createPromise).rejects.toThrow("done");
+});
+
 test("rejects source installation on an older host before sending a request", async () => {
   const transport = createMockTransport();
   const client = new DaemonClient({
@@ -8040,1979 +9981,287 @@ test("reviewed plugin updates gate before requests and preserve exact proposal d
 });
 
 test.each([
-  ["absent", { ownedSubscriptions: true }],
-  ["false", { ownedSubscriptions: true, agentTimelineTurnIndex: false }],
-])(
-  "timeline index methods refuse a host whose turn-index feature is %s, before sending",
-  async (_label, features) => {
-    const mock = createMockTransport();
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId: "timeline_turn_index_gate",
-      transportFactory: () => mock.transport,
-      reconnect: { enabled: false },
-    });
-    clients.push(client);
-    const connecting = client.connect();
-    mock.triggerOpen({ features });
-    await connecting;
+  [undefined, false],
+  [{}, false],
+  [{ usageSources: false, providerUsageList: false }, false],
+  [{ usageSources: true }, true],
+  [{ providerUsageList: true }, true],
+  [{ usageSources: true, providerUsageList: true }, true],
+] as const)("usage support for features %j is %s", (features, expected) => {
+  expect(supportsUsageReports(features)).toBe(expected);
+});
 
-    for (const call of [
-      () => client.listAgentTimelineTurns("agent"),
-      () => client.getAgentTimelineFileHistory("agent", "src/a.ts"),
-      () => client.purgeAgentTimeline("agent"),
-      () => client.fetchAgentTimeline("agent", { turnId: "turn-1" }),
-    ]) {
-      await expect(call()).rejects.toThrow("This needs a newer Fulcra host.");
-    }
-    expect(mock.sent).toEqual([]);
-
-    // Ordinary timeline fetches and deletes are not gated.
-    void client.fetchAgentTimeline("agent", { timeout: 60_000 }).catch(() => undefined);
-    void client.deleteAgent("agent").catch(() => undefined);
-    expect(mock.sent.map((frame) => parseSentFrame(frame).type)).toEqual([
-      "fetch_agent_timeline_request",
-      "delete_agent_request",
-    ]);
-  },
-);
-
-test("timeline index methods send their requests to a host that advertises the turn index", async () => {
+test("uses modern usage RPC when both capabilities are advertised", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({
     url: "ws://test",
-    clientId: "timeline_turn_index_supported",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: { ownedSubscriptions: true, agentTimelineTurnIndex: true } });
-  await connecting;
-
-  for (const call of [
-    () => client.listAgentTimelineTurns("agent", { timeout: 60_000 }),
-    () => client.getAgentTimelineFileHistory("agent", "src/a.ts", { timeout: 60_000 }),
-    () => client.purgeAgentTimeline("agent", { timeout: 60_000 }),
-    () => client.fetchAgentTimeline("agent", { turnId: "turn-1", timeout: 60_000 }),
-  ]) {
-    void call().catch(() => undefined);
-  }
-  const sent = mock.sent.map((frame) => parseSentFrame(frame));
-  expect(sent.map((message) => message.type)).toEqual([
-    "agent.timeline.list_turns.request",
-    "agent.timeline.get_file_history.request",
-    "agent.timeline.purge.request",
-    "fetch_agent_timeline_request",
-  ]);
-  expect(sent[3]).toMatchObject({ turnId: "turn-1" });
-});
-
-test("credential and plugin-notification methods refuse before sending when the host lacks them", async () => {
-  for (const features of [{}, { credentials: false, pluginNotifications: false }]) {
-    const transport = createMockTransport();
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId: "integrations-gate",
-      logger: createMockLogger(),
-      reconnect: { enabled: false },
-      transportFactory: () => transport.transport,
-    });
-    clients.push(client);
-    const connecting = client.connect();
-    transport.triggerOpen({ features });
-    await connecting;
-    const sent = transport.sent.length;
-    const update = "Update the host to manage integrations.";
-    await expect(client.listCredentials()).rejects.toThrow(update);
-    await expect(
-      client.beginCredentialSignIn({ connector: "github", method: "token" }),
-    ).rejects.toThrow(update);
-    await expect(
-      client.completeCredentialSignIn({ flowId: "f", input: { kind: "poll" } }),
-    ).rejects.toThrow(update);
-    await expect(client.reconnectCredential({ accountId: "a" })).rejects.toThrow(update);
-    await expect(client.removeCredential("a")).rejects.toThrow(update);
-    await expect(client.listPluginNotifications()).rejects.toThrow(
-      "Update the host to list plugin notifications.",
-    );
-    expect(transport.sent.length).toBe(sent);
-  }
-});
-
-test("a client owns only the unexpired browser sign-in flows it started", async () => {
-  async function connected(clientId: string) {
-    const transport = createMockTransport();
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId,
-      logger: createMockLogger(),
-      reconnect: { enabled: false },
-      transportFactory: () => transport.transport,
-    });
-    clients.push(client);
-    const connecting = client.connect();
-    transport.triggerOpen({ features: { credentials: true } });
-    await connecting;
-    return { client, transport };
-  }
-  function answer(
-    transport: ReturnType<typeof createMockTransport>,
-    flow: { flowId: string; method: string; expiresAt: string },
-  ) {
-    const request = parseSentFrame(transport.sent.at(-1));
-    transport.triggerMessage(
-      wrapSessionMessage({
-        type: String(request.type).replace(/\.request$/, ".response"),
-        payload: { requestId: request.requestId, flow },
-      }),
-    );
-  }
-  const soon = new Date(Date.now() + 60_000).toISOString();
-  const owner = await connected("sign-in-owner");
-  const other = await connected("sign-in-other");
-
-  const browser = owner.client.beginCredentialSignIn({
-    connector: "github",
-    method: "browser",
-    redirect: "app",
-  });
-  answer(owner.transport, { flowId: "flow_browser01", method: "browser", expiresAt: soon });
-  await browser;
-  const device = owner.client.beginCredentialSignIn({ connector: "github", method: "device" });
-  answer(owner.transport, { flowId: "flow_device001", method: "device", expiresAt: soon });
-  await device;
-  const reconnect = owner.client.reconnectCredential({ accountId: "acct-1", redirect: "app" });
-  answer(owner.transport, { flowId: "flow_reconnect", method: "browser", expiresAt: soon });
-  await reconnect;
-  const stale = owner.client.beginCredentialSignIn({ connector: "github", method: "browser" });
-  answer(owner.transport, { flowId: "flow_expired01", method: "browser", expiresAt: "not a date" });
-  await stale;
-
-  expect(owner.client.ownsSignInFlow("flow_browser01")).toBe(true);
-  expect(owner.client.ownsSignInFlow("flow_reconnect")).toBe(true);
-  expect(owner.client.ownsSignInFlow("flow_device001")).toBe(false);
-  expect(owner.client.ownsSignInFlow("flow_expired01")).toBe(false);
-  expect(other.client.ownsSignInFlow("flow_browser01")).toBe(false);
-
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(Date.parse(soon) + 1);
-  expect(owner.client.ownsSignInFlow("flow_browser01")).toBe(false);
-});
-
-test("reading a file at a commit refuses before sending on a host without the capability", async () => {
-  const request = {
-    cwd: "/workspace",
-    at: { kind: "merge-base" as const, of: ["a".repeat(40), "b".repeat(40)] as [string, string] },
-    path: "docs/map.json",
-    maxBytes: 1024,
-  };
-  for (const features of [{}, { checkoutFileAtCommit: false }]) {
-    const transport = createMockTransport();
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId: "file-at-commit-gate",
-      logger: createMockLogger(),
-      reconnect: { enabled: false },
-      transportFactory: () => transport.transport,
-    });
-    clients.push(client);
-    const connecting = client.connect();
-    transport.triggerOpen({ features });
-    await connecting;
-    const sent = transport.sent.length;
-    await expect(client.getFileAtCommit(request)).rejects.toThrow(
-      "Update the host to compare a pull request at its own commits.",
-    );
-    expect(transport.sent.length).toBe(sent);
-  }
-
-  const transport = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "file-at-commit-capable",
+    clientId: "clsk_unit_test",
     logger: createMockLogger(),
     reconnect: { enabled: false },
-    transportFactory: () => transport.transport,
+    transportFactory: () => mock.transport,
   });
   clients.push(client);
-  const connecting = client.connect();
-  transport.triggerOpen({ features: { checkoutFileAtCommit: true } });
-  await connecting;
-  void client.getFileAtCommit(request).catch(() => undefined);
-  await vi.waitFor(() =>
-    expect(parseSentFrame(transport.sent.at(-1))).toMatchObject({
-      type: "checkout.file-at-commit.get.request",
-      cwd: "/workspace",
-      at: request.at,
-      path: "docs/map.json",
-      maxBytes: 1024,
+  const connected = client.connect();
+  mock.triggerOpen({ features: { usageSources: true, providerUsageList: true } });
+  await connected;
+  const updates: unknown[] = [];
+  const result = client.listUsageReports(
+    {
+      requestId: "modern-usage",
+      reportIds: ["claude:work"],
+      forceRefresh: true,
+    },
+    (report) => updates.push(report),
+  );
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "usage.list_reports.request",
+    requestId: "modern-usage",
+    reportIds: ["claude:work"],
+    forceRefresh: true,
+  });
+  const payload = {
+    requestId: "modern-usage",
+    reports: [
+      {
+        id: "claude:work",
+        sourceId: "claude",
+        sourceLabel: "Claude",
+        account: { label: "Work" },
+        fetchedAt: "2026-09-30T00:00:00.000Z",
+        report: { status: "available", windows: [] },
+      },
+    ],
+  };
+  const report = payload.reports[0];
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "usage.list_reports.update",
+      payload: { requestId: "foreign", report },
     }),
   );
+  expect(updates).toEqual([]);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "usage.list_reports.update",
+      payload: { requestId: payload.requestId, report },
+    }),
+  );
+  expect(updates).toEqual([report]);
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "usage.list_reports.response",
+      payload: { requestId: payload.requestId, error: null },
+    }),
+  );
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "usage.list_reports.update",
+      payload: { requestId: payload.requestId, report },
+    }),
+  );
+  expect(await result).toStrictEqual(payload);
+  expect(updates).toEqual([report]);
 });
 
-test.each([true, false])(
-  "P7: catalog wire round trip preserves trusted facts (modern=%s)",
-  async (modern) => {
+test("rejects usage requests when the host has neither capability", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connected;
+  await expect(client.listUsageReports()).rejects.toThrow("Update the host to see usage.");
+  expect(mock.sent).toEqual([]);
+});
+
+test("project suggestions accept a slow provider response past the default deadline", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "slow-projects",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  const requestId = "slow-source";
+  const payload = {
+    requestId,
+    suggestions: [
+      {
+        rootPath: "/repo",
+        displayName: "repo",
+        sessionCount: 1,
+        providerIds: ["opencode"],
+        lastActivityAt: "2026-11-01T00:00:00Z",
+      },
+    ],
+    providerErrors: [],
+  };
+  const result = client.listProjectSuggestions({ requestId }).catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(65_000);
+  mock.triggerMessage(wrapSessionMessage({ type: "project.suggestions.response", payload }));
+  expect(await result).toEqual(payload);
+});
+
+test("usage request timeout detaches its update listener", async () => {
+  vi.useFakeTimers();
+  try {
     const mock = createMockTransport();
     const client = new DaemonClient({
       url: "ws://test",
-      clientId: "trusted-catalog",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
       reconnect: { enabled: false },
       transportFactory: () => mock.transport,
     });
     clients.push(client);
     const connected = client.connect();
-    mock.triggerOpen();
+    mock.triggerOpen({ features: { usageSources: true } });
     await connected;
-    const pending = client.getPluginCatalog();
-    const request = parseSentFrame(mock.sent.at(-1));
-    const catalog = {
-      plugins: [{ id: "ordinary-plugin", clientBundle: "client.js" }],
-      ...(modern
-        ? {
-            trustedHost: { contract: "1.1", boot: "11111111-1111-4111-8111-111111111111" },
-            trustedPlugins: [
-              {
-                id: "orca-organization-next",
-                contract: "1.1",
-                hooks: ["input", "permission", "deny", "mcp", "codex"],
-              },
-            ],
-          }
-        : {}),
-    };
+    const updates: unknown[] = [];
+    const result = client.listUsageReports({ requestId: "timeout-usage" }, (report) =>
+      updates.push(report),
+    );
+    const rejected = expect(result).rejects.toThrow(
+      "No response to usage.list_reports.request after 60000ms",
+    );
+    await vi.advanceTimersByTimeAsync(60_001);
+    await rejected;
     mock.triggerMessage(
       wrapSessionMessage({
-        type: "plugin.catalog.get.response",
-        payload: { requestId: request.requestId, ...catalog },
-      }),
-    );
-    await expect(pending).resolves.toEqual(catalog);
-    expect(await pending).not.toHaveProperty("requestId");
-    if (!modern) {
-      expect(await pending).not.toHaveProperty("trustedHost");
-      expect(await pending).not.toHaveProperty("trustedPlugins");
-    }
-  },
-);
-
-test("P8 public raw input preserves provenance and correlates its response", async () => {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "private-controller",
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  mock.triggerOpen();
-  await connected;
-  const pending = client.invokeRawInput(
-    {
-      type: "cancel_agent_request",
-      agentId: "fixture-agent",
-      inputProvenance: "private-one-use-token",
-    },
-    "cancel_agent_response",
-  );
-  const request = parseSentFrame(mock.sent.at(-1));
-  expect(request).toMatchObject({
-    type: "cancel_agent_request",
-    inputProvenance: "private-one-use-token",
-  });
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "cancel_agent_response",
-      payload: { requestId: request.requestId, agentId: "fixture-agent", agent: null },
-    }),
-  );
-  await expect(pending).resolves.toMatchObject({ agentId: "fixture-agent", agent: null });
-});
-
-test("raw permission input retains semantic identity and exposes only wire refusal metadata", async () => {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "private-controller",
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  mock.triggerOpen();
-  await connected;
-  const requestId = "orca-permission:11111111-1111-4111-8111-111111111111";
-  for (const typed of [true, false]) {
-    const pending = client.invokeRawInput(
-      {
-        type: "agent_permission_response",
-        agentId: "fixture-agent",
-        requestId,
-        response: { behavior: "allow" },
-        inputProvenance: "one-use-token",
-      },
-      "agent_permission_resolved",
-    );
-    const rejected = expect(pending).rejects.toMatchObject({
-      code: typed ? "admission_refused" : "handler_error",
-      nativeDispatched: typed ? false : undefined,
-    });
-    expect(parseSentFrame(mock.sent.at(-1))).toMatchObject({
-      requestId,
-      inputProvenance: "one-use-token",
-    });
-    mock.triggerMessage(
-      wrapSessionMessage({
-        type: "rpc_error",
+        type: "usage.list_reports.update",
         payload: {
-          requestId,
-          error: "Provider says refused",
-          code: typed ? "admission_refused" : "handler_error",
-          ...(typed ? { nativeDispatched: false as const } : {}),
-        },
-      }),
-    );
-    await rejected;
-  }
-});
-
-test.each([4403, 4426])(
-  "REPAIR r1: raw close code %s alone does NOT trigger pairing",
-  async (code) => {
-    vi.useFakeTimers();
-    const first = createMockTransport();
-    const next = createMockTransport();
-    const factory = vi.fn().mockReturnValueOnce(first.transport).mockReturnValue(next.transport);
-    const client = new DaemonClient({
-      url: "ws://test",
-      clientId: "repair-fixture",
-      e2ee: { enabled: true, daemonPublicKeyB64: "fixture-key" },
-      transportFactory: factory,
-      reconnect: { enabled: true, baseDelayMs: 10, maxDelayMs: 10 },
-    });
-    clients.push(client);
-    try {
-      const connected = client.connect();
-      first.triggerOpen();
-      await connected;
-      first.triggerClose({ code, reason: "This device was removed. Pair again" });
-      expect(client.pairingRequired).toBeNull();
-      await vi.advanceTimersByTimeAsync(20);
-      expect(factory).toHaveBeenCalledTimes(2);
-    } finally {
-      await client.close();
-      vi.useRealTimers();
-    }
-  },
-);
-
-test.each([4403, 4426])("REPAIR authenticated close %s stops client reconnect", async (code) => {
-  vi.useFakeTimers();
-  const transport = createMockTransport();
-  const factory = vi.fn(() => transport.transport);
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "repair-fixture",
-    e2ee: { enabled: true, daemonPublicKeyB64: "fixture-key" },
-    transportFactory: factory,
-    reconnect: { enabled: true, baseDelayMs: 10 },
-  });
-  clients.push(client);
-  try {
-    const connected = client.connect();
-    transport.triggerOpen();
-    await connected;
-    transport.triggerClose({ code, trusted: true });
-    expect(client.pairingRequired).toBe(code === 4403 ? "device-removed" : "pairing-upgraded");
-    client.ensureConnected({ verify: true });
-    await expect(client.connect()).rejects.toMatchObject({ name: "PairingRequiredError" });
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(factory).toHaveBeenCalledTimes(1);
-  } finally {
-    await client.close();
-    vi.useRealTimers();
-  }
-});
-
-test("REPAIR authenticated unregistered device before server info requests fresh pairing", async () => {
-  const transport = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "repair-fixture",
-    e2ee: { enabled: true, daemonPublicKeyB64: "fixture-key" },
-    transportFactory: () => transport.transport,
-  });
-  clients.push(client);
-  const connected = client.connect();
-  const refused = expect(connected).rejects.toMatchObject({ pairingRequired: "pairing-upgraded" });
-  transport.triggerClose({ code: 4403, trusted: true });
-  await refused;
-  expect(client.pairingRequired).toBe("pairing-upgraded");
-});
-
-// L42: a host that never answers the paired-devices list (older hosts dropped the reply) must fail within the
-// caller's timeout so the pairing modal can say so and offer Retry, not wait for the 60 s default.
-test("rejects a paired-devices list the host never answers, after the caller's timeout", async () => {
-  vi.useFakeTimers();
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "pairing-fixture",
-    reconnect: { enabled: false },
-    transportFactory: () => mock.transport,
-  });
-  clients.push(client);
-  try {
-    const connected = client.connect();
-    mock.triggerOpen();
-    await connected;
-    const pending = client.listPairedDevices({ timeout: 15_000 });
-    const rejected = expect(pending).rejects.toThrow(/timed? ?out/i);
-    expect(parseSentFrame(mock.sent.at(-1))).toMatchObject({
-      type: "daemon.list_paired_devices.request",
-    });
-    await vi.advanceTimersByTimeAsync(15_000);
-    await rejected;
-  } finally {
-    await client.close();
-    vi.useRealTimers();
-  }
-});
-
-// F01/F02: any password is carried in a valid form, and an error from opening the connection never repeats it.
-test("carries any password in valid subprotocols and headers, and never reports it", async () => {
-  const password = `${Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join("")}日本🔐`;
-  const seen: { protocols?: string[]; headers?: Record<string, string> } = {};
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "credential-fixture",
-    password,
-    reconnect: { enabled: false },
-    transportFactory: (options) => {
-      Object.assign(seen, { protocols: options.protocols, headers: options.headers });
-      // What a browser does when given an invalid subprotocol: its message names the protocol.
-      throw new Error(
-        `Failed to construct 'WebSocket': The subprotocol '${options.protocols?.[1]}' is invalid.`,
-      );
-    },
-  });
-  clients.push(client);
-  const failure = await client.connect().then(
-    () => null,
-    (error: unknown) => error as Error,
-  );
-  for (const protocol of seen.protocols ?? [])
-    expect(protocol).toMatch(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
-  expect(seen.headers?.Authorization).toMatch(/^Bearer [\x21-\x7e]+$/);
-  const reported = [failure?.message ?? "", client.lastError ?? ""].join("\n");
-  expect(reported).not.toContain(password);
-  expect(reported).not.toContain(seen.protocols?.[1] ?? "never");
-  expect(reported).toContain("Couldn't open a connection to this Mac");
-});
-
-// Source transport boundary. The release producer/Session admission and generated validators
-// require their own composed evidence; a client receipt never grants authority.
-async function nativeQueueClient(advertise = true) {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "native_queue_test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: advertise ? { nativeQueuedMessages: true } : {} });
-  await connecting;
-  return { client, mock };
-}
-function nativeQueueResponse(
-  mock: ReturnType<typeof createMockTransport>,
-  request: Record<string, unknown>,
-  receipt?: NativeQueueReceipt,
-  accepted = true,
-) {
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "send_agent_message_response",
-      payload: {
-        requestId: request.requestId,
-        agentId: "target",
-        accepted,
-        error: accepted ? null : "Native queue refused",
-        ...(receipt ? { nativeReceipt: receipt } : {}),
-      },
-    }),
-  );
-}
-function nativeQueueRequests(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((data) => typeof data === "string")
-    .map((data) => JSON.parse(data as string))
-    .filter(
-      (frame) => frame.type === "session" && frame.message.type === "send_agent_message_request",
-    )
-    .map((frame) => frame.message);
-}
-test("native queue client gates absent feature with no send or fallback", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  await expect(
-    client.sendNativeQueuedMessage("target", "draft", { messageId: "stable-id" }),
-  ).rejects.toMatchObject({ code: "NATIVE_QUEUE_UNSUPPORTED" });
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-});
-test.each([
-  { messageId: "" },
-  { messageId: " padded " },
-  { messageId: "x".repeat(257) },
-  { messageId: "stable-id", images: [{ data: "fixture", mimeType: "image/png" }] },
-  { messageId: "stable-id", activeTurnBehavior: "interrupt" as const },
-  { messageId: "stable-id", activeTurnBehavior: "steer" as const },
-  {
-    messageId: "stable-id",
-    attachments: [
-      {
-        type: "uploaded_file" as const,
-        id: "fixture",
-        fileName: "fixture.txt",
-        mimeType: "text/plain",
-        size: 1,
-        path: "/fixture.txt",
-      },
-    ],
-  },
-])("native queue client refuses incompatible input without writes: %j", async (options) => {
-  const { client, mock } = await nativeQueueClient();
-  await expect(client.sendNativeQueuedMessage("target", "draft", options)).rejects.toMatchObject({
-    code: "NATIVE_QUEUE_INVALID",
-  });
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-});
-test("native queue client refuses slash command before writes", async () => {
-  const { client, mock } = await nativeQueueClient();
-  await expect(
-    client.sendNativeQueuedMessage("target", " /command", { messageId: "stable-id" }),
-  ).rejects.toMatchObject({ code: "NATIVE_QUEUE_INVALID" });
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-});
-test.each(["queued", "dispatching", "delivered", "refused", "cancelled", "uncertain"] as const)(
-  "native queue client preserves truthful %s receipt and immutable ID",
-  async (state) => {
-    const { client, mock } = await nativeQueueClient();
-    const options = { messageId: "stable-id" };
-    const pending = client.sendNativeQueuedMessage("target", "retained draft", options);
-    const request = nativeQueueRequests(mock)[0];
-    options.messageId = "retargeted-id";
-    expect(request).toMatchObject({
-      type: "send_agent_message_request",
-      agentId: "target",
-      text: "retained draft",
-      messageId: "stable-id",
-      nativeQueue: true,
-    });
-    expect(request).not.toHaveProperty("activeTurnBehavior");
-    const receipt = { messageId: "stable-id", state, pendingCount: 1 };
-    nativeQueueResponse(
-      mock,
-      request,
-      receipt,
-      ["queued", "dispatching", "delivered"].includes(state),
-    );
-    expect(await pending).toEqual(receipt);
-    expect(Object.isFrozen(await pending)).toBe(true);
-    expect(nativeQueueRequests(mock)).toHaveLength(1);
-  },
-);
-test.each(["missing", "mismatched", "false-positive", "false-negative"])(
-  "native queue client keeps draft on %s receipt without replay",
-  async (kind) => {
-    const { client, mock } = await nativeQueueClient();
-    const pending = client.sendNativeQueuedMessage("target", "private fixture draft", {
-      messageId: "stable-id",
-    });
-    const request = nativeQueueRequests(mock)[0];
-    nativeQueueResponse(
-      mock,
-      request,
-      kind === "missing"
-        ? undefined
-        : {
-            messageId: kind === "mismatched" ? "wrong-id" : "stable-id",
-            state: kind === "false-negative" ? "refused" : "queued",
-            pendingCount: 0,
+          requestId: "timeout-usage",
+          report: {
+            id: "source:late",
+            account: {},
+            sourceId: "source",
+            sourceLabel: "Source",
+            fetchedAt: "2026-01-01T00:00:00.000Z",
+            report: { status: "available", windows: [] },
           },
-      kind !== "false-positive",
-    );
-    const error = await pending.catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(NativeQueueUncertainError);
-    expect(error).toMatchObject({
-      code: "NATIVE_QUEUE_UNCERTAIN",
-      messageId: "stable-id",
-      draft: { agentId: "target", text: "private fixture draft", messageId: "stable-id" },
-    });
-    expect(JSON.stringify(error)).not.toContain("private fixture draft");
-    expect(Object.isFrozen((error as NativeQueueUncertainError).draft)).toBe(true);
-    expect(nativeQueueRequests(mock)).toHaveLength(1);
-  },
-);
-test("native queue client reports pre-admission refusal with no fallback", async () => {
-  const { client, mock } = await nativeQueueClient();
-  const pending = client.sendNativeQueuedMessage("target", "draft", { messageId: "stable-id" });
-  nativeQueueResponse(mock, nativeQueueRequests(mock)[0], undefined, false);
-  await expect(pending).rejects.toMatchObject({ code: "NATIVE_QUEUE_REFUSED" });
-  expect(nativeQueueRequests(mock)).toHaveLength(1);
-});
-test("native queue client retains exact source authorization refusal and immutable draft", async () => {
-  const { client, mock } = await nativeQueueClient();
-  const pending = client.sendNativeQueuedMessage("target", "private retained draft", {
-    messageId: "stable-id",
-  });
-  const request = nativeQueueRequests(mock)[0];
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "send_agent_message_response",
-      payload: {
-        requestId: request.requestId,
-        agentId: "target",
-        accepted: false,
-        error: "Authenticated delegated operation required",
-      },
-    }),
-  );
-  const refusal = await pending.catch((caught: unknown) => caught);
-  expect(refusal).toMatchObject({
-    code: "NATIVE_QUEUE_REFUSED",
-    message: "Authenticated delegated operation required",
-    messageId: "stable-id",
-    draft: { agentId: "target", text: "private retained draft", messageId: "stable-id" },
-  });
-  expect(Object.isFrozen((refusal as { draft: unknown }).draft)).toBe(true);
-  expect(JSON.stringify(refusal)).not.toContain("private retained draft");
-  expect(nativeQueueRequests(mock)).toHaveLength(1);
-});
-test.each([
-  {
-    code: "access_denied",
-    marker: undefined,
-    text: "Session is not authorized for send_agent_message_request",
-  },
-  { code: "admission_refused", marker: false as const, text: "Admission refused" },
-])(
-  "native queue client preserves actual known RPC refusal and draft: $code",
-  async ({ code, marker, text }) => {
-    const { client, mock } = await nativeQueueClient();
-    const pending = client.sendNativeQueuedMessage("target", "private retained draft", {
-      messageId: "stable-id",
-    });
-    const request = nativeQueueRequests(mock)[0];
-    mock.triggerMessage(
-      wrapSessionMessage({
-        type: "rpc_error",
-        payload: {
-          requestId: request.requestId,
-          requestType: "send_agent_message_request",
-          code,
-          error: text,
-          ...(marker === false ? { nativeDispatched: false } : {}),
         },
       }),
     );
-    const refusal = await pending.catch((caught: unknown) => caught);
-    expect(refusal).toMatchObject({
-      code,
-      messageId: "stable-id",
-      draft: { agentId: "target", text: "private retained draft", messageId: "stable-id" },
-    });
-    expect((refusal as Error).message).toBe(
-      `${text} requestType=send_agent_message_request code=${code}`,
-    );
-    expect((refusal as { nativeDispatched?: false }).nativeDispatched).toBe(marker);
-    expect(Object.isFrozen((refusal as { draft: unknown }).draft)).toBe(true);
-    expect(JSON.stringify(refusal)).not.toContain("private retained draft");
-    expect(nativeQueueRequests(mock)).toHaveLength(1);
-  },
-);
-test.each([
-  { code: "handler_error", marker: undefined },
-  { code: "handler_error", marker: false as const },
-  { code: "admission_refused", marker: undefined },
-])(
-  "native queue client never derives known refusal from text or unbranded marker: %j",
-  async ({ code, marker }) => {
-    const { client, mock } = await nativeQueueClient();
-    const pending = client.sendNativeQueuedMessage("target", "retained draft", {
-      messageId: "stable-id",
-    });
-    const request = nativeQueueRequests(mock)[0];
-    mock.triggerMessage(
-      wrapSessionMessage({
-        type: "rpc_error",
-        payload: {
-          requestId: request.requestId,
-          requestType: "send_agent_message_request",
-          code,
-          error: "Session is not authorized for send_agent_message_request",
-          ...(marker === false ? { nativeDispatched: false } : {}),
-        },
-      }),
-    );
-    await expect(pending).rejects.toMatchObject({
-      code: "NATIVE_QUEUE_UNCERTAIN",
-      draft: { messageId: "stable-id", text: "retained draft" },
-    });
-    expect(nativeQueueRequests(mock)).toHaveLength(1);
-  },
-);
-test("native queue client lost acknowledgement retains same ID and never retries after timeout", async () => {
-  vi.useFakeTimers();
-  const { client, mock } = await nativeQueueClient();
-  const options = { messageId: "stable-id" };
-  const pending = client.sendNativeQueuedMessage("target", "retained draft", options);
-  const failed = expect(pending).rejects.toMatchObject({
-    code: "NATIVE_QUEUE_UNCERTAIN",
-    draft: { messageId: "stable-id", text: "retained draft" },
+    expect(updates).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("sending a message waits for slow run startup and sends once", async () => {
+  useHeartbeatClock();
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "slow_agent_start",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
   });
-  options.messageId = "changed-while-waiting";
-  await vi.advanceTimersByTimeAsync(60001);
-  await failed;
-  await vi.advanceTimersByTimeAsync(60001);
-  expect(nativeQueueRequests(mock)).toHaveLength(1);
-  expect(nativeQueueRequests(mock)[0].messageId).toBe("stable-id");
-});
-test("native queue client disconnect loses ack without resend", async () => {
-  const { client, mock } = await nativeQueueClient();
-  const pending = client.sendNativeQueuedMessage("target", "retained draft", {
-    messageId: "stable-id",
-  });
-  const failed = expect(pending).rejects.toMatchObject({
-    code: "NATIVE_QUEUE_UNCERTAIN",
-    messageId: "stable-id",
-  });
-  mock.triggerClose({ code: 1006 });
-  await failed;
-  expect(nativeQueueRequests(mock)).toHaveLength(1);
-});
-test("identifies a written send with a lost reply when the client closes", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  const pending = client.sendAgentMessage("target", "delivered prompt", { messageId: "send-1" });
-  expect(nativeQueueRequests(mock)).toHaveLength(1);
-  const rejected = expect(pending).rejects.toBeInstanceOf(DaemonClientClosedError);
-  await client.close();
-  await rejected;
-});
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen();
+  await connecting;
 
-test("native queue client leaves ordinary send untouched on an unadvertised host", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  const pending = client.sendAgentMessage("target", "ordinary draft", { messageId: "ordinary-id" });
-  const request = nativeQueueRequests(mock)[0];
-  expect(request).not.toHaveProperty("nativeQueue");
-  nativeQueueResponse(mock, request);
-  // FULCRA(FU-657): upstream v0.15.0 sendAgentMessage returns a delivery receipt object.
-  await expect(pending).resolves.toEqual({});
-});
+  const send = client.sendAgentMessage("recipient", "continue", { messageId: "slow-start" });
+  const request = parseSentFrame(transport.sent[0]);
+  let settled = false;
+  const markSettled = () => {
+    settled = true;
+  };
+  void send.then(markSettled, markSettled);
 
-test("agent message queue gates explicit queue and stamped steer before sending", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  await expect(client.sendAgentMessage("target", "queued", { queue: true })).rejects.toThrow(
-    "Update the host",
-  );
-  await expect(
-    client.sendAgentMessage("target", "steer", {
-      sender: { agentId: "sender" },
-      activeTurnBehavior: "steer",
-    }),
-  ).rejects.toThrow("Update the host");
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-});
-
-test("message completion wait refuses an old host without an uncorrelated wait", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  const before = mock.sent.length;
-  await expect(client.waitForFinish("target", 1000, { messageId: "second-task" })).rejects.toThrow(
-    "Update the host",
-  );
-  expect(mock.sent).toHaveLength(before);
-});
-
-test("message completion wait retains the message identity on the wire", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "queue-host",
-        hostname: "fixture",
-        version: "0.2.18",
-        features: { messageCompletionWait: true },
-      },
-    }),
-  );
-  const pending = client.waitForFinish("target", 1000, { messageId: "second-task" });
-  const request = parseSentFrame(mock.sent.at(-1));
-  expect(request).toMatchObject({
-    type: "wait_for_finish_request",
-    agentId: "target",
-    messageId: "second-task",
-    timeoutMs: 1000,
-  });
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "wait_for_finish_response",
-      payload: {
-        requestId: request.requestId,
-        status: "idle",
-        final: null,
-        error: null,
-        lastMessage: "second answer",
-      },
-    }),
-  );
-  await expect(pending).resolves.toMatchObject({ lastMessage: "second answer" });
-});
-
-test("agent message queue reports the daemon delivery note", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "queue-host",
-        hostname: "fixture",
-        version: "0.2.18",
-        features: { agentMessageQueue: true },
-      },
-    }),
-  );
-  const onDelivery = vi.fn();
-  const pending = client.sendAgentMessage("target", "queued", { queue: true, onDelivery });
-  const request = nativeQueueRequests(mock)[0];
-  expect(request.queue).toBe(true);
-  mock.triggerMessage(
+  await vi.advanceTimersByTimeAsync(60_001);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(34_999);
+  transport.triggerMessage(
     wrapSessionMessage({
       type: "send_agent_message_response",
       payload: {
         requestId: request.requestId,
-        agentId: "target",
+        agentId: "recipient",
         accepted: true,
         error: null,
-        deliveryNote: "Message queued for combined delivery.",
       },
     }),
   );
-  await pending;
-  expect(onDelivery).toHaveBeenCalledExactlyOnceWith("Message queued for combined delivery.");
+  await expect(send).resolves.toEqual({});
+  expect(client.isConnected).toBe(true);
+  const requests = transport.sent.filter(
+    (frame) => JSON.parse(assertStr(frame)).type === "session",
+  );
+  expect(requests.map(parseSentFrame)).toEqual([request]);
 });
 
-test("agent send preserves a structured held receipt", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  const onDelivery = vi.fn();
-  const pending = client.sendAgentMessage("target", "draft", { onDelivery });
-  const request = nativeQueueRequests(mock)[0];
-  mock.triggerMessage(
+test("sending a message preserves the daemon's run-start error", async () => {
+  useHeartbeatClock();
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "agent_start_error",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen();
+  await connecting;
+
+  const send = client.sendAgentMessage("recipient", "continue");
+  const request = parseSentFrame(transport.sent[0]);
+  const error = "codex run did not start within 120 seconds (phase: run start)";
+  const rejected = expect(send).rejects.toThrow(error);
+  await vi.advanceTimersByTimeAsync(120_001);
+  transport.triggerMessage(
     wrapSessionMessage({
       type: "send_agent_message_response",
-      payload: {
-        requestId: request.requestId,
-        agentId: "target",
-        accepted: true,
-        error: null,
-        deliveryNote: "Provider paused. Notice saved. No turn was started.",
-        deliveryState: "held",
-      },
+      payload: { requestId: request.requestId, agentId: "recipient", accepted: false, error },
     }),
   );
-  await pending;
-  expect(onDelivery).toHaveBeenCalledExactlyOnceWith(
-    "Provider paused. Notice saved. No turn was started.",
-    "held",
-  );
+  await rejected;
+  expect(client.isConnected).toBe(true);
 });
 
-test("agent send preserves a machine-readable target miss", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  const pending = client.sendAgentMessage("missing", "draft");
-  const assertion = expect(pending).rejects.toMatchObject({ code: "AGENT_NOT_FOUND" });
-  const request = nativeQueueRequests(mock)[0];
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "send_agent_message_response",
-      payload: {
-        requestId: request.requestId,
-        agentId: "missing",
-        accepted: false,
-        error: "Agent not found: missing",
-        errorCode: "AGENT_NOT_FOUND",
-      },
-    }),
-  );
-  await assertion;
-});
-
-test("native queue client does not queue across reconnect or reuse the old host feature", async () => {
-  const { client, mock } = await nativeQueueClient();
-  mock.triggerClose({ code: 1006 });
-  await expect(
-    client.sendNativeQueuedMessage("target", "draft", { messageId: "stable-id" }),
-  ).rejects.toMatchObject({ code: "NATIVE_QUEUE_UNSUPPORTED" });
-  const reconnecting = client.connect();
-  mock.triggerOpen({ preserveSent: true, features: {} });
-  await reconnecting;
-  await expect(
-    client.sendNativeQueuedMessage("target", "draft", { messageId: "stable-id" }),
-  ).rejects.toMatchObject({ code: "NATIVE_QUEUE_UNSUPPORTED" });
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-});
-
-const ownerReportUuid = "00000000-0000-4000-8000-000000000001";
-function ownerReportInput() {
-  return {
-    identity: {
-      agentId: ownerReportUuid,
-      instanceId: ownerReportUuid,
-      sessionId: "native",
-      boot: ownerReportUuid,
-    },
-    expectedEpoch: ownerReportUuid,
-    scope: { projectId: ownerReportUuid, taskId: ownerReportUuid },
-  };
-}
-async function ownerReportClient(advertise = true) {
-  const mock = createMockTransport();
+test("sending a message times out after 150 seconds without a response", async () => {
+  useHeartbeatClock();
+  const transport = createMockTransport();
   const client = new DaemonClient({
     url: "ws://test",
-    clientId: "owner_report_test",
-    transportFactory: () => mock.transport,
+    clientId: "agent_message_timeout",
+    transportFactory: () => transport.transport,
     reconnect: { enabled: false },
   });
   clients.push(client);
   const connecting = client.connect();
-  mock.triggerOpen({ features: advertise ? { nativeOwnerReportInbox: true } : {} });
+  transport.triggerOpen();
   await connecting;
-  return { client, mock };
-}
-function ownerReportRequest(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => JSON.parse(frame as string))
-    .find((frame) => frame.message?.type === "native.report.inbox.request")?.message;
-}
-function ownerReportResponse(
-  mock: ReturnType<typeof createMockTransport>,
-  requestId: string,
-  scope = ownerReportInput().scope,
-) {
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "native.report.inbox.response",
-      payload: {
-        requestId,
-        output: { scope, events: [], overflow: [], visibleMetadataCount: 0, bounded: true },
-      },
-    }),
-  );
-}
-test("owner report client refuses absent feature without sending", async () => {
-  const { client, mock } = await ownerReportClient(false);
-  await expect(client.readNativeOwnerReportInbox(ownerReportInput())).rejects.toThrow(
-    "unavailable",
-  );
-  expect(ownerReportRequest(mock)).toBeUndefined();
-});
-test("owner report client captures input and correlates a bounded scoped response", async () => {
-  const { client, mock } = await ownerReportClient();
-  const input = ownerReportInput();
-  const pending = client.readNativeOwnerReportInbox(input);
-  input.scope.taskId = "00000000-0000-4000-8000-000000000002";
-  await vi.waitFor(() => expect(ownerReportRequest(mock)).toBeDefined());
-  const request = ownerReportRequest(mock);
-  expect(request.scope.taskId).toBe(ownerReportUuid);
-  ownerReportResponse(mock, request.requestId);
-  await expect(pending).resolves.toMatchObject({ bounded: true, visibleMetadataCount: 0 });
-});
-test("owner report client rejects a different response scope", async () => {
-  const { client, mock } = await ownerReportClient();
-  const pending = client.readNativeOwnerReportInbox(ownerReportInput());
-  const rejected = expect(pending).rejects.toThrow("scope");
-  await vi.waitFor(() => expect(ownerReportRequest(mock)).toBeDefined());
-  ownerReportResponse(mock, ownerReportRequest(mock).requestId, {
-    projectId: ownerReportUuid,
-    taskId: "00000000-0000-4000-8000-000000000002",
-  });
-  await rejected;
-});
-test("owner report client preserves host authorization refusal without fallback", async () => {
-  const { client, mock } = await ownerReportClient();
-  const pending = client.readNativeOwnerReportInbox(ownerReportInput());
-  const rejected = expect(pending).rejects.toMatchObject({ code: "access_denied" });
-  await vi.waitFor(() => expect(ownerReportRequest(mock)).toBeDefined());
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "rpc_error",
-      payload: {
-        requestId: ownerReportRequest(mock).requestId,
-        requestType: "native.report.inbox.request",
-        code: "access_denied",
-        error: "Session is not authorized for native.report.inbox.request",
-      },
-    }),
-  );
-  await rejected;
-  expect(
-    mock.sent.filter(
-      (frame) => typeof frame === "string" && frame.includes("native.report.inbox.request"),
-    ),
-  ).toHaveLength(1);
-});
-test("owner report client disconnect refuses the pending original read", async () => {
-  const { client, mock } = await ownerReportClient();
-  const pending = client.readNativeOwnerReportInbox(ownerReportInput());
-  const rejected = expect(pending).rejects.toThrow();
-  await vi.waitFor(() => expect(ownerReportRequest(mock)).toBeDefined());
-  mock.triggerClose();
-  await rejected;
-});
 
-async function evidenceIndexClient(advertise = true) {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "evidence_index_test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: advertise ? { nativeEvidenceIndex: true } : {} });
-  await connecting;
-  return { client, mock };
-}
-function evidenceIndexRequest(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => JSON.parse(frame as string))
-    .find((frame) => frame.message?.type === "native.evidence.index.request")?.message;
-}
-function evidenceIndexOutput() {
-  const now = Date.now();
-  return {
-    scope: ownerReportInput().scope,
-    entries: [
-      {
-        id: ownerReportUuid,
-        operationDigest: "a".repeat(64),
-        scope: ownerReportInput().scope,
-        at: now - 100,
-        expiresAt: now + 10000,
-        fact: { kind: "file_touch", basis: "native_provider_ack", fileCount: 1 },
-        metadataCommitted: true,
-      },
-    ],
-    bounded: true,
-    contentReadAvailable: false,
-  };
-}
-function evidenceIndexResponse(
-  mock: ReturnType<typeof createMockTransport>,
-  requestId: string,
-  output = evidenceIndexOutput(),
-) {
-  mock.triggerMessage(
-    wrapSessionMessage({ type: "native.evidence.index.response", payload: { requestId, output } }),
-  );
-}
-test("evidence index client refuses absent feature without sending", async () => {
-  const { client, mock } = await evidenceIndexClient(false);
-  await expect(client.readNativeEvidenceIndex(ownerReportInput())).rejects.toThrow("unavailable");
-  expect(evidenceIndexRequest(mock)).toBeUndefined();
-});
-test("evidence index client freezes original scope and returns metadata without content rights", async () => {
-  const { client, mock } = await evidenceIndexClient();
-  const input = ownerReportInput();
-  const pending = client.readNativeEvidenceIndex(input);
-  input.scope.taskId = "00000000-0000-4000-8000-000000000002";
-  await vi.waitFor(() => expect(evidenceIndexRequest(mock)).toBeDefined());
-  const request = evidenceIndexRequest(mock);
-  expect(request.scope.taskId).toBe(ownerReportUuid);
-  evidenceIndexResponse(mock, request.requestId);
-  await expect(pending).resolves.toMatchObject({
-    bounded: true,
-    contentReadAvailable: false,
-    entries: [{ fact: { kind: "file_touch", basis: "native_provider_ack" } }],
-  });
-});
-test.each(["scope", "expired", "future", "overlong"])(
-  "evidence index client refuses invalid row %s",
-  async (kind) => {
-    const { client, mock } = await evidenceIndexClient();
-    const pending = client.readNativeEvidenceIndex(ownerReportInput());
-    const rejected = expect(pending).rejects.toThrow();
-    await vi.waitFor(() => expect(evidenceIndexRequest(mock)).toBeDefined());
-    const output = evidenceIndexOutput();
-    if (kind === "scope") output.entries[0].scope.taskId = "00000000-0000-4000-8000-000000000002";
-    if (kind === "expired") output.entries[0].expiresAt = Date.now() - 1;
-    if (kind === "future") output.entries[0].at = Date.now() + 100000;
-    if (kind === "overlong") output.entries[0].expiresAt = output.entries[0].at + 21600001;
-    evidenceIndexResponse(mock, evidenceIndexRequest(mock).requestId, output);
-    await rejected;
-  },
-);
-test("evidence index client preserves actual owner refusal with one request and no fallback", async () => {
-  const { client, mock } = await evidenceIndexClient();
-  const pending = client.readNativeEvidenceIndex(ownerReportInput());
-  const rejected = expect(pending).rejects.toMatchObject({ code: "access_denied" });
-  await vi.waitFor(() => expect(evidenceIndexRequest(mock)).toBeDefined());
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "rpc_error",
-      payload: {
-        requestId: evidenceIndexRequest(mock).requestId,
-        requestType: "native.evidence.index.request",
-        code: "access_denied",
-        error: "Session is not authorized for native.evidence.index.request",
-      },
-    }),
-  );
-  await rejected;
-  expect(
-    mock.sent.filter(
-      (frame) => typeof frame === "string" && frame.includes("native.evidence.index.request"),
-    ),
-  ).toHaveLength(1);
-});
-test("evidence index client disconnect refuses original pending read", async () => {
-  const { client, mock } = await evidenceIndexClient();
-  const pending = client.readNativeEvidenceIndex(ownerReportInput());
-  const rejected = expect(pending).rejects.toThrow();
-  await vi.waitFor(() => expect(evidenceIndexRequest(mock)).toBeDefined());
-  mock.triggerClose();
-  await rejected;
-});
-
-async function managedArtifactClient(advertise = true) {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "managed_artifact_test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: advertise ? { managedArtifactIndex: true } : {} });
-  await connecting;
-  return { client, mock };
-}
-function managedArtifactRequest(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => JSON.parse(frame as string))
-    .find((frame) => frame.message?.type === "native.managed-artifacts.index.request")?.message;
-}
-function managedArtifactOutput() {
-  const now = Date.now();
-  return {
-    scope: ownerReportInput().scope,
-    entries: [
-      {
-        id: ownerReportUuid,
-        operationDigest: "a".repeat(64),
-        scope: ownerReportInput().scope,
-        at: now - 100,
-        expiresAt: now + 10000,
-        fact: {
-          kind: "managed_artifact",
-          basis: "host_materialized_declared_output",
-          sha256: "b".repeat(64),
-          size: 12,
-          contentAvailable: false,
-        },
-        metadataCommitted: true,
-      },
-    ],
-    bounded: true,
-    contentReadAvailable: false,
-  };
-}
-function managedArtifactResponse(
-  mock: ReturnType<typeof createMockTransport>,
-  requestId: string,
-  output = managedArtifactOutput(),
-) {
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "native.managed-artifacts.index.response",
-      payload: { requestId, output },
-    }),
-  );
-}
-test("managed artifact client refuses absent feature without sending", async () => {
-  const { client, mock } = await managedArtifactClient(false);
-  await expect(client.readManagedArtifactIndex(ownerReportInput())).rejects.toThrow("unavailable");
-  expect(managedArtifactRequest(mock)).toBeUndefined();
-});
-test("managed artifact client freezes original scope and returns metadata without content rights", async () => {
-  const { client, mock } = await managedArtifactClient();
-  const input = ownerReportInput();
-  const pending = client.readManagedArtifactIndex(input);
-  input.scope.taskId = "00000000-0000-4000-8000-000000000002";
-  await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-  const request = managedArtifactRequest(mock);
-  expect(request.scope.taskId).toBe(ownerReportUuid);
-  managedArtifactResponse(mock, request.requestId);
-  await expect(pending).resolves.toMatchObject({
-    bounded: true,
-    contentReadAvailable: false,
-    entries: [
-      {
-        fact: {
-          kind: "managed_artifact",
-          basis: "host_materialized_declared_output",
-          contentAvailable: false,
-        },
-      },
-    ],
-  });
-});
-test.each(["scope", "expired", "future", "overlong"])(
-  "managed artifact client refuses invalid row %s",
-  async (kind) => {
-    const { client, mock } = await managedArtifactClient();
-    const pending = client.readManagedArtifactIndex(ownerReportInput());
-    const rejected = expect(pending).rejects.toThrow();
-    await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-    const output = managedArtifactOutput();
-    if (kind === "scope") output.entries[0].scope.taskId = "00000000-0000-4000-8000-000000000002";
-    if (kind === "expired") output.entries[0].expiresAt = Date.now() - 1;
-    if (kind === "future") output.entries[0].at = Date.now() + 100000;
-    if (kind === "overlong") output.entries[0].expiresAt = output.entries[0].at + 21600001;
-    managedArtifactResponse(mock, managedArtifactRequest(mock).requestId, output);
-    await rejected;
-  },
-);
-test("managed artifact client preserves actual owner refusal with one request and no fallback", async () => {
-  const { client, mock } = await managedArtifactClient();
-  const pending = client.readManagedArtifactIndex(ownerReportInput());
-  const rejected = expect(pending).rejects.toMatchObject({ code: "access_denied" });
-  await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "rpc_error",
-      payload: {
-        requestId: managedArtifactRequest(mock).requestId,
-        requestType: "native.managed-artifacts.index.request",
-        code: "access_denied",
-        error: "Session is not authorized for native.managed-artifacts.index.request",
-      },
-    }),
-  );
-  await rejected;
-  expect(
-    mock.sent.filter(
-      (frame) =>
-        typeof frame === "string" && frame.includes("native.managed-artifacts.index.request"),
-    ),
-  ).toHaveLength(1);
-});
-test("managed artifact client disconnect refuses original pending read", async () => {
-  const { client, mock } = await managedArtifactClient();
-  const pending = client.readManagedArtifactIndex(ownerReportInput());
-  const rejected = expect(pending).rejects.toThrow();
-  await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-  mock.triggerClose();
-  await rejected;
-});
-
-test("managed artifact client rejects duplicate opaque IDs", async () => {
-  const { client, mock } = await managedArtifactClient();
-  const pending = client.readManagedArtifactIndex(ownerReportInput());
-  const rejected = expect(pending).rejects.toThrow("duplicate");
-  await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-  const output = managedArtifactOutput();
-  output.entries.push({ ...output.entries[0] });
-  managedArtifactResponse(mock, managedArtifactRequest(mock).requestId, output);
-  await rejected;
-});
-test("managed artifact client refuses response after original host replacement", async () => {
-  const { client, mock } = await managedArtifactClient();
-  const pending = client.readManagedArtifactIndex(ownerReportInput());
-  const rejected = expect(pending).rejects.toThrow("connection changed");
-  await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-  const request = managedArtifactRequest(mock);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "replacement",
-        hostname: null,
-        version: null,
-        features: { managedArtifactIndex: true },
-      },
-    }),
-  );
-  managedArtifactResponse(mock, request.requestId);
-  await rejected;
-});
-test("managed artifact client ignores unrelated request correlation", async () => {
-  const { client, mock } = await managedArtifactClient();
-  const pending = client.readManagedArtifactIndex(ownerReportInput());
   let settled = false;
-  void pending.then(() => {
+  const outcome = client.sendAgentMessage("recipient", "continue").catch((error: unknown) => error);
+  void outcome.then(() => {
     settled = true;
-    return settled;
+    return undefined;
   });
-  await vi.waitFor(() => expect(managedArtifactRequest(mock)).toBeDefined());
-  managedArtifactResponse(mock, "00000000-0000-4000-8000-000000000099");
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(149_999);
   expect(settled).toBe(false);
-  managedArtifactResponse(mock, managedArtifactRequest(mock).requestId);
-  await expect(pending).resolves.toMatchObject({ contentReadAvailable: false });
-});
-
-async function managedContentClient(advertise = true) {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "managed_content_test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await outcome).toMatchObject({
+    name: "DaemonConnectionError",
+    code: "DAEMON_REQUEST_TIMEOUT",
+    message: "No response to send_agent_message_request after 150000ms",
   });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: advertise ? { managedArtifactContent: true } : {} });
-  await connecting;
-  return { client, mock };
-}
-function managedContentInput() {
-  return {
-    ...ownerReportInput(),
-    requestId: ownerReportUuid,
-    grantId: ownerReportUuid,
-    grantRevision: ownerReportUuid,
-    artifactId: ownerReportUuid,
-    offset: 0,
-    length: 4,
-  };
-}
-function managedContentRequest(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => JSON.parse(frame as string))
-    .find((frame) => frame.message?.type === "native.managed-artifacts.content.request")?.message;
-}
-function managedContentOutput() {
-  return {
-    requestId: ownerReportUuid,
-    grantId: ownerReportUuid,
-    grantRevision: ownerReportUuid,
-    artifactId: ownerReportUuid,
-    scope: ownerReportInput().scope,
-    offset: 0,
-    length: 4,
-    expiresAt: Date.now() + 10000,
-    encoding: "base64",
-    contentType: "text/plain",
-    data: "dGVzdA==",
-    eof: true,
-  };
-}
-function replyManagedContent(
-  mock: ReturnType<typeof createMockTransport>,
-  output = managedContentOutput(),
-  requestId = ownerReportUuid,
-) {
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "native.managed-artifacts.content.response",
-      payload: { requestId, output },
-    }),
-  );
-}
-test("managed content client refuses missing availability without sending", async () => {
-  const { client, mock } = await managedContentClient(false);
-  await expect(client.readManagedArtifactContent(managedContentInput())).rejects.toThrow(
-    "unavailable",
-  );
-  expect(managedContentRequest(mock)).toBeUndefined();
-});
-test("managed content client snapshots the explicit request and returns only the bound text range", async () => {
-  const { client, mock } = await managedContentClient();
-  const input = managedContentInput();
-  const pending = client.readManagedArtifactContent(input);
-  input.scope.taskId = "00000000-0000-4000-8000-000000000002";
-  await vi.waitFor(() => expect(managedContentRequest(mock)).toBeDefined());
-  expect(managedContentRequest(mock).scope.taskId).toBe(ownerReportUuid);
-  replyManagedContent(mock);
-  await expect(pending).resolves.toMatchObject({ data: "dGVzdA==", contentType: "text/plain" });
-  await expect(client.readManagedArtifactContent(managedContentInput())).rejects.toThrow(
-    "already attempted",
-  );
-});
-test.each(["grant", "revision", "artifact", "scope", "offset", "expiry", "length", "encoding"])(
-  "managed content client refuses mismatched %s",
-  async (kind) => {
-    const { client, mock } = await managedContentClient();
-    const pending = client.readManagedArtifactContent(managedContentInput());
-    await vi.waitFor(() => expect(managedContentRequest(mock)).toBeDefined());
-    const output = managedContentOutput();
-    const other = "00000000-0000-4000-8000-000000000002";
-    if (kind === "grant") output.grantId = other;
-    if (kind === "revision") output.grantRevision = other;
-    if (kind === "artifact") output.artifactId = other;
-    if (kind === "scope") output.scope.taskId = other;
-    if (kind === "offset") output.offset = 1;
-    if (kind === "expiry") output.expiresAt = Date.now() - 1;
-    if (kind === "length") output.length = 5;
-    if (kind === "encoding") output.data = "YWJj";
-    replyManagedContent(mock, output);
-    await expect(pending).rejects.toThrow();
-  },
-);
-test("managed content client cancels original publication without refund or replay", async () => {
-  const { client, mock } = await managedContentClient();
-  const abort = new AbortController();
-  const pending = client.readManagedArtifactContent(managedContentInput(), {
-    signal: abort.signal,
-  });
-  await vi.waitFor(() => expect(managedContentRequest(mock)).toBeDefined());
-  abort.abort();
-  replyManagedContent(mock);
-  await expect(pending).rejects.toThrow("cancelled");
-  await expect(client.readManagedArtifactContent(managedContentInput())).rejects.toThrow(
-    "already attempted",
-  );
-});
-test("managed content client preserves host refusal and never sends the same attempt again", async () => {
-  const { client, mock } = await managedContentClient();
-  const pending = client.readManagedArtifactContent(managedContentInput());
-  await vi.waitFor(() => expect(managedContentRequest(mock)).toBeDefined());
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "rpc_error",
-      payload: {
-        requestId: ownerReportUuid,
-        requestType: "native.managed-artifacts.content.request",
-        code: "access_denied",
-        error: "Native artifact content refused",
-      },
-    }),
-  );
-  await expect(pending).rejects.toThrow("Native artifact content refused");
-  await expect(client.readManagedArtifactContent(managedContentInput())).rejects.toThrow(
-    "already attempted",
-  );
-});
-
-test("managed content client ignores unrelated reply correlation", async () => {
-  const { client, mock } = await managedContentClient();
-  const pending = client.readManagedArtifactContent(managedContentInput());
-  let settled = false;
-  void pending.then(() => {
-    settled = true;
-    return settled;
-  });
-  await vi.waitFor(() => expect(managedContentRequest(mock)).toBeDefined());
-  replyManagedContent(mock, managedContentOutput(), "00000000-0000-4000-8000-000000000099");
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  replyManagedContent(mock);
-  await expect(pending).resolves.toMatchObject({ contentType: "text/plain" });
-});
-test("managed content client refuses original host replacement", async () => {
-  const { client, mock } = await managedContentClient();
-  const pending = client.readManagedArtifactContent(managedContentInput());
-  const rejected = expect(pending).rejects.toThrow("connection changed");
-  await vi.waitFor(() => expect(managedContentRequest(mock)).toBeDefined());
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "replacement",
-        hostname: null,
-        version: null,
-        features: { managedArtifactContent: true },
-      },
-    }),
-  );
-  replyManagedContent(mock);
-  await rejected;
-});
-
-async function gitDraftClient(advertise = true) {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "git_draft_test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: advertise ? { gitAiDrafts: true } : {} });
-  await connecting;
-  return { client, mock };
-}
-function gitDraftRequest(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => JSON.parse(frame as string))
-    .find((frame) => frame.message?.type === "checkout.git_ai.draft.request")?.message;
-}
-test("Git draft client requires explicit capability without invoking an ordinary commit", async () => {
-  const { client, mock } = await gitDraftClient(false);
-  await expect(client.requestGitAiDraft(ownerReportUuid, "commit-message")).rejects.toThrow();
-  expect(gitDraftRequest(mock)).toBeUndefined();
-});
-test("Git draft client sends kind-only selected workspace and returns editor wording", async () => {
-  const { client, mock } = await gitDraftClient();
-  const pending = client.requestGitAiDraft(ownerReportUuid, "commit-message");
-  await vi.waitFor(() => expect(gitDraftRequest(mock)).toBeDefined());
-  const request = gitDraftRequest(mock);
-  expect(Object.keys(request).sort()).toEqual(["kind", "requestId", "type", "workspaceId"]);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "checkout.git_ai.draft.response",
-      payload: {
-        requestId: request.requestId,
-        workspaceId: request.workspaceId,
-        kind: request.kind,
-        result: { status: "ok", draft: { kind: "commit-message", message: "Reviewed subject" } },
-      },
-    }),
-  );
-  await expect(pending).resolves.toEqual({ kind: "commit-message", message: "Reviewed subject" });
-  expect(
-    mock.sent.filter(
-      (frame) => typeof frame === "string" && frame.includes("checkout_commit_request"),
-    ),
-  ).toHaveLength(0);
-});
-test("Git draft client preserves an explicit refusal and never retries or commits", async () => {
-  const { client, mock } = await gitDraftClient();
-  const pending = client.requestGitAiDraft(ownerReportUuid, "conflict-help");
-  const rejected = expect(pending).rejects.toThrow("access_denied");
-  await vi.waitFor(() => expect(gitDraftRequest(mock)).toBeDefined());
-  const request = gitDraftRequest(mock);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "checkout.git_ai.draft.response",
-      payload: {
-        requestId: request.requestId,
-        workspaceId: request.workspaceId,
-        kind: request.kind,
-        result: { status: "refused", error: "access_denied" },
-      },
-    }),
-  );
-  await rejected;
-  expect(
-    mock.sent.filter(
-      (frame) => typeof frame === "string" && frame.includes("checkout.git_ai.draft.request"),
-    ),
-  ).toHaveLength(1);
-});
-test("Git draft client rejects a mismatched workspace without accepting a suggestion", async () => {
-  const { client, mock } = await gitDraftClient();
-  const pending = client.requestGitAiDraft(ownerReportUuid, "conflict-help");
-  const rejected = expect(pending).rejects.toThrow();
-  await vi.waitFor(() => expect(gitDraftRequest(mock)).toBeDefined());
-  const request = gitDraftRequest(mock);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "checkout.git_ai.draft.response",
-      payload: {
-        requestId: request.requestId,
-        workspaceId: "00000000-0000-4000-8000-000000000099",
-        kind: request.kind,
-        result: { status: "ok", draft: { kind: "conflict-help", advice: "Foreign checkout" } },
-      },
-    }),
-  );
-  await rejected;
-});
-test("paged catalog client capability refusal never calls the legacy request", async () => {
-  const { client, mock } = await gitDraftClient(false);
-  await expect(
-    client.getPagedPluginCatalog({ sha256: async () => "a".repeat(64) }),
-  ).rejects.toThrow("unavailable");
-  expect(
-    mock.sent.filter((frame) => typeof frame === "string" && frame.includes("plugin.catalog.")),
-  ).toHaveLength(0);
-});
-
-async function pagingClient() {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "paging_test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: { pluginCatalogPaging: true } });
-  await connecting;
-  return { client, mock };
-}
-function catalogRequest(mock: ReturnType<typeof createMockTransport>, type: string) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => JSON.parse(frame as string))
-    .find((frame) => frame.message?.type === type)?.message;
-}
-const pagingHash = async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-async function catalogTransportFixture() {
-  const bytes = new TextEncoder().encode("export default 'α😀';");
-  const trust = { trustedHost: { contract: "1.1" as const, boot: "boot" }, trustedPlugins: [] };
-  const entries = [
-    {
-      id: "example",
-      bundle: {
-        reference: ownerReportUuid,
-        sha256: await pagingHash(bytes),
-        byteLength: bytes.byteLength,
-      },
-    },
-  ];
-  const revision = "00000000-0000-4000-8000-000000000002";
-  const manifestHash = await pagingHash(
-    new TextEncoder().encode(canonicalJson({ version: 1, revision, entries, trust })),
-  );
-  const snapshot = {
-    version: 1,
-    snapshotId: ownerReportUuid,
-    revision,
-    manifestHash,
-    expiresAt: Date.now() + 20000,
-  };
-  return { bytes, entries, trust, snapshot };
-}
-test("paged catalog actual client maps page/chunk/release and only publishes fully verified scripts", async () => {
-  const { client, mock } = await pagingClient();
-  const value = await catalogTransportFixture();
-  const pending = client.getPagedPluginCatalog({ sha256: pagingHash });
-  await vi.waitFor(() => expect(catalogRequest(mock, "plugin.catalog.page.request")).toBeDefined());
-  let request = catalogRequest(mock, "plugin.catalog.page.request");
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "plugin.catalog.page.response",
-      payload: {
-        requestId: request.requestId,
-        status: "ok",
-        ...value.snapshot,
-        entries: value.entries,
-        trust: value.trust,
-        nextCursor: null,
-      },
-    }),
-  );
-  await vi.waitFor(() =>
-    expect(catalogRequest(mock, "plugin.catalog.bundle.get.request")).toBeDefined(),
-  );
-  request = catalogRequest(mock, "plugin.catalog.bundle.get.request");
-  expect(request.snapshotId).toBe(ownerReportUuid);
-  expect(request.offset).toBe(0);
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "plugin.catalog.bundle.get.response",
-      payload: {
-        requestId: request.requestId,
-        status: "ok",
-        ...value.snapshot,
-        reference: ownerReportUuid,
-        sha256: value.entries[0].bundle.sha256,
-        offset: 0,
-        totalBytes: value.bytes.byteLength,
-        data: fromByteArray(value.bytes),
-        eof: true,
-      },
-    }),
-  );
-  await vi.waitFor(() =>
-    expect(catalogRequest(mock, "plugin.catalog.snapshot.release.request")).toBeDefined(),
-  );
-  request = catalogRequest(mock, "plugin.catalog.snapshot.release.request");
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "plugin.catalog.snapshot.release.response",
-      payload: { requestId: request.requestId, status: "ok", snapshotId: ownerReportUuid },
-    }),
-  );
-  await expect(pending).resolves.toMatchObject({
-    plugins: [{ id: "example", clientBundle: "export default 'α😀';" }],
-  });
-  expect(catalogRequest(mock, "plugin.catalog.get.request")).toBeUndefined();
-});
-test("paged catalog original connection lost during held chunk refuses without release replay or bulk fallback", async () => {
-  const { client, mock } = await pagingClient();
-  const value = await catalogTransportFixture();
-  const pending = client.getPagedPluginCatalog({ sha256: pagingHash });
-  const rejected = expect(pending).rejects.toThrow();
-  await vi.waitFor(() => expect(catalogRequest(mock, "plugin.catalog.page.request")).toBeDefined());
-  const request = catalogRequest(mock, "plugin.catalog.page.request");
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "plugin.catalog.page.response",
-      payload: {
-        requestId: request.requestId,
-        status: "ok",
-        ...value.snapshot,
-        entries: value.entries,
-        trust: value.trust,
-        nextCursor: null,
-      },
-    }),
-  );
-  await vi.waitFor(() =>
-    expect(catalogRequest(mock, "plugin.catalog.bundle.get.request")).toBeDefined(),
-  );
-  mock.triggerClose();
-  await rejected;
-  expect(catalogRequest(mock, "plugin.catalog.snapshot.release.request")).toBeUndefined();
-  expect(catalogRequest(mock, "plugin.catalog.get.request")).toBeUndefined();
-});
-
-function radiusConsumerInput() {
-  return {
-    attemptId: "00000000-0000-4000-8000-000000000001",
-    plan: {
-      target: "0.61.x" as const,
-      definition: {
-        application: "demo",
-        requirements: [{ id: "port", resourceId: "web", port: 8080 }],
-        current: [],
-        proposed: [{ id: "web", image: "nginx:1.27.5", port: 8080 }],
-      },
-      revision: "captured",
-      changes: [],
-    },
-    expectedRevision: "captured",
-  };
-}
-function radiusConsumerOutput(attemptId = radiusConsumerInput().attemptId) {
-  return {
-    attemptId,
-    kind: "local-scratch-simulation",
-    target: "0.61.x",
-    outputs: [
-      "app.bicep",
-      "requirements.json",
-      "infra-change.json",
-      "deployment-simulation.json",
-    ].map((file) => ({ file, bytes: 1, sha256: "a".repeat(64) })),
-    nativeCompilation: "not_run",
-    environmentDeployment: "held",
-    externalEffects: false,
-  };
-}
-function radiusConsumerRequests(mock: ReturnType<typeof createMockTransport>) {
-  return mock.sent
-    .filter((frame) => typeof frame === "string")
-    .map((frame) => parseSentFrame(frame))
-    .filter((frame) => frame.type === "plugin.rpc.invoke.request");
-}
-function radiusConsumerReply(
-  mock: ReturnType<typeof createMockTransport>,
-  requestId: unknown,
-  output = radiusConsumerOutput(),
-) {
-  mock.triggerMessage(
-    wrapSessionMessage({ type: "plugin.rpc.invoke.response", payload: { requestId, output } }),
-  );
-}
-test("Radius persistent client captures normal purpose/input and consumes the original attempt once", async () => {
-  const { client, mock } = await evidenceIndexClient(false);
-  const input = radiusConsumerInput();
-  const pending = client.simulateRadiusScratch(input, {
-    signal: new AbortController().signal,
-    checkOriginalLifetime: () => {},
-  });
-  input.plan.definition.application = "changed";
-  await vi.waitFor(() => expect(radiusConsumerRequests(mock)).toHaveLength(1));
-  const request = radiusConsumerRequests(mock)[0]!;
-  expect(request).toMatchObject({
-    pluginId: "orca-organization-next",
-    method: "organization.radius.scratch.simulate",
-    input: { plan: { definition: { application: "demo" } } },
-  });
-  expect(request.input).not.toHaveProperty("confirmDestructive");
-  radiusConsumerReply(mock, request.requestId);
-  await expect(pending).resolves.toMatchObject({
-    nativeCompilation: "not_run",
-    environmentDeployment: "held",
-  });
-  await expect(
-    client.simulateRadiusScratch(input, {
-      signal: new AbortController().signal,
-      checkOriginalLifetime: () => {},
-    }),
-  ).rejects.toThrow("do not replay");
-  expect(radiusConsumerRequests(mock)).toHaveLength(1);
-});
-test("Radius persistent client requires literal explicit confirmation for the separate prune purpose", async () => {
-  const { client, mock } = await evidenceIndexClient(false);
-  const bad = { ...radiusConsumerInput(), confirmDestructive: false };
-  await expect(
-    client.simulateRadiusScratch(bad, {
-      signal: new AbortController().signal,
-      checkOriginalLifetime: () => {},
-    }),
-  ).rejects.toThrow();
-  expect(radiusConsumerRequests(mock)).toHaveLength(0);
-  const pending = client.simulateRadiusScratch(
-    { ...radiusConsumerInput(), confirmDestructive: true },
-    { signal: new AbortController().signal, checkOriginalLifetime: () => {} },
-  );
-  await vi.waitFor(() => expect(radiusConsumerRequests(mock)).toHaveLength(1));
-  const request = radiusConsumerRequests(mock)[0]!;
-  expect(request).toMatchObject({
-    method: "organization.radius.scratch.prune-simulate",
-    input: { confirmDestructive: true },
-  });
-  radiusConsumerReply(mock, request.requestId);
-  await pending;
-});
-test("Radius persistent client refuses an aborted original before send", async () => {
-  const { client, mock } = await evidenceIndexClient(false);
-  const abort = new AbortController();
-  abort.abort();
-  await expect(
-    client.simulateRadiusScratch(radiusConsumerInput(), {
-      signal: abort.signal,
-      checkOriginalLifetime: () => {},
-    }),
-  ).rejects.toThrow();
-  expect(radiusConsumerRequests(mock)).toHaveLength(0);
-});
-test("Radius persistent client rejects a late original-host reply and never resends its consumed UUID", async () => {
-  const { client, mock } = await evidenceIndexClient(false);
-  const pending = client.simulateRadiusScratch(radiusConsumerInput(), {
-    signal: new AbortController().signal,
-    checkOriginalLifetime: () => {},
-  });
-  const rejected = expect(pending).rejects.toThrow("Original Radius connection");
-  await vi.waitFor(() => expect(radiusConsumerRequests(mock)).toHaveLength(1));
-  const request = radiusConsumerRequests(mock)[0]!;
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "replacement",
-        hostname: null,
-        version: null,
-        features: {},
-      },
-    }),
-  );
-  radiusConsumerReply(mock, request.requestId);
-  await rejected;
-  await expect(
-    client.simulateRadiusScratch(radiusConsumerInput(), {
-      signal: new AbortController().signal,
-      checkOriginalLifetime: () => {},
-    }),
-  ).rejects.toThrow("do not replay");
-  expect(radiusConsumerRequests(mock)).toHaveLength(1);
-});
-test("Radius persistent client rejects mismatched output without refunding the original attempt", async () => {
-  const { client, mock } = await evidenceIndexClient(false);
-  const pending = client.simulateRadiusScratch(radiusConsumerInput(), {
-    signal: new AbortController().signal,
-    checkOriginalLifetime: () => {},
-  });
-  const rejected = expect(pending).rejects.toThrow("Unconfirmed Radius");
-  await vi.waitFor(() => expect(radiusConsumerRequests(mock)).toHaveLength(1));
-  radiusConsumerReply(
-    mock,
-    radiusConsumerRequests(mock)[0]!.requestId,
-    radiusConsumerOutput("00000000-0000-4000-8000-000000000002"),
-  );
-  await rejected;
-  await expect(
-    client.simulateRadiusScratch(radiusConsumerInput(), {
-      signal: new AbortController().signal,
-      checkOriginalLifetime: () => {},
-    }),
-  ).rejects.toThrow("do not replay");
-  expect(radiusConsumerRequests(mock)).toHaveLength(1);
-});
-
-test("reporting-line checks require host support before sending a request", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  await expect(
-    client.checkAgentMessageRoute({ kind: "outbound", senderId: "worker", targetId: "main" }),
-  ).rejects.toThrow("Update the host");
-  expect(mock.sent).toHaveLength(0);
-});
-test("reporting-line checks correlate the source decision without sending agent input", async () => {
-  const mock = createMockTransport();
-  const client = new DaemonClient({
-    url: "ws://test",
-    clientId: "routing-test",
-    transportFactory: () => mock.transport,
-    reconnect: { enabled: false },
-  });
-  clients.push(client);
-  const connecting = client.connect();
-  mock.triggerOpen({ features: { agentSendReportingLines: true } });
-  await connecting;
-  const pending = client.checkAgentMessageRoute({
-    kind: "outbound",
-    senderId: "worker",
-    targetId: "main",
-  });
-  const frame = JSON.parse(mock.sent[0] as string);
-  expect(frame.message).toMatchObject({
-    type: "agent.message.route_check.request",
-    input: { kind: "outbound", senderId: "worker", targetId: "main" },
-  });
-  const output = { kind: "outbound", inboundOnly: true, refusal: "Send this to your lead." };
-  mock.triggerMessage(
-    wrapSessionMessage({
-      type: "agent.message.route_check.response",
-      payload: { requestId: frame.message.requestId, output },
-    }),
-  );
-  expect(await pending).toEqual(output);
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-});
-
-test("remote messages retain their original issuedAt and never refresh a caller message ID", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  await expect(
-    client.sendAgentMessage("11111111-1111-4111-8111-111111111111@host", "old task", {
-      messageId: "retained-id",
-    }),
-  ).rejects.toThrow("issuedAt");
-  expect(nativeQueueRequests(mock)).toHaveLength(0);
-  const issuedAt = 1792065600000;
-  const pending = client.sendAgentMessage(
-    "11111111-1111-4111-8111-111111111111@host",
-    "retained task",
-    {
-      messageId: "retained-id",
-      issuedAt,
-    },
-  );
-  const request = nativeQueueRequests(mock)[0];
-  expect(request.issuedAt).toBe(issuedAt);
-  nativeQueueResponse(mock, request);
-  await pending;
-});
-
-test("local titles with an at sign keep their ordinary message shape", async () => {
-  const { client, mock } = await nativeQueueClient(false);
-  const pending = client.sendAgentMessage("local@title", "local task", { messageId: "local-id" });
-  const request = nativeQueueRequests(mock)[0];
-  expect(request).not.toHaveProperty("issuedAt");
-  nativeQueueResponse(mock, request);
-  await pending;
+  expect(client.isConnected).toBe(true);
 });
 
 test.each([false, true])(
@@ -10032,8 +10281,7 @@ test.each([false, true])(
     if (!supported) {
       await expect(
         client.sendAgentMessage("recipient", "review", { sourceAgentId: "server::sender" }),
-        // FULCRA(FU-657): Fulcra user text does not name Paseo; the refusal is unchanged.
-      ).rejects.toThrow("Update the host to send messages with agent provenance");
+      ).rejects.toThrow("Update the Paseo host");
       expect(transport.sent).toHaveLength(0);
     }
     const send = client.sendAgentMessage("recipient", "review", {
@@ -10061,6 +10309,118 @@ test.each([false, true])(
     await send;
   },
 );
+
+describe("agent sender active-turn behaviors", () => {
+  async function connect(features: Record<string, boolean>) {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "agent-behaviors",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features: { agentMessageProvenance: true, ...features } });
+    await connecting;
+    return { client, transport };
+  }
+
+  function respond(
+    transport: ReturnType<typeof createMockTransport>,
+    payload: Record<string, unknown> = {},
+  ) {
+    const request = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "send_agent_message_response",
+        payload: {
+          requestId: request.requestId,
+          agentId: "recipient",
+          accepted: true,
+          error: null,
+          ...payload,
+        },
+      }),
+    );
+    return request;
+  }
+
+  test("a capable host gets the behavior as asked and returns the applied behavior with guidance", async () => {
+    const { client, transport } = await connect({ agentActiveTurnBehaviors: true });
+    const send = client.sendAgentMessage("recipient", "review", {
+      sourceAgentId: "sender",
+      activeTurnBehavior: "steer",
+    });
+    const request = respond(transport, {
+      deliveryStatus: "queued",
+      activeTurnBehavior: "steer",
+      guidance: "Steering the running turn.",
+    });
+    expect(request.activeTurnBehavior).toBe("steer");
+    await expect(send).resolves.toEqual({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "steer",
+      guidance: "Steering the running turn.",
+    });
+  });
+
+  test("an older host gets its own agent default for queue and refuses a steer", async () => {
+    const { client, transport } = await connect({});
+    const queued = client.sendAgentMessage("recipient", "review", {
+      sourceAgentId: "sender",
+      activeTurnBehavior: "queue",
+    });
+    const request = respond(transport, { deliveryStatus: "queued" });
+    expect("activeTurnBehavior" in request).toBe(false);
+    await expect(queued).resolves.toEqual({ deliveryStatus: "queued" });
+
+    const interrupt = client.sendAgentMessage("recipient", "stop", {
+      sourceAgentId: "sender",
+      activeTurnBehavior: "interrupt",
+    });
+    expect(respond(transport, { deliveryStatus: "queued" }).activeTurnBehavior).toBe("interrupt");
+    await interrupt;
+
+    const sentBefore = transport.sent.length;
+    await expect(
+      client.sendAgentMessage("recipient", "now", {
+        sourceAgentId: "sender",
+        activeTurnBehavior: "steer",
+      }),
+    ).rejects.toThrow("Update the Paseo host to steer a running turn from an agent");
+    expect(transport.sent).toHaveLength(sentBefore);
+  });
+
+  test("non-agent queue is sent to hosts advertising nonAgentMessageQueue", async () => {
+    const { client, transport } = await connect({ nonAgentMessageQueue: true });
+    const send = client.sendAgentMessage("recipient", "review", { activeTurnBehavior: "queue" });
+    const request = respond(transport, {
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+      guidance: "Queued, not delivered yet.",
+      messageId: "msg-queued-1",
+    });
+    expect(request.activeTurnBehavior).toBe("queue");
+    expect("sourceAgentId" in request).toBe(false);
+    await expect(send).resolves.toEqual({
+      deliveryStatus: "queued",
+      activeTurnBehavior: "queue",
+      guidance: "Queued, not delivered yet.",
+      messageId: "msg-queued-1",
+    });
+  });
+
+  test("non-agent queue fails before sending against older hosts without nonAgentMessageQueue", async () => {
+    const { client, transport } = await connect({ agentActiveTurnBehaviors: true });
+    await expect(
+      client.sendAgentMessage("recipient", "review", { activeTurnBehavior: "queue" }),
+    ).rejects.toThrow(
+      "Update the Paseo host to queue a message behind a running turn without an agent sender.",
+    );
+    expect(transport.sent).toHaveLength(0);
+  });
+});
 
 test("measures an outbound message in UTF-8 bytes against the daemon's message limit", async () => {
   const mock = createMockTransport();
@@ -10276,17 +10636,13 @@ test("initial acquisition preserves structured transport failures and ordinary o
 // ---------------------------------------------------------------------------
 
 import {
+  createDaemonChannel,
   exportPublicKey,
   generateKeyPair,
   openDaemonSecureChannel,
   type SecureChannel,
   type Transport as RelayWire,
 } from "@getpaseo/relay/e2ee";
-import {
-  createDaemonChannel as createV3DaemonChannel,
-  exportPublicKey as exportV3PublicKey,
-  generateKeyPair as generateV3KeyPair,
-} from "./relay-v3/index.js";
 
 /**
  * An in-memory socket pair: the client side is a DaemonTransport, the daemon
@@ -10407,36 +10763,27 @@ function serveProtectedDaemon(
   })();
 }
 
-// FULCRA(FU-657): the Fulcra relay keeps its v3 device-key channel (see FULCRA(relay-v3) in
-// daemon-client-relay-e2ee-transport.ts), so the daemon side here is the v3 channel, not
-// upstream's legacy Noise construction. The client reports this mode as "legacy".
 test("connects in legacy mode to a daemon that only speaks the legacy construction", async () => {
-  const keys = generateV3KeyPair();
+  const keys = generateKeyPair();
   const modes: string[] = [];
   const client = new DaemonClient({
     url: "ws://relay.test/ws?role=client&serverId=srv_test&v=2",
     clientId: "clsk_security_legacy_daemon",
     e2ee: {
       enabled: true,
-      daemonPublicKeyB64: exportV3PublicKey(keys.publicKey),
-      getDeviceKeyPair: async () => generateV3KeyPair(),
+      daemonPublicKeyB64: exportPublicKey(keys.publicKey),
       onSecurityMode: (mode) => modes.push(mode),
     },
     reconnect: { enabled: false },
     transportFactory: () => {
       const link = createRelayLink();
-      const opened = createV3DaemonChannel(
-        link.wire,
-        keys,
-        {
-          onmessage: (data) => {
-            if (typeof data !== "string") return;
-            if ((JSON.parse(data) as { type?: string }).type !== "hello") return;
-            void opened.then((ch) => ch.send(serverInfoFrame({ ownedSubscriptions: true })));
-          },
+      const opened = createDaemonChannel(link.wire, keys, {
+        onmessage: (data) => {
+          if (typeof data !== "string") return;
+          if ((JSON.parse(data) as { type?: string }).type !== "hello") return;
+          void opened.then((ch) => ch.send(serverInfoFrame({ ownedSubscriptions: true })));
         },
-        "srv_test",
-      );
+      });
       void opened.catch(() => {});
       setTimeout(() => link.open(), 0);
       return link.transport;
@@ -10449,61 +10796,57 @@ test("connects in legacy mode to a daemon that only speaks the legacy constructi
   expect(modes).toEqual(["legacy"]);
 });
 
-// FULCRA(FU-657): upstream latches a negotiated "protected" mode and then refuses legacy. The
-// Fulcra v3 channel never negotiates "protected", so the latch cannot arm. The same refusal is
-// kept here at its source: a client that requires protected security refuses the v3 channel
-// before it sends any hello, and no frame reaches the daemon.
 test("refuses legacy endpoint security on reconnect once the daemon negotiated protected", async () => {
-  const keys = generateV3KeyPair();
+  const keys = generateKeyPair();
   const modes: string[] = [];
   const links: ReturnType<typeof createRelayLink>[] = [];
-  const daemonReceived: unknown[] = [];
+  const legacyReceived: unknown[] = [];
   const client = new DaemonClient({
     url: "ws://relay.test/ws?role=client&serverId=srv_test&v=2",
     clientId: "clsk_security_latch",
     e2ee: {
       enabled: true,
-      daemonPublicKeyB64: exportV3PublicKey(keys.publicKey),
-      getDeviceKeyPair: async () => generateV3KeyPair(),
-      minimumMode: "protected",
+      daemonPublicKeyB64: exportPublicKey(keys.publicKey),
       onSecurityMode: (mode) => modes.push(mode),
     },
-    reconnect: { enabled: false },
+    reconnect: { enabled: true, baseDelayMs: 1, maxDelayMs: 1 },
     transportFactory: () => {
-      // Every client frame starts with the text hello, so recording text frames proves none left.
-      const link = createRelayLink({
-        toDaemon: (text) => {
-          daemonReceived.push(text);
-          return text;
-        },
-      });
+      const link = createRelayLink();
       links.push(link);
-      void createV3DaemonChannel(
-        link.wire,
-        keys,
-        { onmessage: (data) => daemonReceived.push(data) },
-        "srv_test",
-      ).catch(() => {});
+      if (links.length === 1) {
+        serveProtectedDaemon(link, keys, { relayProtectedSecurity: true });
+      } else {
+        // A daemon that only speaks the legacy construction (older release).
+        void createDaemonChannel(link.wire, keys, {
+          onmessage: (data) => legacyReceived.push(data),
+        }).catch(() => {});
+      }
       setTimeout(() => link.open(), 0);
       return link.transport;
     },
   });
   clients.push(client);
 
-  await expect(client.connect()).rejects.toThrow();
-  await vi.waitFor(() => expect(links[0]?.isClosed()).toBe(true));
+  await client.connect();
+  expect(client.getConnectionState().status).toBe("connected");
+  expect(modes).toEqual(["protected"]);
+
+  // The relay drops the session; the client reconnects to a legacy-only daemon.
+  links[0].wire.close(1012, "Server disconnected");
+  await vi.waitFor(() => expect(links).toHaveLength(2));
+  await vi.waitFor(() => expect(links[1].isClosed()).toBe(true));
+  await vi.waitFor(() => expect(client.getConnectionState().status).toBe("disconnected"));
   await new Promise((resolve) => setTimeout(resolve, 20));
 
-  expect(links).toHaveLength(1);
-  expect(modes).toEqual([]);
-  expect(daemonReceived).toEqual([]);
-  expect(client.getConnectionState().status).toBe("disconnected");
+  expect(links).toHaveLength(2);
+  expect(modes).toEqual(["protected"]);
+  expect(legacyReceived).toEqual([]);
+  expect(client.lastError).toContain(
+    "Endpoint security handshake failed: daemon offered only legacy endpoint security",
+  );
 });
 
-// FULCRA(FU-657): not applicable. This downgrade check needs upstream's protected (Noise) channel,
-// which the Fulcra relay does not use. The Fulcra daemon advertises relayProtectedSecurity but
-// speaks only v3, so this check in the client would close every Fulcra relay session.
-test.skip("closes before admission when a protected-capable daemon is reached in legacy mode", async () => {
+test("closes before admission when a protected-capable daemon is reached in legacy mode", async () => {
   const keys = generateKeyPair();
   const daemonReceived: unknown[] = [];
   let attempts = 0;
@@ -10792,7 +11135,7 @@ test("RPC deadlines remain active while a preceding frame waits for drain", asyn
   blocked = true;
   const first = client.sendHostFrame("route", new Uint8Array([1]));
   try {
-    await expect(client.ping({ timeoutMs: 20 })).rejects.toThrow("Timeout waiting for message");
+    await expect(client.ping({ timeoutMs: 20 })).rejects.toThrow("No response to ping after");
     expect(client.isConnected).toBe(true);
   } finally {
     drain();
@@ -10854,7 +11197,146 @@ test("malformed chunk metadata still closes the client transport", async () => {
   mock.triggerOpen({ features: { binaryChunkingV1: true } });
   await connecting;
   mock.triggerMessage(new Uint8Array([0x31, 2, 0, 3, 65]));
-  expect(closed).toHaveBeenCalledWith(4003, "Invalid chunked transport");
+  expect(closed).toHaveBeenCalledWith(4003, "Invalid frame transport");
+});
+
+test("advertises host-supplied frameCodecs in hello and omits frame_codecs on explicit opt-out", async () => {
+  const { createNodeDeflateRawCodec } = await import("@getpaseo/protocol/node-frame-codec");
+  const mockWithCodec = createMockTransport();
+  const clientWithCodec = new DaemonClient({
+    url: "ws://test",
+    clientId: "codec-advertised",
+    frameCodecs: [createNodeDeflateRawCodec()],
+    transportFactory: () => mockWithCodec.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(clientWithCodec);
+  const c1 = clientWithCodec.connect();
+  mockWithCodec.triggerOpen({
+    preserveSent: true,
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await c1;
+  const hello1 = JSON.parse(assertStr(mockWithCodec.sent[0]));
+  expect(hello1.capabilities.frame_codecs).toEqual(["deflate-raw"]);
+
+  const mockOptOut = createMockTransport();
+  const clientOptOut = new DaemonClient({
+    url: "ws://test",
+    clientId: "codec-opt-out",
+    frameCodecs: [createNodeDeflateRawCodec()],
+    capabilities: { frame_codecs: false },
+    transportFactory: () => mockOptOut.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(clientOptOut);
+  const c2 = clientOptOut.connect();
+  mockOptOut.triggerOpen({
+    preserveSent: true,
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await c2;
+  const hello2 = JSON.parse(assertStr(mockOptOut.sent[0]));
+  expect(hello2.capabilities).not.toHaveProperty("frame_codecs");
+
+  // Explicit empty array override must keep client and server in agreement (no compression negotiated)
+  const mockEmptyOverride = createMockTransport();
+  const clientEmptyOverride = new DaemonClient({
+    url: "ws://test",
+    clientId: "codec-empty-override",
+    frameCodecs: [createNodeDeflateRawCodec()],
+    capabilities: { frame_codecs: [] },
+    transportFactory: () => mockEmptyOverride.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(clientEmptyOverride);
+  const c3 = clientEmptyOverride.connect();
+  mockEmptyOverride.triggerOpen({
+    preserveSent: true,
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await c3;
+  const hello3 = JSON.parse(assertStr(mockEmptyOverride.sent[0]));
+  expect(hello3.capabilities.frame_codecs).toEqual([]);
+  mockEmptyOverride.sent.length = 0;
+  await clientEmptyOverride.sendHostFrame("route-1", "a".repeat(4096));
+  expect(mockEmptyOverride.sent).toHaveLength(1);
+  // Must stay uncompressed (not wrapped in 0x31 ENCODED) because frame_codecs was overridden to []
+  const sentFrame = mockEmptyOverride.sent[0];
+  expect(
+    sentFrame instanceof Uint8Array && sentFrame[0] === 0x31 && (sentFrame[3]! & 0x04) !== 0,
+  ).toBe(false);
+});
+
+test("a local transport advertises no frame codecs unless the caller lists them explicitly", async () => {
+  const { createNodeDeflateRawCodec } = await import("@getpaseo/protocol/node-frame-codec");
+  const codec = createNodeDeflateRawCodec();
+  const connectLocal = async (capabilities?: Record<string, unknown>) => {
+    const mock = createMockTransport();
+    mock.transport.local = true;
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "codec-local",
+      frameCodecs: [codec],
+      ...(capabilities ? { capabilities } : {}),
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({
+      preserveSent: true,
+      features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+    });
+    await connecting;
+    const hello = JSON.parse(assertStr(mock.sent[0]));
+    mock.sent.length = 0;
+    await client.sendHostFrame("route-1", "a".repeat(4096));
+    const sent = mock.sent[0];
+    return {
+      client,
+      advertised: hello.capabilities.frame_codecs,
+      compressed: sent instanceof Uint8Array && sent[0] === 0x31 && (sent[3]! & 0x04) !== 0,
+    };
+  };
+
+  const local = await connectLocal();
+  expect(local.advertised).toBeUndefined();
+  expect(local.compressed).toBe(false);
+  // Routed hosts reached through this client still get the installed codecs.
+  expect(local.client.getFrameCodecs()).toEqual([codec]);
+
+  const explicit = await connectLocal({ frame_codecs: ["deflate-raw"] });
+  expect(explicit.advertised).toEqual(["deflate-raw"]);
+  expect(explicit.compressed).toBe(true);
+});
+
+test("async codec protocol error closes the client transport with 4003", async () => {
+  const mock = createMockTransport();
+  const closed = vi.fn();
+  mock.transport.close = closed;
+  const failingAsyncCodec = {
+    id: "deflate-raw",
+    encode: async (input: Uint8Array) => input,
+    decode: async () => {
+      throw new Error("corrupt async payload");
+    },
+  };
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "async-codec-error",
+    frameCodecs: [failingAsyncCodec],
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({
+    features: { binaryChunkingV1: true, frameCodecs: ["deflate-raw"] },
+  });
+  await connecting;
+  mock.triggerMessage(new Uint8Array([0x31, 1, 0, 0x07, 1, 2, 3]));
+  await expect.poll(() => closed.mock.calls[0]).toEqual([4003, "Invalid frame transport"]);
 });
 
 test.each([FileTransferOpcode.FileBegin, FileTransferOpcode.FileChunk, FileTransferOpcode.FileEnd])(
@@ -10952,7 +11434,6 @@ test.each(["latency", "dictation start", "dictation finish"])(
 );
 
 test("routed channels inherit an origin without drain support", async () => {
-  const { createHostChannelTransport } = await import("./hosts/index.js");
   const mock = createMockTransport();
   mock.transport.supportsDrain = false;
   const client = new DaemonClient({
@@ -10973,4 +11454,1347 @@ test("routed channels inherit an origin without drain support", async () => {
   )({ url: "ws://route" });
   expect(route.supportsDrain).toBe(false);
   route.close();
+});
+
+describe("provider options across daemon versions", () => {
+  const agentSnapshot = {
+    id: "agent-1",
+    provider: "codex",
+    cwd: "/repo",
+    model: null,
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-04-30T00:00:00.000Z",
+    updatedAt: "2026-04-30T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    capabilities: {
+      supportsStreaming: false,
+      supportsSessionPersistence: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: null,
+    labels: {},
+    requiresAttention: false,
+    attentionReason: null,
+  };
+  const speedFeature = {
+    type: "select",
+    id: "service_tier",
+    label: "Speed",
+    value: "priority",
+    options: [
+      { id: "default", label: "Normal", isDefault: true },
+      { id: "priority", label: "Fast" },
+    ],
+  };
+
+  async function connect(features: Record<string, boolean>) {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "provider_options",
+      transportFactory: () => mock.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({ features });
+    await connecting;
+    const sentMessages = () =>
+      mock.sent.map(
+        (frame) => (JSON.parse(frame as string) as { message: Record<string, unknown> }).message,
+      );
+    return { mock, client, sentMessages };
+  }
+
+  test("a legacy create and a timeline read return the agent with controls over options", async () => {
+    const { mock, client, sentMessages } = await connect({});
+    const legacyAgent = { ...agentSnapshot, features: [speedFeature] };
+    const answerLast = (reply: (requestId: string) => Record<string, unknown>) => {
+      const sent = sentMessages();
+      const requestId = String(sent[sent.length - 1].requestId);
+      mock.triggerMessage(wrapSessionMessage(reply(requestId) as never));
+    };
+
+    const creating = client.createAgent({ provider: "codex", cwd: "/repo" });
+    answerLast((requestId) => ({
+      type: "status",
+      payload: { status: "agent_created", requestId, agentId: "agent-1", agent: legacyAgent },
+    }));
+    const created = await creating;
+
+    const reading = client.fetchAgentTimeline("agent-1");
+    answerLast((requestId) => ({
+      type: "fetch_agent_timeline_response",
+      payload: {
+        requestId,
+        agentId: "agent-1",
+        agent: legacyAgent,
+        direction: "tail",
+        projection: "projected",
+        epoch: "epoch-1",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+        startCursor: null,
+        endCursor: null,
+        hasOlder: false,
+        hasNewer: false,
+        entries: [],
+        error: null,
+      },
+    }));
+    const timeline = await reading;
+
+    expect(created.options).toEqual({ service_tier: "priority" });
+    expect(created.controls).toEqual([expect.objectContaining({ key: "service_tier" })]);
+    expect(timeline.agent?.options).toEqual({ service_tier: "priority" });
+    expect(timeline.agent?.controls).toEqual([expect.objectContaining({ key: "service_tier" })]);
+  });
+
+  test("a legacy daemon's features arrive as controls over options", async () => {
+    const { mock, client } = await connect({});
+    const received: Array<{ controls?: unknown; options?: unknown }> = [];
+    client.on("agent_update", (message) => {
+      if (message.payload.kind === "upsert") received.push(message.payload.agent);
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent_update",
+        payload: { kind: "upsert", agent: { ...agentSnapshot, features: [speedFeature] } },
+      }),
+    );
+    expect(received).toEqual([
+      expect.objectContaining({
+        options: { service_tier: "priority" },
+        controls: [
+          expect.objectContaining({
+            type: "select",
+            key: "service_tier",
+            defaultValue: "default",
+            choices: [
+              { value: "default", label: "Normal" },
+              { value: "priority", label: "Fast" },
+            ],
+          }),
+        ],
+      }),
+    ]);
+  });
+
+  test("a legacy daemon takes option writes as feature writes", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    const write = client.setAgentOptions("agent-1", { service_tier: "default" });
+    const [request] = sentMessages();
+    expect(request).toMatchObject({
+      type: "set_agent_feature_request",
+      agentId: "agent-1",
+      featureId: "service_tier",
+      value: "default",
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "set_agent_feature_response",
+        payload: { requestId: request.requestId, agentId: "agent-1", accepted: true, error: null },
+      }),
+    );
+    await write;
+  });
+
+  // The old Codex setter rejects a non-string `service_tier` and the old Claude setter reads
+  // `null` as off, so a reset is sent as the value the old API can represent.
+  async function resetOnLegacyDaemon(agent: Record<string, unknown>, patch: Record<string, null>) {
+    const { client, sentMessages, mock } = await connect({});
+    const reply = (message: Record<string, unknown>) =>
+      mock.triggerMessage(wrapSessionMessage(message as never));
+    const writing = client.setAgentOptions("agent-1", patch);
+    const [fetch] = sentMessages();
+    expect(fetch).toMatchObject({ type: "fetch_agent_request", agentId: "agent-1" });
+    reply({
+      type: "fetch_agent_response",
+      payload: { requestId: fetch.requestId, agent, project: null, error: null },
+    });
+    return { writing, sentMessages, reply };
+  }
+
+  test("a legacy daemon resets a choice to the default the old API names", async () => {
+    const { writing, sentMessages, reply } = await resetOnLegacyDaemon(
+      { ...agentSnapshot, provider: "codex", features: [speedFeature] },
+      { service_tier: null },
+    );
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+    const write = sentMessages()[1];
+    expect(write).toMatchObject({
+      type: "set_agent_feature_request",
+      featureId: "service_tier",
+      value: "default",
+    });
+    reply({
+      type: "set_agent_feature_response",
+      payload: { requestId: write.requestId, agentId: "agent-1", accepted: true, error: null },
+    });
+    await writing;
+  });
+
+  test("a legacy daemon resets a toggle to off", async () => {
+    const { writing, sentMessages, reply } = await resetOnLegacyDaemon(
+      {
+        ...agentSnapshot,
+        features: [{ type: "toggle", id: "fast_mode", label: "Fast", value: true }],
+      },
+      { fast_mode: null },
+    );
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+    const write = sentMessages()[1];
+    expect(write).toMatchObject({ featureId: "fast_mode", value: false });
+    reply({
+      type: "set_agent_feature_response",
+      payload: { requestId: write.requestId, agentId: "agent-1", accepted: true, error: null },
+    });
+    await writing;
+  });
+
+  test("a legacy daemon cannot reset an option no control draws, and writes nothing", async () => {
+    const { writing, sentMessages } = await resetOnLegacyDaemon(
+      { ...agentSnapshot, features: [speedFeature] },
+      { token_budget: null },
+    );
+    await expect(writing).rejects.toThrow("Update the host to reset token_budget.");
+    expect(sentMessages()).toHaveLength(1);
+  });
+
+  test("a legacy daemon applies a config reset as the default the old API names", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    const reply = (message: Record<string, unknown>) =>
+      mock.triggerMessage(wrapSessionMessage(message as never));
+    const applying = client.applyAgentConfig("agent-1", {
+      modeId: "plan",
+      options: { service_tier: null, sandbox_mode: "read-only" },
+    });
+    const [fetch] = sentMessages();
+    expect(fetch).toMatchObject({ type: "fetch_agent_request", agentId: "agent-1" });
+    reply({
+      type: "fetch_agent_response",
+      payload: {
+        requestId: fetch.requestId,
+        agent: { ...agentSnapshot, provider: "codex", features: [speedFeature] },
+        project: null,
+        error: null,
+      },
+    });
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+    const apply = sentMessages()[1];
+    expect(apply).toMatchObject({
+      type: "agent.config.apply.request",
+      config: {
+        modeId: "plan",
+        featureValues: { service_tier: "default", sandbox_mode: "read-only" },
+      },
+    });
+    expect(apply.config).not.toHaveProperty("options");
+    reply({
+      type: "agent.config.apply.response",
+      payload: { requestId: apply.requestId, agentId: "agent-1", accepted: true, error: null },
+    });
+    await applying;
+  });
+
+  test("a legacy daemon cannot apply a config reset it cannot name, and applies nothing", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    const applying = client.applyAgentConfig("agent-1", { options: { token_budget: null } });
+    const [fetch] = sentMessages();
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_agent_response",
+        payload: {
+          requestId: fetch.requestId,
+          agent: { ...agentSnapshot, features: [speedFeature] },
+          project: null,
+          error: null,
+        },
+      } as never),
+    );
+    await expect(applying).rejects.toThrow("Update the host to reset token_budget.");
+    expect(sentMessages()).toHaveLength(1);
+  });
+
+  test("a current daemon takes option writes as one options patch", async () => {
+    const { client, sentMessages, mock } = await connect({ providerOptionControls: true });
+    const write = client.setAgentOptions("agent-1", { service_tier: null, sandbox_mode: "x" });
+    const [request] = sentMessages();
+    expect(request).toMatchObject({
+      type: "agent.config.apply.request",
+      agentId: "agent-1",
+      config: { options: { service_tier: null, sandbox_mode: "x" } },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.config.apply.response",
+        payload: { requestId: request.requestId, agentId: "agent-1", accepted: true, error: null },
+      }),
+    );
+    await write;
+  });
+
+  test("a legacy draft listing answers with controls and options", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    const listing = client.listProviderControls({
+      provider: "codex",
+      cwd: "/repo",
+      providerOptions: { service_tier: "default" },
+    });
+    const [request] = sentMessages();
+    expect(request).toMatchObject({
+      type: "list_provider_features_request",
+      draftConfig: { provider: "codex", featureValues: { service_tier: "default" } },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "list_provider_features_response",
+        payload: {
+          provider: "codex",
+          features: [{ ...speedFeature, value: "default" }],
+          error: null,
+          fetchedAt: "2026-04-30T00:00:00.000Z",
+          requestId: request.requestId,
+        },
+      }),
+    );
+    await expect(listing).resolves.toMatchObject({
+      provider: "codex",
+      options: { service_tier: "default" },
+      controls: [expect.objectContaining({ key: "service_tier" })],
+    });
+  });
+
+  test("a legacy daemon's profiles are read and saved by their options", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    const reading = client.getDaemonConfig();
+    const [read] = sentMessages();
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "get_daemon_config_response",
+        payload: {
+          requestId: read.requestId,
+          config: {
+            mcp: { injectIntoAgents: true },
+            agentProfiles: [
+              {
+                id: "p1",
+                name: "Fast",
+                provider: "codex",
+                featureValues: { service_tier: "fast" },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const { config } = await reading;
+    expect(config.agentProfiles?.[0]).toMatchObject({ options: { service_tier: "fast" } });
+    expect(config.agentProfiles?.[0]).not.toHaveProperty("featureValues");
+
+    void client.patchDaemonConfig({ agentProfiles: config.agentProfiles }).catch(() => {});
+    const written = sentMessages().find((message) => message.type === "set_daemon_config_request");
+    expect(written).toMatchObject({
+      config: { agentProfiles: [{ featureValues: { service_tier: "fast" } }] },
+    });
+    expect(written).not.toMatchObject({ config: { agentProfiles: [{ options: {} }] } });
+  });
+
+  test("a legacy daemon's profile with both featureValues and options keeps both when saved", async () => {
+    // `options` survives on a legacy daemon's passthrough profile after a downgrade, while its
+    // own app keeps editing `featureValues`.
+    const { client, sentMessages, mock } = await connect({});
+    const reading = client.getDaemonConfig();
+    const [read] = sentMessages();
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "get_daemon_config_response",
+        payload: {
+          requestId: read.requestId,
+          config: {
+            mcp: { injectIntoAgents: true },
+            agentProfiles: [
+              {
+                id: "p1",
+                name: "Mixed",
+                provider: "codex",
+                featureValues: { service_tier: "fast", sandbox_mode: "workspace-write" },
+                options: { sandbox_mode: "read-only" },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const { config } = await reading;
+    expect(config.agentProfiles?.[0]).toMatchObject({
+      options: { service_tier: "fast", sandbox_mode: "read-only" },
+    });
+    expect(config.agentProfiles?.[0]).not.toHaveProperty("featureValues");
+
+    void client.patchDaemonConfig({ agentProfiles: config.agentProfiles }).catch(() => {});
+    const written = sentMessages().find((message) => message.type === "set_daemon_config_request");
+    expect(written).toMatchObject({
+      config: {
+        agentProfiles: [{ featureValues: { service_tier: "fast", sandbox_mode: "read-only" } }],
+      },
+    });
+  });
+
+  test("a legacy daemon applies a profile's options as feature values", async () => {
+    const { client, sentMessages } = await connect({});
+    void client.applyAgentConfig("agent-1", { options: { service_tier: "fast" } }).catch(() => {});
+    const [request] = sentMessages();
+    expect(request).toMatchObject({
+      type: "agent.config.apply.request",
+      config: { featureValues: { service_tier: "fast" } },
+    });
+  });
+
+  test("a cold legacy create lists the provider's features before routing its options", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    void client
+      .createAgent({
+        config: {
+          provider: "claude",
+          cwd: "/repo",
+          providerOptions: { fast_mode: true, sandbox_mode: "read-only" },
+        },
+      })
+      .catch(() => {});
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+    const [listing] = sentMessages();
+    expect(listing).toMatchObject({
+      type: "list_provider_features_request",
+      draftConfig: { provider: "claude", cwd: "/repo" },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "list_provider_features_response",
+        payload: {
+          provider: "claude",
+          features: [{ type: "toggle", id: "fast_mode", label: "Fast", value: false }],
+          error: null,
+          fetchedAt: "2026-04-30T00:00:00.000Z",
+          requestId: listing.requestId,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+    expect(sentMessages()[1].config).toMatchObject({
+      featureValues: { fast_mode: true },
+      providerOptions: { sandbox_mode: "read-only" },
+    });
+  });
+
+  test("a legacy workspace create routes its agent's options from its own model's controls", async () => {
+    const { client, sentMessages, mock } = await connect({ creationLifecycle: true });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: { ...agentSnapshot, provider: "codex", model: "mini", features: [] },
+        },
+      }),
+    );
+    void client
+      .createWorkspace({
+        source: { kind: "directory", path: "/repo" },
+        agent: {
+          config: {
+            provider: "codex",
+            cwd: "/repo",
+            model: "gpt-5.5",
+            providerOptions: { service_tier: "fast" },
+          },
+        },
+      } as never)
+      .catch(() => {});
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+    const [listing] = sentMessages();
+    expect(listing).toMatchObject({
+      type: "list_provider_features_request",
+      draftConfig: { provider: "codex", cwd: "/repo", model: "gpt-5.5" },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "list_provider_features_response",
+        payload: {
+          provider: "codex",
+          features: [speedFeature],
+          error: null,
+          fetchedAt: "2026-04-30T00:00:00.000Z",
+          requestId: listing.requestId,
+        },
+      }),
+    );
+    const sentTypes = () => sentMessages().map((message) => message.type);
+    await vi.waitFor(() => expect(sentTypes()).toContain("workspace.create.request"));
+    const created = sentMessages()[sentTypes().indexOf("workspace.create.request")];
+    expect(created).toMatchObject({
+      agent: { config: { featureValues: { service_tier: "fast" } } },
+    });
+  });
+
+  test("a legacy create lists the controls of its own model, whatever a snapshot showed", async () => {
+    const { client, sentMessages, mock } = await connect({});
+    // A Haiku agent has no Fast control; that says nothing about Opus.
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent_update",
+        payload: {
+          kind: "upsert",
+          agent: { ...agentSnapshot, provider: "claude", model: "haiku", features: [] },
+        },
+      }),
+    );
+    void client
+      .createAgent({
+        config: {
+          provider: "claude",
+          cwd: "/repo",
+          model: "opus",
+          modeId: "plan",
+          thinkingOptionId: "high",
+          providerOptions: { fast_mode: true, sandbox_mode: "read-only" },
+        },
+      })
+      .catch(() => {});
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+    const [listing] = sentMessages();
+    expect(listing).toMatchObject({
+      type: "list_provider_features_request",
+      draftConfig: {
+        provider: "claude",
+        cwd: "/repo",
+        model: "opus",
+        modeId: "plan",
+        thinkingOptionId: "high",
+      },
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "list_provider_features_response",
+        payload: {
+          provider: "claude",
+          features: [{ type: "toggle", id: "fast_mode", label: "Fast", value: false }],
+          error: null,
+          fetchedAt: "2026-04-30T00:00:00.000Z",
+          requestId: listing.requestId,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+    expect(sentMessages()[1].config).toMatchObject({
+      model: "opus",
+      featureValues: { fast_mode: true },
+      providerOptions: { sandbox_mode: "read-only" },
+    });
+  });
+});
+
+test.each([
+  { name: "route", initialRouteId: null, link: false },
+  { name: "link", initialRouteId: null, link: true },
+  { name: "initial route", initialRouteId: "route", link: false },
+])(
+  "$name fails promptly when its origin is offline during initialization",
+  async ({ initialRouteId, link }) => {
+    vi.useFakeTimers();
+    const origin = new DaemonClient({
+      url: "ws://origin",
+      clientId: "offline-origin",
+      transportFactory: () => createMockTransport().transport,
+      reconnect: { enabled: false },
+      logger: createMockLogger(),
+    });
+    clients.push(origin);
+    const unsubscribe = vi.fn();
+    const subscribe = origin.subscribeConnectionStatus.bind(origin);
+    vi.spyOn(origin, "subscribeConnectionStatus").mockImplementation((listener) => {
+      const release = subscribe(listener);
+      return () => {
+        release();
+        unsubscribe();
+      };
+    });
+    const child = new DaemonClient({
+      url: "ws://routed-host/ws",
+      clientId: "offline-origin-child",
+      transportFactory: createHostChannelTransport(origin, "child", "scope", initialRouteId, link),
+      reconnect: { enabled: false },
+      logger: createMockLogger(),
+    });
+    clients.push(child);
+    const rejected = expect(child.connect()).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(child.getConnectionState().status).toBe("disconnected");
+    await rejected;
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("disposing a route before its deferred close does not reopen it on origin recovery", async () => {
+  vi.useFakeTimers();
+  const mock = createMockTransport();
+  const origin = new DaemonClient({
+    url: "ws://origin",
+    clientId: "disposed-route-origin",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+    logger: createMockLogger(),
+  });
+  clients.push(origin);
+  const route = createHostChannelTransport(origin, "child", "scope", null)({ url: "ws://route" });
+  const opened = vi.fn();
+  const closed = vi.fn();
+  route.onOpen(opened);
+  route.onClose(closed);
+  route.close();
+  const connecting = origin.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true, connectedHosts: true } });
+  await connecting;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(opened).not.toHaveBeenCalled();
+  expect(closed).toHaveBeenCalledTimes(1);
+});
+
+describe("findWorkspace", () => {
+  function makeWorkspaceEntry(id: string, overrides?: Partial<Record<string, unknown>>) {
+    return {
+      id,
+      projectId: "prj_1",
+      projectDisplayName: "Project 1",
+      projectRootPath: "/tmp/project",
+      workspaceDirectory: `/tmp/project/${id}`,
+      projectKind: "git",
+      workspaceKind: "local_checkout",
+      name: id,
+      archivingAt: null,
+      status: "done",
+      activityAt: null,
+      diffStat: null,
+      gitRuntime: null,
+      githubRuntime: null,
+      ...overrides,
+    };
+  }
+
+  test("sends filter.query with includeBackground when supported and paginates to the exact id match", async () => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen({
+      features: { workspaceMultiplicity: true, backgroundWorkspaces: true },
+    });
+    await connectPromise;
+
+    const targetId = "wks_target";
+    const finding = client.findWorkspace(targetId, { requestId: "req-find-1" });
+
+    const firstRequest = parseSentFrame(mock.sent[0]);
+    expect(firstRequest).toMatchObject({
+      type: "fetch_workspaces_request",
+      requestId: "req-find-1",
+      filter: { query: targetId, includeBackground: true },
+      page: { limit: 200 },
+    });
+
+    // First page returns a workspace whose name contains targetId, plus a next cursor.
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: "req-find-1",
+          entries: [makeWorkspaceEntry("wks_other", { name: `notes-${targetId}` })],
+          emptyProjects: [],
+          pageInfo: { nextCursor: "cursor-page-2", prevCursor: null, hasMore: true },
+        },
+      }),
+    );
+
+    await vi.waitFor(() => expect(mock.sent).toHaveLength(2));
+    const secondRequest = parseSentFrame(mock.sent[1]);
+    expect(secondRequest).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { query: targetId, includeBackground: true },
+      page: { limit: 200, cursor: "cursor-page-2" },
+    });
+    expect(secondRequest.requestId).not.toBe("req-find-1");
+
+    const targetEntry = makeWorkspaceEntry(targetId, { background: true });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: secondRequest.requestId,
+          entries: [targetEntry],
+          emptyProjects: [],
+          pageInfo: { nextCursor: null, prevCursor: "cursor-page-2", hasMore: false },
+        },
+      }),
+    );
+
+    const found = await finding;
+    expect(found).toMatchObject({ id: targetId, background: true });
+  });
+
+  test("sends filter.query without includeBackground on hosts that lack backgroundWorkspaces", async () => {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen({
+      features: { workspaceMultiplicity: true },
+    });
+    await connectPromise;
+
+    const targetId = "wks_older";
+    const finding = client.findWorkspace(targetId);
+
+    const request = parseSentFrame(mock.sent[0]);
+    expect(request).toMatchObject({
+      type: "fetch_workspaces_request",
+      filter: { query: targetId },
+      page: { limit: 200 },
+    });
+    expect(request.filter).not.toHaveProperty("includeBackground");
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "fetch_workspaces_response",
+        payload: {
+          requestId: request.requestId,
+          entries: [makeWorkspaceEntry(targetId)],
+          emptyProjects: [],
+          pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+        },
+      }),
+    );
+
+    await expect(finding).resolves.toMatchObject({ id: targetId });
+  });
+});
+
+describe("agent queue RPCs and observation", () => {
+  const QUEUED_ITEM = {
+    id: "msg-1",
+    seq: 1,
+    enqueuedAt: "2026-11-30T08:00:00.000Z",
+    text: "Check tests",
+    sender: { kind: "user" as const },
+    held: false,
+    state: "queued" as const,
+  };
+
+  async function connectQueueClient(features: Record<string, boolean>) {
+    const transport = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "queue-client",
+      transportFactory: () => transport.transport,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    transport.triggerOpen({ features });
+    await connecting;
+    return { client, transport };
+  }
+
+  test("gates queue methods when host lacks agentMessageQueue", async () => {
+    const { client, transport } = await connectQueueClient({ ownedSubscriptions: true });
+    await expect(client.listAgentQueue("agent-a")).rejects.toThrow("Update the host");
+    await expect(client.withdrawAgentQueueItem("agent-a", "msg-1")).rejects.toThrow(
+      "Update the host",
+    );
+    await expect(client.promoteAgentQueueItem("agent-a", "msg-1", "steer")).rejects.toThrow(
+      "Update the host",
+    );
+    expect(() => client.agentQueue("agent-a")).toThrow("Update the host");
+    expect(transport.sent).toHaveLength(0);
+  });
+
+  test("lists, withdraws, promotes, and syncs the agent queue", async () => {
+    const { client, transport } = await connectQueueClient({
+      ownedSubscriptions: true,
+      agentMessageQueue: true,
+    });
+
+    const listPromise = client.listAgentQueue("agent-a");
+    const listReq = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "agent.queue.sync.request",
+        requestId: expect.any(String),
+        args: { agentId: "agent-a" },
+      });
+      return sent;
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.sync.response",
+        payload: {
+          requestId: listReq.requestId,
+          sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 2, reason: "no_cursor" },
+          snapshot: { items: [{ seq: 1, value: QUEUED_ITEM }], meta: { held: true } },
+          error: null,
+        },
+      }),
+    );
+    await expect(listPromise).resolves.toEqual({ held: true, items: [QUEUED_ITEM] });
+
+    const withdrawOk = client.withdrawAgentQueueItem("agent-a", "msg-1");
+    const withdrawReq1 = parseSentFrame(transport.sent.at(-1));
+    expect(withdrawReq1).toMatchObject({
+      type: "agent.queue.withdraw.request",
+      agentId: "agent-a",
+      messageId: "msg-1",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.withdraw.response",
+        payload: {
+          requestId: withdrawReq1.requestId,
+          agentId: "agent-a",
+          messageId: "msg-1",
+          withdrawn: true,
+          item: QUEUED_ITEM,
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(withdrawOk).resolves.toEqual({ withdrawn: true, item: QUEUED_ITEM });
+
+    const withdrawMiss = client.withdrawAgentQueueItem("agent-a", "msg-2");
+    const withdrawReq2 = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.withdraw.response",
+        payload: {
+          requestId: withdrawReq2.requestId,
+          agentId: "agent-a",
+          messageId: "msg-2",
+          withdrawn: false,
+          item: null,
+          reason: "already_dispatching",
+          error: null,
+        },
+      }),
+    );
+    await expect(withdrawMiss).resolves.toEqual({
+      withdrawn: false,
+      reason: "already_dispatching",
+    });
+
+    const promoteOk = client.promoteAgentQueueItem("agent-a", "msg-1", "interrupt");
+    const promoteReq1 = parseSentFrame(transport.sent.at(-1));
+    expect(promoteReq1).toMatchObject({
+      type: "agent.queue.promote.request",
+      agentId: "agent-a",
+      messageId: "msg-1",
+      activeTurnBehavior: "interrupt",
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReq1.requestId,
+          agentId: "agent-a",
+          messageId: "msg-1",
+          promoted: true,
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(promoteOk).resolves.toEqual({ promoted: true });
+
+    const promoteWithDispatched = client.promoteAgentQueueItem("agent-a", "msg-2", "steer");
+    const promoteReqDispatched = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReqDispatched.requestId,
+          agentId: "agent-a",
+          messageId: "msg-2",
+          promoted: true,
+          dispatchedIds: ["msg-1", "msg-2"],
+          reason: null,
+          error: null,
+        },
+      }),
+    );
+    await expect(promoteWithDispatched).resolves.toEqual({
+      promoted: true,
+      dispatchedIds: ["msg-1", "msg-2"],
+    });
+
+    const promoteMiss = client.promoteAgentQueueItem("agent-a", "msg-9", "steer");
+    const promoteReq2 = parseSentFrame(transport.sent.at(-1));
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.promote.response",
+        payload: {
+          requestId: promoteReq2.requestId,
+          agentId: "agent-a",
+          messageId: "msg-9",
+          promoted: false,
+          reason: "not_found",
+          error: null,
+        },
+      }),
+    );
+    await expect(promoteMiss).resolves.toEqual({ promoted: false, reason: "not_found" });
+
+    // The store starts from what the list cached and asks only for what changed since.
+    const store = client.agentQueue("agent-a");
+    const unsubscribe = store.subscribe(() => {});
+    expect(store.getSnapshot()).toMatchObject({
+      status: "stale",
+      data: { items: [QUEUED_ITEM], meta: { held: true } },
+    });
+    const subReq = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "agent.queue.sync.request",
+        requestId: expect.any(String),
+        args: { agentId: "agent-a" },
+        subscribe: {},
+        sync: { epoch: "epoch-1", afterSeq: 2 },
+      });
+      return sent;
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.sync.response",
+        payload: {
+          requestId: subReq.requestId,
+          subscriptionId: "sub-q",
+          sync: { mode: "changes", epoch: "epoch-1", headSeq: 3 },
+          delta: { upserts: [], removals: [{ id: "msg-1", seq: 3 }] },
+          error: null,
+        },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(store.getSnapshot()).toMatchObject({
+        status: "ready",
+        data: { items: [], meta: { held: true } },
+        error: null,
+      }),
+    );
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.update",
+        payload: {
+          subscriptionId: "sub-q",
+          epoch: "epoch-1",
+          prevSeq: 3,
+          seq: 4,
+          event: {
+            upserts: [{ seq: 4, value: { ...QUEUED_ITEM, state: "dispatching" } }],
+            removals: [],
+            meta: { held: false },
+          },
+        },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(store.getSnapshot()).toMatchObject({
+        status: "ready",
+        data: { items: [{ ...QUEUED_ITEM, state: "dispatching" }], meta: { held: false } },
+      }),
+    );
+    unsubscribe();
+    await vi.waitFor(() =>
+      expect(parseSentFrame(transport.sent.at(-1))).toMatchObject({
+        type: "subscription.release.request",
+        subscriptionId: "sub-q",
+      }),
+    );
+  });
+
+  test("listArchivedWorkspaces aborts pre-aborted and in-flight requests via AbortSignal", async () => {
+    const { client, transport } = await connectQueueClient({ workspaceArchiveList: true });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      client.listArchivedWorkspaces({ limit: 20, query: "billing", signal: preAborted.signal }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(transport.sent).toHaveLength(0);
+
+    const controller = new AbortController();
+    const pending = client.listArchivedWorkspaces({
+      limit: 20,
+      query: "billing",
+      includeBackground: true,
+      signal: controller.signal,
+    });
+    const sentFrame = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toEqual({
+        type: "workspace.archive.list.request",
+        requestId: expect.any(String),
+        limit: 20,
+        query: "billing",
+        includeBackground: true,
+      });
+      return sent;
+    });
+
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+
+    // A late wire response after abort is harmlessly ignored.
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "workspace.archive.list.response",
+        payload: { requestId: sentFrame.requestId, workspaces: [], hasMore: false },
+      }),
+    );
+  });
+});
+
+test("gates managed_directory creation on features.projectlessWorkspaces and keeps capability opt-in", async () => {
+  const mock = createMockTransport();
+  const defaultClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(defaultClient);
+
+  const connectPromise = defaultClient.connect();
+  mock.triggerOpen({ preserveSent: true, features: {} });
+  await connectPromise;
+
+  const helloFrame = JSON.parse(assertStr(mock.sent[0])) as {
+    type: string;
+    capabilities?: Record<string, unknown>;
+  };
+  expect(helloFrame.type).toBe("hello");
+  expect(helloFrame.capabilities?.[CLIENT_CAPS.projectlessWorkspaces]).toBeUndefined();
+
+  await expect(
+    defaultClient.createWorkspace({ source: { kind: "managed_directory" } }),
+  ).rejects.toThrow("Update the host to use projectless workspaces.");
+
+  const capableMock = createMockTransport();
+  const capableClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_capable",
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => capableMock.transport,
+  });
+  clients.push(capableClient);
+
+  const capableConnect = capableClient.connect();
+  capableMock.triggerOpen({ preserveSent: true, features: { projectlessWorkspaces: true } });
+  await capableConnect;
+
+  const capableHello = JSON.parse(assertStr(capableMock.sent[0])) as {
+    capabilities?: Record<string, unknown>;
+  };
+  expect(capableHello.capabilities?.[CLIENT_CAPS.projectlessWorkspaces]).toBe(true);
+
+  const sentBeforeCreate = capableMock.sent.length;
+  const pending = capableClient.createWorkspace({
+    requestId: "req-managed-1",
+    source: { kind: "managed_directory" },
+    title: "Standalone",
+  });
+  expect(parseSentFrame(capableMock.sent[sentBeforeCreate])).toEqual({
+    type: "workspace.create.request",
+    requestId: "req-managed-1",
+    source: { kind: "managed_directory" },
+    title: "Standalone",
+  });
+
+  capableMock.triggerMessage(
+    wrapSessionMessage({
+      type: "workspace.create.response",
+      payload: {
+        requestId: "req-managed-1",
+        error: null,
+        setupTerminalId: null,
+        workspace: {
+          id: "wks_1234567890abcdef",
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          workspaceDirectory: "/tmp/paseo/workspaces/wks_1234567890abcdef",
+          projectKind: null,
+          workspaceKind: "directory",
+          name: "Standalone",
+          archivingAt: null,
+          status: "done",
+          statusEnteredAt: null,
+          activityAt: null,
+          diffStat: { additions: 0, deletions: 0 },
+          scripts: [],
+          gitRuntime: null,
+          githubRuntime: null,
+        },
+      },
+    }),
+  );
+
+  await expect(pending).resolves.toMatchObject({
+    error: null,
+    workspace: {
+      id: "wks_1234567890abcdef",
+      projectId: null,
+      projectDisplayName: null,
+    },
+  });
+});
+
+test("starts the first agent of a managed_directory workspace in the directory the host allocates", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_managed_agent",
+    capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true },
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({
+    preserveSent: true,
+    features: { projectlessWorkspaces: true, creationLifecycle: true },
+  });
+  await connecting;
+
+  const sentBeforeCreate = mock.sent.length;
+  void client
+    .createWorkspace({
+      requestId: "req-managed-agent",
+      source: { kind: "managed_directory" },
+      agent: { config: { provider: "mock", cwd: "" }, initialPrompt: "Sketch a parser" },
+    })
+    .catch(() => undefined);
+
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeCreate));
+  expect(parseSentFrame(mock.sent[sentBeforeCreate])).toMatchObject({
+    type: "workspace.create.request",
+    source: { kind: "managed_directory" },
+    agent: { config: { provider: "mock", cwd: "" }, initialPrompt: "Sketch a parser" },
+  });
+});
+
+test.each([
+  { kind: "directory" as const, path: "/work/api", projectId: "api" },
+  { kind: "worktree" as const, cwd: "/work/api", projectId: "api", worktreeSlug: "calm-otter" },
+])("still requires a cwd for the first agent of a $kind workspace", async (source) => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: `clsk_unit_${source.kind}_agent`,
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { creationLifecycle: true } });
+  await connecting;
+  const sentBeforeCreate = mock.sent.length;
+
+  await expect(
+    client.createWorkspace({
+      requestId: `req-${source.kind}-agent`,
+      source,
+      agent: { config: { provider: "mock", cwd: "" }, initialPrompt: "Sketch a parser" },
+    }),
+  ).rejects.toThrow("createAgent requires provider and cwd");
+  expect(mock.sent.length).toBe(sentBeforeCreate);
+});
+
+test("unarchiveAgent gates on serverInfo.features.unarchiveAgent, sends request, and handles error", async () => {
+  const mockUnsupported = createMockTransport();
+  const oldClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_old_unarchive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mockUnsupported.transport,
+  });
+  clients.push(oldClient);
+  const oldConnecting = oldClient.connect();
+  mockUnsupported.triggerOpen({ features: {} });
+  await oldConnecting;
+  await expect(oldClient.unarchiveAgent("agent-1")).rejects.toThrow(
+    "Update the host to unarchive an agent without reloading.",
+  );
+
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_unarchive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { unarchiveAgent: true } });
+  await connecting;
+
+  const sentBefore = mock.sent.length;
+  const pendingOk = client.unarchiveAgent("agent-1", { requestId: "req-unarchive-ok" });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBefore));
+  expect(parseSentFrame(mock.sent[sentBefore])).toEqual({
+    type: "agent.unarchive.request",
+    agentId: "agent-1",
+    requestId: "req-unarchive-ok",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.unarchive.response",
+      payload: { requestId: "req-unarchive-ok", agentId: "agent-1", error: null },
+    }),
+  );
+  await expect(pendingOk).resolves.toBeUndefined();
+
+  const pendingErr = client.unarchiveAgent("missing-agent", { requestId: "req-unarchive-err" });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: "req-unarchive-err",
+        agentId: "missing-agent",
+        error: "Agent not found: missing-agent",
+      },
+    }),
+  );
+  await expect(pendingErr).rejects.toThrow("Agent not found: missing-agent");
+});
+
+test("listProviderSubagents passes includeArchived and archiveProviderSubagents gates on feature", async () => {
+  const mockUnsupported = createMockTransport();
+  const oldClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_old_subagent_archive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mockUnsupported.transport,
+  });
+  clients.push(oldClient);
+  const oldConnecting = oldClient.connect();
+  mockUnsupported.triggerOpen({ features: {} });
+  await oldConnecting;
+  await expect(oldClient.archiveProviderSubagents("parent-1")).rejects.toThrow(
+    "Update the host to archive provider subagents.",
+  );
+
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_subagent_archive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { providerSubagentArchive: true } });
+  await connecting;
+
+  const sentBeforeList = mock.sent.length;
+  const listPromise = client.listProviderSubagents("parent-1", {
+    includeArchived: true,
+    requestId: "req-list-archived",
+  });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeList));
+  expect(parseSentFrame(mock.sent[sentBeforeList])).toEqual({
+    type: "agent.provider_subagents.list.request",
+    parentAgentId: "parent-1",
+    includeArchived: true,
+    requestId: "req-list-archived",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.provider_subagents.list.response",
+      payload: {
+        requestId: "req-list-archived",
+        parentAgentId: "parent-1",
+        subagents: [],
+        error: null,
+      },
+    }),
+  );
+  await expect(listPromise).resolves.toMatchObject({ subagents: [], error: null });
+
+  const sentBeforeArchive = mock.sent.length;
+  const archivePromise = client.archiveProviderSubagents("parent-1", {
+    subagentIds: ["child-1"],
+    parentSubagentId: null,
+    requestId: "req-archive-subagents",
+  });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeArchive));
+  expect(parseSentFrame(mock.sent[sentBeforeArchive])).toEqual({
+    type: "agent.provider_subagents.archive.request",
+    parentAgentId: "parent-1",
+    subagentIds: ["child-1"],
+    parentSubagentId: null,
+    requestId: "req-archive-subagents",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.provider_subagents.archive.response",
+      payload: {
+        requestId: "req-archive-subagents",
+        parentAgentId: "parent-1",
+        archived: [{ subagentId: "child-1", archivedAt: "2026-12-16T00:00:00.000Z" }],
+        skippedIds: [],
+        error: null,
+      },
+    }),
+  );
+  await expect(archivePromise).resolves.toEqual({
+    requestId: "req-archive-subagents",
+    parentAgentId: "parent-1",
+    archived: [{ subagentId: "child-1", archivedAt: "2026-12-16T00:00:00.000Z" }],
+    skippedIds: [],
+    error: null,
+  });
 });

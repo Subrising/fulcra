@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { PASEO_TOOL_NAMES } from "./paseo-tool-names.js";
 import type { AgentProvider } from "./agent-types.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 
@@ -32,7 +31,6 @@ export const ProviderRuntimeSettingsSchema = z.object({
 export const ProviderPaseoToolsPolicySchema = z.object({
   enabled: z.boolean().optional(),
   disabledTools: z.array(z.string()).optional(),
-  allowedTools: z.array(z.enum(PASEO_TOOL_NAMES)).optional(),
 });
 
 const ProviderProfileThinkingOptionSchema = z.object({
@@ -61,6 +59,7 @@ export const ProviderOverrideSchema = z.object({
   params: z.record(z.string(), z.unknown()).optional(),
   models: z.array(ProviderProfileModelSchema).optional(),
   additionalModels: z.array(ProviderProfileModelSchema).optional(),
+  shownModels: z.array(z.string()).optional(),
   disallowedTools: z.array(z.string()).optional(),
   paseoTools: ProviderPaseoToolsPolicySchema.optional(),
   enabled: z.boolean().optional(),

@@ -214,7 +214,7 @@ for (const source of ["user", "project", "local"] as const) {
     writeFileSync(
       file,
       JSON.stringify({
-        env: { ANTHROPIC_API_KEY: "sk-ant-api03-SYNTHETIC-LEGACY-ONLY" },
+        env: { ANTHROPIC_API_KEY: "fixture" },
         apiKeyHelper: "false",
       }),
     );

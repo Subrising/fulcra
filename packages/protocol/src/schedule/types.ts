@@ -34,12 +34,10 @@ export const ScheduleTargetSchema = z.discriminatedUnion("type", [
       isolation: z.enum(["local", "worktree"]).optional(),
       title: z.string().trim().min(1).nullable().optional(),
       providerOptions: z.record(z.string(), z.unknown()).optional(),
+      // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Folded into providerOptions.
       featureValues: z.record(z.string(), z.unknown()).optional(),
       systemPrompt: z.string().optional(),
       mcpServers: z.record(z.string(), z.unknown()).optional(),
-      // Absent means unattended (every schedule so far). Automations send false: their sessions start in the same
-      // permission mode a person's session gets, and ask before acting.
-      unattended: z.boolean().optional(),
     }),
   }),
 ]);
@@ -89,8 +87,6 @@ export interface CreateScheduleInput {
   maxRuns?: number | null;
   expiresAt?: string | null;
   runOnCreate?: boolean | null;
-  /** Create the schedule paused (it never runs until resumed or run once). */
-  paused?: boolean | null;
 }
 
 export interface UpdateScheduleNewAgentConfig {

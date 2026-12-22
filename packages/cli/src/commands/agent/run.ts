@@ -4,8 +4,6 @@ import {
   StructuredAgentResponseError,
 } from "@getpaseo/server/agent-response";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { REPORTS_TO_LABEL } from "@getpaseo/protocol/agent-labels";
-import type { FetchWorkspacesOptions } from "@getpaseo/client/internal/daemon-client";
 import { resolveCallerAgentId } from "../../utils/caller-agent.js";
 import { connectToDaemon } from "../../utils/client.js";
 import type {
@@ -21,9 +19,6 @@ import { parseDuration } from "../../utils/duration.js";
 import { collectMultiple } from "../../utils/command-options.js";
 import { resolveProviderAndModel } from "../../utils/provider-model.js";
 import { buildWorkspaceSource } from "../workspace/create.js";
-import { ACCOUNT_REQUEST_ENV, resolveRunAccount } from "../account.js";
-import { readPromptFile } from "../../utils/prompt-file.js";
-import { buildRunToolOptions } from "./mcp-options.js";
 
 export { resolveProviderAndModel } from "../../utils/provider-model.js";
 
@@ -31,11 +26,7 @@ export function addRunOptions(cmd: Command): Command {
   return (
     cmd
       .description("Create and start an agent with a task")
-      .argument("[prompt]", "The task/prompt for the agent")
-      .option(
-        "--prompt-file <path>",
-        "Read the prompt from a UTF-8 file, or from standard input when the path is - (multi-line prompts on Windows)",
-      )
+      .argument("<prompt>", "The task/prompt for the agent")
       .option("--no-wait", "Return immediately without waiting for completion")
       // COMPAT(backgroundRunFlag): --background was the documented spelling of
       // --no-wait. Added in v0.2.0; remove after 2027-04-01.
@@ -63,7 +54,10 @@ export function addRunOptions(cmd: Command): Command {
       )
       .option("--worktree-slug <slug>", "Managed worktree path slug")
       .option("--new-branch <name>", "New branch name for branch-off mode")
-      .option("--base <ref>", "Base ref for branch-off mode")
+      .option(
+        "--base <ref>",
+        "Base ref for branch-off mode. A bare branch resolves remote-first; use refs/heads/<name> for local commits",
+      )
       .option("--branch <name>", "Existing branch for checkout-branch mode")
       .option("--pr-number <n>", "Pull request or change request number for checkout-pr mode")
       .option("--forge <forge>", "Forge for checkout-pr mode")
@@ -78,25 +72,12 @@ export function addRunOptions(cmd: Command): Command {
         [],
       )
       .option("--cwd <path>", "Working directory (default: current)")
+      .option("--account <name>", "Use this pool account for the new session")
       .option(
         "--env <key=value>",
         "Set environment variable(s) for the agent process (can be used multiple times)",
         collectMultiple,
         [],
-      )
-      .option(
-        "--mcp-config <file>",
-        "JSON file with MCP servers for this agent ({ mcpServers: { name: {...} } })",
-      )
-      .option(
-        "--preapprove <server.tool>",
-        "Run this MCP tool without a prompt (repeatable; the server must be in --mcp-config)",
-        collectMultiple,
-        [],
-      )
-      .option(
-        "--account <name>",
-        "Run on this pooled account (name or ID); fails if it cannot be used",
       )
       .option(
         "--label <key=value>",
@@ -137,7 +118,6 @@ export const agentRunSchema: OutputSchema<AgentRunResult> = {
 };
 
 export interface AgentRunOptions extends CommandOptions {
-  promptFile?: string;
   wait?: boolean;
   background?: boolean;
   detach?: boolean;
@@ -161,8 +141,6 @@ export interface AgentRunOptions extends CommandOptions {
   cwd?: string;
   env?: string[];
   account?: string;
-  mcpConfig?: string;
-  preapprove?: string[];
   label?: string[];
   waitTimeout?: string;
   outputSchema?: string;
@@ -201,7 +179,7 @@ function toRunResult(
   };
 }
 
-export function loadOutputSchema(value: string): Record<string, unknown> {
+function loadOutputSchema(value: string): Record<string, unknown> {
   const trimmed = value.trim();
   if (!trimmed) {
     const error: CommandError = {
@@ -335,14 +313,10 @@ export async function resolveStructuredResponseMessage(options: {
   return null;
 }
 
-export function structuredRunSchema(
-  output: Record<string, unknown>,
-  withAgentId = false,
-): OutputSchema<AgentRunResult> {
+function structuredRunSchema(output: Record<string, unknown>): OutputSchema<AgentRunResult> {
   return {
     ...agentRunSchema,
-    // Without --json the answer is printed as it is (older callers parse it). With --json it carries the agent id.
-    serialize: withAgentId ? (data) => ({ agentId: data.agentId, output }) : () => output,
+    serialize: () => output,
   };
 }
 
@@ -420,7 +394,7 @@ function validateRunOptions(prompt: string, options: AgentRunOptions, outputSche
     throw {
       code: "MISSING_PROMPT",
       message: "A prompt is required",
-      details: "Usage: paseo agent run [options] <prompt> | --prompt-file <path>",
+      details: "Usage: paseo agent run [options] <prompt>",
     } satisfies CommandError;
   }
 
@@ -541,7 +515,7 @@ interface RunWorkspace {
 }
 
 export interface RunWorkspaceLookupClient {
-  fetchWorkspaces(options: Pick<FetchWorkspacesOptions, "filter" | "page" | "sort">): Promise<{
+  fetchWorkspaces(options: { filter: { query: string }; page: { limit: number } }): Promise<{
     entries: Array<{ id: string; workspaceDirectory: string }>;
     pageInfo: { nextCursor: string | null };
   }>;
@@ -566,41 +540,12 @@ export async function resolveExistingRunWorkspace(
   } satisfies CommandError;
 }
 
-const sameDirectory = (a: string, b: string): boolean => {
-  const clean = (value: string) => resolve(value).replace(/[\\/]+$/, "");
-  return process.platform === "win32"
-    ? clean(a).toLowerCase() === clean(b).toLowerCase()
-    : clean(a) === clean(b);
-};
-
-/** Find the directory before creating a workspace. Lookup failures must not create duplicates. */
-export async function findWorkspaceForDirectory(
-  client: RunWorkspaceLookupClient,
-  cwd: string,
-): Promise<{ id: string; cwd: string } | null> {
-  let cursor: string | undefined;
-  do {
-    // The daemon's text query searches names and IDs, not directory paths.
-    const result = await client.fetchWorkspaces({
-      // Project IDs keep pages stable when agent activity changes.
-      sort: [{ key: "project_id", direction: "asc" }],
-      page: { limit: 200, ...(cursor ? { cursor } : {}) },
-    });
-    const found = result.entries.find((entry) => sameDirectory(entry.workspaceDirectory, cwd));
-    if (found) {
-      return { id: found.id, cwd: found.workspaceDirectory };
-    }
-    cursor = result.pageInfo.nextCursor ?? undefined;
-  } while (cursor);
-  return null;
-}
-
 // Workspace policy for `paseo run`. Precedence:
 //   1. --workspace <id>            -> run in that existing workspace
-//   2. --cwd / --new-workspace     -> explicitly select a directory/workspace source
-//   3. caller agent                -> daemon resolves the caller's workspace
-//   4. $PASEO_WORKSPACE_ID         -> exported by workspace terminals
-//   5. bare run                    -> the workspace that owns cwd, else a new local-backed one (FU-60)
+//   2. caller agent                -> daemon resolves the caller's workspace
+//   3. $PASEO_WORKSPACE_ID         -> exported by workspace terminals
+//   4. --new-workspace <kind>      -> mint a new workspace explicitly
+//   5. bare run                    -> mint a new local-backed workspace for cwd
 async function resolveRunWorkspace(
   client: ConnectedDaemonClient,
   options: AgentRunOptions,
@@ -614,26 +559,14 @@ async function resolveRunWorkspace(
     return resolveExistingRunWorkspace(client, explicit);
   }
 
-  const explicitDirectory = options.cwd !== undefined;
-  if (!newWorkspace && !explicitDirectory && callerAgentId) {
+  if (!newWorkspace && callerAgentId) {
     return { cwd };
   }
 
-  const ambientWorkspaceId =
-    newWorkspace || explicitDirectory ? undefined : process.env.PASEO_WORKSPACE_ID?.trim();
+  const ambientWorkspaceId = newWorkspace ? undefined : process.env.PASEO_WORKSPACE_ID?.trim();
   if (ambientWorkspaceId) {
     console.error(`Using workspace ${ambientWorkspaceId}`);
     return resolveExistingRunWorkspace(client, ambientWorkspaceId);
-  }
-
-  // FU-60: a run without --new-workspace reuses the workspace that already owns this directory, instead of making
-  // a new one for every run (clutter in the workspace list).
-  if (!newWorkspace) {
-    const existing = await findWorkspaceForDirectory(client, cwd);
-    if (existing) {
-      console.error(`Using workspace ${existing.id} for ${existing.cwd}`);
-      return existing;
-    }
   }
 
   // TODO: thread the run `prompt` as firstAgentContext so workspace-level
@@ -644,7 +577,7 @@ async function resolveRunWorkspace(
     ...(callerAgentId ? { callerAgentId } : {}),
   });
 
-  if (result.error || !result.workspace) {
+  if (!result.workspace) {
     throw {
       code: "WORKSPACE_CREATE_FAILED",
       message: result.error ?? "Failed to create workspace for this run",
@@ -661,28 +594,11 @@ async function resolveRunWorkspace(
   return { id: result.workspace.id, cwd: result.workspace.workspaceDirectory ?? cwd };
 }
 
-/** The prompt comes from the argument or from --prompt-file, never both. */
-export async function resolveRunPrompt(
-  promptArgument: string | undefined,
-  promptFile: string | undefined,
-): Promise<string> {
-  const file = promptFile?.trim();
-  if (file && promptArgument?.trim()) {
-    const error: CommandError = {
-      code: "CONFLICTING_PROMPT_INPUT",
-      message: "Provide exactly one of the prompt argument or --prompt-file",
-    };
-    throw error;
-  }
-  return file ? await readPromptFile(file) : (promptArgument ?? "");
-}
-
 export async function runRunCommand(
-  promptArgument: string | undefined,
+  prompt: string,
   options: AgentRunOptions,
   _command: Command,
 ): Promise<SingleResult<AgentRunResult>> {
-  const prompt = await resolveRunPrompt(promptArgument, options.promptFile);
   const outputSchema = options.outputSchema ? loadOutputSchema(options.outputSchema) : undefined;
 
   validateRunOptions(prompt, options, outputSchema);
@@ -711,24 +627,10 @@ export async function runRunCommand(
 
     const labels = parseRunLabels(options.label);
     const env = parseRunEnv(options.env);
-    // FU-59: a named pooled account is checked here, so a wrong or limited name is a plain error, not a refused launch.
-    if (options.account !== undefined) {
-      const wanted = await resolveRunAccount(
-        client,
-        options.account,
-        resolvedProviderModel.provider,
-      );
-      env[ACCOUNT_REQUEST_ENV] = wanted;
-    }
+    if (options.account) env.FULCRA_ACCOUNT_REQUEST = options.account;
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
-    // FU-107: the MCP servers and the tools that need no prompt go in the same create request.
-    const toolOptions = buildRunToolOptions({
-      mcpConfig: options.mcpConfig,
-      preapprove: options.preapprove,
-    });
 
     const callerAgentId = await resolveCallerAgentId(client);
-    addReportingLine(labels, callerAgentId);
     const workspace = await resolveRunWorkspace(client, options, cwd, callerAgentId);
     const workspaceId = workspace.id;
     const runCwd = workspace.cwd;
@@ -751,7 +653,6 @@ export async function runRunCommand(
             outputSchema,
             images,
             env: requestEnv,
-            ...toolOptions,
             labels: Object.keys(labels).length > 0 ? labels : undefined,
           });
         } else {
@@ -792,9 +693,7 @@ export async function runRunCommand(
 
       const output = await fetchStructuredOutput(callStructuredTurn, prompt, outputSchema);
 
-      // Set inside the turn callback, which control-flow analysis does not follow; read it once here.
-      const finishedAgent = structuredAgent as AgentSnapshotPayload | null;
-      if (!finishedAgent) {
+      if (!structuredAgent) {
         const error: CommandError = {
           code: "OUTPUT_SCHEMA_FAILED",
           message: "Agent finished without a structured output message",
@@ -804,12 +703,10 @@ export async function runRunCommand(
 
       await client.close();
 
-      // FU-60: the agent id is not lost. It goes to stderr, and with an explicit --json the answer is wrapped with it.
-      console.error(`Agent ${finishedAgent.id}`);
       return {
         type: "single",
-        data: toRunResult(finishedAgent, "completed"),
-        schema: structuredRunSchema(output, options.json === true),
+        data: toRunResult(structuredAgent, "completed"),
+        schema: structuredRunSchema(output),
       };
     }
 
@@ -823,10 +720,9 @@ export async function runRunCommand(
       modeId: options.mode,
       model: resolvedProviderModel.model,
       thinkingOptionId,
-      initialPrompt: withReportingLine(prompt, callerAgentId),
+      initialPrompt: prompt,
       images,
       env: requestEnv,
-      ...toolOptions,
       labels: Object.keys(labels).length > 0 ? labels : undefined,
     });
 
@@ -866,15 +762,4 @@ export async function runRunCommand(
     };
     throw error;
   }
-}
-
-// FULCRA(orchestration): a chat started by a chat reports to it, and its first message says so.
-function addReportingLine(labels: Record<string, string>, callerAgentId: string | undefined): void {
-  if (callerAgentId && !labels[REPORTS_TO_LABEL]) labels[REPORTS_TO_LABEL] = callerAgentId;
-}
-
-/** The first message of a chat started by a chat names the chat it reports to. */
-export function withReportingLine(prompt: string, callerAgentId: string | undefined): string {
-  if (!callerAgentId) return prompt;
-  return `You report to chat ${callerAgentId}. Send your reports and questions to it.\n\n${prompt}`;
 }

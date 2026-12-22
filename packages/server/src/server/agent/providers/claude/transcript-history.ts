@@ -1,3 +1,4 @@
+import { constants as bufferConstants } from "node:buffer";
 import { assignTaskNotificationReplayIds } from "./task-notification-tool-call.js";
 import fs, { type FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
@@ -28,39 +29,10 @@ interface RecordLocation {
   timestamp: string | null;
 }
 
-// FULCRA(FU-472): Claude Code bookkeeping records that replay never reads. Claude Code writes
-// `type` first, so a byte prefix check skips them before JSON.parse. In a 1.2 GB lead transcript
-// they are 42% of the bytes. Only the resume state pass uses this skip.
-const SKIPPED_RECORD_PREFIXES = [
-  "api-request",
-  "api-request-blob",
-  "api-request-shape",
-  "atis-latch",
-  "cost-state",
-  "file-history-delta",
-  "file-history-snapshot",
-  "isolation-latch",
-  "last-prompt",
-  "mode",
-  "pr-link",
-].map((type) => Buffer.from(`{"type":"${type}",`, "utf8"));
-
-function isSkippedRecord(line: Buffer): boolean {
-  return SKIPPED_RECORD_PREFIXES.some(
-    (prefix) => line.length >= prefix.length && line.subarray(0, prefix.length).equals(prefix),
-  );
-}
-
-function parseLine(line: Buffer, skipBookkeeping: boolean): TranscriptEntry | null {
-  if (skipBookkeeping && isSkippedRecord(line)) return null;
-  return parseRecord(line.toString("utf8"));
-}
-
 /** Chunk in bytes so UTF-8 and multi-chunk records are decoded once, at a line boundary. */
 async function* locatedRecords(
   file: string,
   fd: FileHandle,
-  skipBookkeeping = false,
 ): AsyncGenerator<{ entry: TranscriptEntry; location: RecordLocation }> {
   const stat = await fd.stat();
   // Opening a directory succeeds on some platforms; it must never look like empty history.
@@ -75,6 +47,7 @@ async function* locatedRecords(
   let offset = 0;
   let pieces: Buffer[] = [];
   let length = 0;
+  let oversized = false;
   while (remaining > 0) {
     const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
     const { bytesRead: count } = await fd.read(buffer, 0, buffer.length, null);
@@ -88,37 +61,54 @@ async function* locatedRecords(
         await setImmediate();
         sliceStartedAt = performance.now();
       }
-      pieces.push(buffer.subarray(start, end));
       length += end - start;
-      const entry = parseLine(Buffer.concat(pieces, length), skipBookkeeping);
-      const location = {
-        file,
-        offset,
-        length,
-        timestamp: normalizeProviderReplayTimestamp(entry?.timestamp),
-      };
+      if (!oversized && length <= bufferConstants.MAX_STRING_LENGTH) {
+        pieces.push(buffer.subarray(start, end));
+        const entry = parseRecordBuffer({ pieces, length });
+        if (entry) {
+          yield {
+            entry,
+            location: {
+              file,
+              offset,
+              length,
+              timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+            },
+          };
+        }
+      }
       offset += length + 1;
       pieces = [];
       length = 0;
-      if (entry) yield { entry, location };
+      oversized = false;
       start = end + 1;
     }
     if (start < count) {
-      pieces.push(buffer.subarray(start, count));
       length += count - start;
+      // A single JSONL line longer than V8's max string length can never be parsed; drop its
+      // buffered slices immediately while tracking byte length so subsequent line offsets stay exact.
+      if (oversized || length > bufferConstants.MAX_STRING_LENGTH) {
+        oversized = true;
+        pieces = [];
+      } else {
+        pieces.push(buffer.subarray(start, count));
+      }
     }
   }
-  const entry = parseLine(Buffer.concat(pieces, length), skipBookkeeping);
-  if (entry)
-    yield {
-      entry,
-      location: {
-        file,
-        offset,
-        length,
-        timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
-      },
-    };
+  if (!oversized && length > 0 && length <= bufferConstants.MAX_STRING_LENGTH) {
+    const entry = parseRecordBuffer({ pieces, length });
+    if (entry) {
+      yield {
+        entry,
+        location: {
+          file,
+          offset,
+          length,
+          timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+        },
+      };
+    }
+  }
 }
 
 /** Indexed sources parse only their own records using descriptors owned by this replay. */
@@ -185,6 +175,21 @@ function isToolResult(entry: TranscriptEntry): boolean {
   );
 }
 
+function parseRecordBuffer(input: {
+  pieces: readonly Buffer[];
+  length: number;
+}): TranscriptEntry | null {
+  try {
+    const line =
+      input.pieces.length === 1
+        ? input.pieces[0]!.toString("utf8")
+        : Buffer.concat(input.pieces, input.length).toString("utf8");
+    return parseRecord(line);
+  } catch {
+    return null;
+  }
+}
+
 function parseRecord(line: string): TranscriptEntry | null {
   try {
     const value: unknown = JSON.parse(line);
@@ -231,75 +236,6 @@ export async function withClaudeReplayHistory<T>(
   }
 }
 
-/**
- * FULCRA(FU-472): resume keeps only session state, so it reads the parent transcript once, in
- * order, and keeps no records. Sidechain records in the parent file are kept by location only.
- * The full replay (withClaudeReplayHistory) runs later, when the timeline is asked for.
- */
-export interface ClaudeResumeHistory {
-  /** One sequential pass over the parent records. Iterate it once. */
-  parentEntries: AsyncIterable<TranscriptEntry>;
-  /** A new sequential pass over the parent records, for the workflow link scan. */
-  rereadParentEntries(): AsyncIterable<TranscriptEntry>;
-  /** Subagent and workflow sources. Call it after parentEntries is consumed. */
-  sidechains(): Promise<Omit<ClaudeReplayHistory, "parentEntries">>;
-}
-
-export async function withClaudeResumeHistory<T>(
-  historyPath: string,
-  consume: (history: ClaudeResumeHistory) => Promise<T>,
-): Promise<T> {
-  const descriptors = new Map<string, FileHandle>();
-  const parentSidechains = new Map<string, RecordLocation[]>();
-  try {
-    const fd = await fs.open(historyPath, "r");
-    descriptors.set(historyPath, fd);
-    return await consume({
-      parentEntries: {
-        [Symbol.asyncIterator]: () =>
-          assignTaskNotificationReplayIds(parentRecords(historyPath, fd, parentSidechains)),
-      },
-      rereadParentEntries: () => ({
-        async *[Symbol.asyncIterator]() {
-          const again = await fs.open(historyPath, "r");
-          try {
-            yield* assignTaskNotificationReplayIds(parentRecords(historyPath, again, null));
-          } finally {
-            await again.close();
-          }
-        },
-      }),
-      sidechains: async () => {
-        const { parentEntries: _parentEntries, ...rest } = await indexHistory(
-          historyPath,
-          descriptors,
-          parentSidechains,
-        );
-        return rest;
-      },
-    });
-  } finally {
-    await closeReplaySources(descriptors.values());
-  }
-}
-
-async function* parentRecords(
-  file: string,
-  fd: FileHandle,
-  sidechains: Map<string, RecordLocation[]> | null,
-): AsyncGenerator<TranscriptEntry> {
-  for await (const { entry, location } of locatedRecords(file, fd, true)) {
-    if (entry.isSidechain !== true) {
-      yield entry;
-      continue;
-    }
-    if (!sidechains || typeof entry.agentId !== "string") continue;
-    const locations = sidechains.get(entry.agentId) ?? [];
-    locations.push(location);
-    sidechains.set(entry.agentId, locations);
-  }
-}
-
 async function closeReplaySources(descriptors: Iterable<FileHandle>): Promise<void> {
   const results = await Promise.allSettled([...descriptors].map((fd) => fd.close()));
   const failure = results.find((result) => result.status === "rejected");
@@ -309,15 +245,13 @@ async function closeReplaySources(descriptors: Iterable<FileHandle>): Promise<vo
 async function indexHistory(
   historyPath: string,
   descriptors: Map<string, FileHandle>,
-  // FULCRA(FU-472): the resume pass already read the parent file and kept its sidechain records.
-  parentSidechains?: ReadonlyMap<string, RecordLocation[]>,
 ): Promise<ClaudeReplayHistory> {
   const sessionDirectory = path.join(
     path.dirname(historyPath),
     path.basename(historyPath, ".jsonl"),
   );
   const sidechainDirectory = path.join(sessionDirectory, "subagents");
-  const sidechainFiles = parentSidechains ? [] : [historyPath];
+  const sidechainFiles = [historyPath];
   const workflowFiles = new Map<string, string[]>();
   const metaByAgentId = new Map<string, ClaudeSubagentMeta>();
   const directories = [sidechainDirectory];
@@ -348,9 +282,7 @@ async function indexHistory(
     }
   }
   const parentLocations: RecordLocation[] = [];
-  const locationsByAgentId = new Map<string, RecordLocation[]>(
-    [...(parentSidechains ?? [])].map(([agentId, locations]) => [agentId, [...locations]]),
-  );
+  const locationsByAgentId = new Map<string, RecordLocation[]>();
   async function scan(
     file: string,
     visit: (entry: TranscriptEntry, location: RecordLocation) => void,

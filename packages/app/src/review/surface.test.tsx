@@ -74,7 +74,7 @@ vi.mock("react-native-unistyles", async () => {
       create: (factory: unknown) => (typeof factory === "function" ? factory(theme) : factory),
     },
     withUnistyles: <T,>(component: T) => component,
-    useUnistyles: () => ({ theme, rt: { breakpoint: "md", screen: { width: 1440, height: 900 } } }),
+    useUnistyles: () => ({ theme, rt: { breakpoint: "md" } }),
   };
 });
 

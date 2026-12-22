@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Frame, TestInfo } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -172,6 +173,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
     await page.setViewportSize(WIDE);
     const gate = await installDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, ["pdf-panel", "markdown-panel"]);
     await openFileExplorer(page);
     await openFile(page, "report.pdf");
     await expect(page.getByTitle("Document preview", { exact: true })).toHaveAttribute(
@@ -200,7 +202,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
     });
 
     await openFile(page, "notes.md");
-    await expect(page.getByRole("radio", { name: "Markdown — Fulcra", exact: true })).toBeChecked();
+    await expect(page.getByRole("radio", { name: "Markdown — Paseo", exact: true })).toBeChecked();
     await expect(
       page.getByRole("radio", { name: "Rich Markdown — markdown-panel", exact: true }),
     ).toBeVisible();
@@ -236,7 +238,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
 
     // "Open with…" switches to Paseo's Markdown panel; its Source view is the editor, with the
     // cursor and vim mode in the panel's toolbar.
-    await openWithFromTabMenu(page, "notes.md", "Markdown — Fulcra");
+    await openWithFromTabMenu(page, "notes.md", "Markdown — Paseo");
     await expect(page.getByRole("heading", { name: "Edited by Rich Markdown" })).toBeVisible();
     await selectFileView(page, "Source");
     const source = page.getByTestId("file-source-editor").filter({ visible: true });

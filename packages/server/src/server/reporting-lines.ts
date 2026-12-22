@@ -396,13 +396,13 @@ export function lineStoreOf(deps: {
   agentManager: { getAgent(id: string): LineAgent | null | undefined };
   agentStorage: {
     get(id: string): Promise<LineAgent | null>;
-    list(): Promise<readonly LineRecord[]>;
+    listActive(): Promise<readonly LineRecord[]>;
   };
 }): LineStore {
   return {
     get: async (id) =>
       (await deps.agentStorage.get(id).catch(() => null)) ?? deps.agentManager.getAgent(id) ?? null,
-    list: async () => (await deps.agentStorage.list()).filter((record) => !record.internal),
+    list: async () => (await deps.agentStorage.listActive()).filter((record) => !record.internal),
   };
 }
 

@@ -1,10 +1,9 @@
-import { useCallback, useMemo, type ReactNode } from "react";
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
+import { useCallback, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable } from "react-native";
 import { router } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { ArrowLeft } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
 import { ScreenHeader } from "./screen-header";
 import { ScreenTitle } from "./screen-title";
 import { CompactHeader } from "./compact-header";
@@ -29,11 +28,6 @@ export function BackHeader({ title, rightContent, onBack }: BackHeaderProps) {
 }
 
 function DesktopBackHeader({ title, rightContent, onBack }: BackHeaderProps) {
-  const touch = useTouchTargets();
-  const backStyle = useMemo(
-    () => [styles.backButton, touch && touchTargetStyles.iconButton],
-    [touch],
-  );
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const handleBack = useCallback(() => {
@@ -50,7 +44,7 @@ function DesktopBackHeader({ title, rightContent, onBack }: BackHeaderProps) {
         <>
           <Pressable
             onPress={handleBack}
-            style={backStyle}
+            style={styles.backButton}
             accessibilityRole="button"
             accessibilityLabel={t("common.actions.back")}
           >

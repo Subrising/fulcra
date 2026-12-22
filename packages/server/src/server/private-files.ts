@@ -1,18 +1,7 @@
 import { chmod, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import {
-  chmodSync,
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { writeWindowsPrivateFileAtomicSync } from "./windows-private-file.js";
 
 export const PRIVATE_DIRECTORY_MODE = 0o700;
 export const PRIVATE_FILE_MODE = 0o600;
@@ -35,39 +24,37 @@ export function ensurePrivateFile(filePath: string): void {
   applyPrivateMode(filePath, PRIVATE_FILE_MODE);
 }
 
+/**
+ * Creates an empty private file (`0o600`) when absent without opening an existing file. Uses
+ * `O_CREAT | O_EXCL` (`wx`) so an existing inode is never opened and closed (closing any fd to an
+ * already-open inode drops POSIX `fcntl` locks held by this process).
+ */
+export function createPrivateFileIfMissing(filePath: string): void {
+  if (process.platform === "win32") return;
+  try {
+    writeFileSync(filePath, "", { flag: "wx", mode: PRIVATE_FILE_MODE });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ENOENT" || code === "EISDIR" || code === "ENOTDIR") {
+      return;
+    }
+    throw error;
+  }
+}
+
 export function writePrivateFileAtomicSync(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
-  options: { durable?: boolean } = {},
 ): void {
   ensurePrivateDirectory(path.dirname(filePath));
-  if (options.durable && process.platform === "win32") {
-    writeWindowsPrivateFileAtomicSync(filePath, data);
-    return;
-  }
   const destination = resolveSymlinkedFile(filePath);
-  const parent = path.dirname(destination);
   const temporary = path.join(
-    parent,
+    path.dirname(destination),
     `.${path.basename(destination)}.${process.pid}.${randomUUID()}`,
   );
   try {
-    const file = openSync(temporary, "wx", PRIVATE_FILE_MODE);
-    try {
-      writeFileSync(file, data);
-      if (options.durable) fsyncSync(file);
-    } finally {
-      closeSync(file);
-    }
+    writeFileSync(temporary, data, { mode: PRIVATE_FILE_MODE });
     renameSync(temporary, destination);
-    if (options.durable) {
-      const directory = openSync(parent, "r");
-      try {
-        fsyncSync(directory);
-      } finally {
-        closeSync(directory);
-      }
-    }
     ensurePrivateFile(destination);
   } catch (error) {
     rmSync(temporary, { force: true });

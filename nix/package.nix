@@ -2,7 +2,7 @@
   lib,
   stdenv,
   buildNpmPackage,
-  nodejs_24,
+  nodejs_22,
   python3,
   makeWrapper,
   autoPatchelfHook,
@@ -53,7 +53,14 @@ buildNpmPackage rec {
       # daemon's trace script copies into the output.
       && builtins.match "/[^/]+\\.md" relPath == null
       # Exclude test fixtures and debug files
+      && !(lib.hasPrefix "/packages/app/e2e" relPath)
+      && !(lib.hasPrefix "/packages/desktop/e2e" relPath)
+      && !(lib.hasPrefix "/packages/cli/tests" relPath)
+      && !(lib.hasPrefix "/packages/server/e2e" relPath)
       && !(lib.hasSuffix ".test.ts" baseName)
+      && !(lib.hasSuffix ".test.tsx" baseName)
+      && !(lib.hasSuffix ".test.mjs" baseName)
+      && !(lib.hasSuffix ".spec.ts" baseName)
       && !(lib.hasSuffix ".e2e.test.ts" baseName)
       && baseName != "node_modules"
       && baseName != ".git"
@@ -61,11 +68,7 @@ buildNpmPackage rec {
       && baseName != ".DS_Store";
   };
 
-  # Node 24 (24.13.0 in the pinned nixpkgs) so buildNpmPackage runs npm 11.
-  # npm 10 mis-resolves the root markdown-it override and fails the offline
-  # install. This deliberately differs from .tool-versions, which pins Node 22
-  # for development; see docs/pipelines.md.
-  nodejs = nodejs_24;
+  nodejs = nodejs_22;
 
   # Default hash lives in nix/npm-deps.hash (see arg default above).
   # CI auto-updates that file when package-lock.json changes (see .github/workflows/).
@@ -94,13 +97,21 @@ buildNpmPackage rec {
   buildPhase = ''
     runHook preBuild
 
-    # Rebuild only node-pty (native addon for terminal emulation). The sherpa
-    # speech runtime ships prebuilt platform packages and is copied into the
-    # daemon closure by scripts/trace-daemon.mjs.
-    npm rebuild node-pty
+    # npm ci runs with --ignore-scripts, so the root postinstall that applies
+    # patches/ never runs. The web bundle imports modules those patches add
+    # (lucide-react-native/context). The script spawns patch-package by name,
+    # which only resolves with node_modules/.bin on PATH (npm run sets it).
+    PATH="$PWD/node_modules/.bin:$PATH" node scripts/postinstall-patches.mjs
+
+    # Rebuild only node-pty (native addon for terminal emulation) in parallel with
+    # the workspace TypeScript build. The sherpa speech runtime ships prebuilt platform
+    # packages and is copied into the daemon closure by scripts/trace-daemon.mjs.
+    npm rebuild node-pty &
+    pty_pid=$!
 
     # Build all server packages in dependency order (defined in package.json)
     npm run build:server
+    wait "$pty_pid"
     npm run build:daemon-web-ui
 
     runHook postBuild
@@ -117,12 +128,7 @@ buildNpmPackage rec {
     # npm hoisting / .bin / workspace-symlink footguns.
     mkdir -p $out/lib/paseo
     node scripts/trace-daemon.mjs > daemon-files.txt
-
-    while IFS= read -r path; do
-      [ -z "$path" ] && continue
-      mkdir -p "$out/lib/paseo/$(dirname "$path")"
-      cp -a "$path" "$out/lib/paseo/$path"
-    done < daemon-files.txt
+    grep -v '^$' daemon-files.txt | tar --no-recursion -T - -cf - | tar -xf - -C "$out/lib/paseo"
 
     # Shell hooks invoke the retained CLI bin directly, without a system Node.
     patchShebangs --build "$out/lib/paseo"

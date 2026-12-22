@@ -13,15 +13,12 @@ import type {
 } from "../speech/speech-provider.js";
 import { toResolver, type Resolvable } from "../speech/provider-resolver.js";
 import { parsePcmRateFromFormat, pcm16lePeakAbs } from "../speech/audio.js";
+import { readTranscriptionPromptOverride } from "./transcription-prompt.js";
 
 const PCM_CHANNELS = 1;
 const PCM_BITS_PER_SAMPLE = 16;
 const DEFAULT_DICTATION_FINAL_TIMEOUT_MS = 10000;
 const DEFAULT_DICTATION_AUTO_COMMIT_SECONDS = 15;
-// Clients send a chunk about every second while recording. A stream with no
-// chunk and no finish for this long is abandoned; close it so the speech
-// worker session (and the worker process) can stop.
-const DEFAULT_DICTATION_IDLE_TIMEOUT_MS = 60_000;
 const DICTATION_FINAL_TIMEOUT_MAX_MS = 5 * 60 * 1000;
 const DICTATION_FINAL_TIMEOUT_PER_PENDING_SEGMENT_MS = 15 * 1000;
 const DICTATION_FINAL_TIMEOUT_PER_PENDING_AUDIO_SECOND_MS = 1500;
@@ -97,7 +94,6 @@ interface DictationStreamState {
   finishSealed: boolean;
   finalSeq: number | null;
   finalTimeout: ReturnType<typeof setTimeout> | null;
-  idleTimeout: ReturnType<typeof setTimeout> | null;
 }
 
 export type DictationStreamOutboundMessage =
@@ -136,10 +132,9 @@ export class DictationStreamManager {
   private readonly emit: (msg: DictationStreamOutboundMessage) => void;
   private readonly sessionId: string;
   private readonly resolveStt: () => SpeechToTextProvider | null;
-  private readonly language: string;
+  private readonly language: string | undefined;
   private readonly finalTimeoutMs: number;
   private readonly autoCommitSeconds: number;
-  private readonly idleTimeoutMs: number;
   private readonly onIdle: (() => void) | undefined;
   private readonly streams = new Map<string, DictationStreamState>();
 
@@ -151,7 +146,6 @@ export class DictationStreamManager {
     language?: string;
     finalTimeoutMs?: number;
     autoCommitSeconds?: number;
-    idleTimeoutMs?: number;
     onIdle?: () => void;
   }) {
     this.onIdle = params.onIdle;
@@ -159,9 +153,8 @@ export class DictationStreamManager {
     this.emit = params.emit;
     this.sessionId = params.sessionId;
     this.resolveStt = toResolver(params.stt);
-    this.language = params.language ?? "en";
+    this.language = params.language;
     this.finalTimeoutMs = params.finalTimeoutMs ?? DEFAULT_DICTATION_FINAL_TIMEOUT_MS;
-    this.idleTimeoutMs = params.idleTimeoutMs ?? DEFAULT_DICTATION_IDLE_TIMEOUT_MS;
     this.autoCommitSeconds =
       params.autoCommitSeconds ??
       parseNonNegativeNumber(process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS) ??
@@ -193,16 +186,16 @@ export class DictationStreamManager {
       return;
     }
 
-    const transcriptionPrompt =
-      process.env.PASEO_DICTATION_TRANSCRIPTION_PROMPT ??
-      "Transcribe only what the speaker says. Do not add words. Preserve punctuation and casing. If the audio is silence or non-speech noise, return an empty transcript.";
+    // Whisper uses the prompt as transcript context, not silence instructions.
+    // Keep context opt-in so it does not bias speech or introduce unspoken text.
+    const transcriptionPrompt = readTranscriptionPromptOverride(process.env);
 
     let stt: ReturnType<SpeechToTextProvider["createSession"]>;
     try {
       stt = sttProvider.createSession({
         logger: this.logger.child({ dictationId }),
         language: this.language,
-        prompt: transcriptionPrompt,
+        ...(transcriptionPrompt ? { prompt: transcriptionPrompt } : {}),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -268,9 +261,7 @@ export class DictationStreamManager {
       finishSealed: false,
       finalSeq: null,
       finalTimeout: null,
-      idleTimeout: null,
     });
-    this.touchDictationStream(dictationId);
 
     stt.on("committed", ({ segmentId }) => {
       const state = this.streams.get(dictationId);
@@ -355,11 +346,9 @@ export class DictationStreamManager {
   }): Promise<void> {
     const state = this.streams.get(params.dictationId);
     if (!state) {
-      this.failDictationStream(params.dictationId, "Dictation stream not started", true);
+      this.emitUnknownStreamError(params.dictationId);
       return;
     }
-
-    this.touchDictationStream(params.dictationId);
 
     if (params.format !== state.inputFormat) {
       void this.failAndCleanupDictationStream(
@@ -426,10 +415,6 @@ export class DictationStreamManager {
 
     state.finishRequested = true;
     state.finalSeq = finalSeq;
-    if (state.idleTimeout) {
-      clearTimeout(state.idleTimeout);
-      state.idleTimeout = null;
-    }
 
     if (
       finalSeq >= 0 &&
@@ -503,24 +488,6 @@ export class DictationStreamManager {
     this.cleanupDictationStream(dictationId);
   }
 
-  private touchDictationStream(dictationId: string): void {
-    const state = this.streams.get(dictationId);
-    if (!state || state.finishRequested || this.idleTimeoutMs <= 0) {
-      return;
-    }
-    if (state.idleTimeout) {
-      clearTimeout(state.idleTimeout);
-    }
-    state.idleTimeout = setTimeout(() => {
-      if (this.streams.get(dictationId) !== state) return;
-      this.logger.warn(
-        { dictationId, idleTimeoutMs: this.idleTimeoutMs },
-        "Closing abandoned dictation stream",
-      );
-      this.cleanupDictationStream(dictationId);
-    }, this.idleTimeoutMs);
-  }
-
   private emitDictationAck(dictationId: string, ackSeq: number): void {
     this.emit({ type: "dictation_stream_ack", payload: { dictationId, ackSeq } });
   }
@@ -562,7 +529,17 @@ export class DictationStreamManager {
     return path;
   }
 
+  // Chunks keep arriving for a stream the daemon already dropped, one error
+  // per chunk; the failure that dropped it is logged where it happened.
+  private emitUnknownStreamError(dictationId: string): void {
+    this.emit({
+      type: "dictation_stream_error",
+      payload: { dictationId, error: "Dictation stream not started", retryable: true },
+    });
+  }
+
   private failDictationStream(dictationId: string, error: string, retryable: boolean): void {
+    this.logger.warn({ dictationId, error, retryable }, "Dictation stream failed");
     this.emit({
       type: "dictation_stream_error",
       payload: { dictationId, error, retryable },
@@ -577,6 +554,10 @@ export class DictationStreamManager {
     const state = this.streams.get(dictationId);
     const debugRecordingPath = await this.maybePersistDictationStreamAudio(dictationId);
     if (!state || this.streams.get(dictationId) !== state) return;
+    this.logger.warn(
+      { dictationId, error, retryable, ackSeq: state.ackSeq },
+      "Dictation stream failed",
+    );
     this.emit({
       type: "dictation_stream_error",
       payload: {
@@ -608,9 +589,6 @@ export class DictationStreamManager {
     }
     if (state.finalTimeout) {
       clearTimeout(state.finalTimeout);
-    }
-    if (state.idleTimeout) {
-      clearTimeout(state.idleTimeout);
     }
     this.streams.delete(dictationId);
     try {

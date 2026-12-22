@@ -27,7 +27,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
     }
   });
 
-  it("builds an update-available descriptor with an install action", () => {
+  it("builds an update-available descriptor with changelog + install actions", () => {
     const descriptor = resolveUpdateCalloutDescriptor(input());
 
     expect(descriptor).not.toBeNull();
@@ -39,6 +39,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
     expect(descriptor?.showGiftIcon).toBe(true);
     expect(descriptor?.body).toEqual({ kind: "available", versionLabel: "v1.2.3" });
     expect(descriptor?.actions).toEqual([
+      { role: "changelog", label: "What's new" },
       { role: "install", label: "Install & restart", variant: "primary", disabled: false },
     ]);
     expect(descriptor?.dismissalKey).toBe("desktop-update:available:1.2.3");
@@ -69,9 +70,54 @@ describe("resolveUpdateCalloutDescriptor", () => {
     expect(descriptor?.showGiftIcon).toBe(false);
     expect(descriptor?.variant).toBe("default");
     expect(descriptor?.actions).toEqual([
+      { role: "changelog", label: "What's new" },
       { role: "install", label: "Installing...", variant: "primary", disabled: true },
     ]);
     expect(descriptor?.dismissalKey).toBe("desktop-update:installing:1.2.3");
+  });
+
+  it("labels the callout as Download when the update has not been downloaded yet", () => {
+    const descriptor = resolveUpdateCalloutDescriptor(
+      input({ availableUpdate: { latestVersion: "1.2.3", readyToInstall: false } }),
+    );
+
+    expect(descriptor?.title).toBe("Update available");
+    expect(descriptor?.body).toEqual({
+      kind: "available",
+      versionLabel: "v1.2.3",
+      readyToInstall: false,
+    });
+    expect(descriptor?.actions).toEqual([
+      { role: "changelog", label: "What's new" },
+      { role: "install", label: "Download", variant: "primary", disabled: false },
+    ]);
+  });
+
+  it("shows download progress while downloading an update", () => {
+    const descriptor = resolveUpdateCalloutDescriptor(
+      input({
+        status: "installing",
+        isInstalling: true,
+        downloadProgress: {
+          version: "1.2.3",
+          percent: 42.2,
+          transferred: 42,
+          total: 100,
+          bytesPerSecond: 10,
+        },
+      }),
+    );
+
+    expect(descriptor?.title).toBe("Downloading update");
+    expect(descriptor?.body).toEqual({
+      kind: "downloading",
+      versionLabel: "v1.2.3",
+      percent: 42,
+    });
+    expect(descriptor?.actions).toEqual([
+      { role: "changelog", label: "What's new" },
+      { role: "install", label: "Downloading...", variant: "primary", disabled: true },
+    ]);
   });
 
   it("shows a retry action and surfaces the error message on error", () => {
@@ -83,7 +129,10 @@ describe("resolveUpdateCalloutDescriptor", () => {
     expect(descriptor?.body).toEqual({ kind: "error", message: "Download failed" });
     expect(descriptor?.variant).toBe("error");
     expect(descriptor?.showGiftIcon).toBe(false);
-    expect(descriptor?.actions).toEqual([{ role: "retry", label: "Retry", variant: "primary" }]);
+    expect(descriptor?.actions).toEqual([
+      { role: "changelog", label: "What's new" },
+      { role: "retry", label: "Retry", variant: "primary" },
+    ]);
     expect(descriptor?.dismissalKey).toBe("desktop-update:error:unknown");
   });
 
@@ -108,6 +157,7 @@ describe("resolveUpdateCalloutDescriptor", () => {
 
       expect(descriptor?.title).toBe("有可用更新");
       expect(descriptor?.actions).toEqual([
+        { role: "changelog", label: "更新内容" },
         { role: "install", label: "安装并重启", variant: "primary", disabled: false },
       ]);
     } finally {

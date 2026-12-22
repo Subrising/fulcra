@@ -14,8 +14,6 @@ import { mkdtemp, readdir, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join, dirname, delimiter } from "path";
 import { fileURLToPath } from "url";
-import { FIRST_TEST_PORT, LAST_TEST_PORT, TEST_PORT_BLOCK_SIZE } from "./helpers/network.ts";
-import { requireBuiltCli } from "../../../.github/scripts/ci-built-cli.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, "..", "..", "..");
@@ -140,9 +138,12 @@ const allTestFiles = files.filter((f) => f.match(/^\d{2}-.*\.test\.ts$/)).sort()
 const KNOWN_HEAVY_TESTS = new Set([
   "05-agent-run.test.ts",
   "06-agent-send.test.ts",
+  "11-agent-archive.test.ts",
   "11-agent-wait.test.ts",
   "13-permit-allow-deny.test.ts",
   "14-worktree.test.ts",
+  "45-daemon-terminals-survive.test.ts",
+  "46-daemon-terminal-worker-upgrade.test.ts",
 ]);
 const heavyFiles = allTestFiles.filter((f) => KNOWN_HEAVY_TESTS.has(f));
 const otherFiles = allTestFiles.filter((f) => !KNOWN_HEAVY_TESTS.has(f));
@@ -179,15 +180,10 @@ let passed = 0;
 let failed = 0;
 const failures: Failure[] = [];
 
-if (process.env.PASEO_CLI_TEST_USE_BUILT === "1") {
-  await requireBuiltCli(repoRoot);
-  console.log("Using the exact compiled stack restored or built by CI.");
-} else {
-  await runCommand(
-    "Building server stack",
-    `npm --prefix ${JSON.stringify(repoRoot)} run build:server`,
-  );
-}
+await runCommand(
+  "Building server stack",
+  `npm --prefix ${JSON.stringify(repoRoot)} run build:server`,
+);
 
 type TestOutcome =
   | { status: "passed"; durationMs: number }
@@ -199,10 +195,6 @@ function formatDuration(ms: number): string {
 }
 
 async function runSingleTest(testFile: string): Promise<TestOutcome> {
-  const portBase = FIRST_TEST_PORT + testFiles.indexOf(testFile) * TEST_PORT_BLOCK_SIZE;
-  if (portBase + TEST_PORT_BLOCK_SIZE - 1 > LAST_TEST_PORT) {
-    throw new Error("CLI test files exceed the available private port blocks");
-  }
   const testPath = join(__dirname, testFile);
   const testName = testFile.replace(/\.test\.ts$/, "");
   const startedAt = Date.now();
@@ -223,7 +215,6 @@ async function runSingleTest(testFile: string): Promise<TestOutcome> {
           PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: testEnvDefaults.PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD,
           PASEO_DICTATION_ENABLED: testEnvDefaults.PASEO_DICTATION_ENABLED,
           PASEO_VOICE_MODE_ENABLED: testEnvDefaults.PASEO_VOICE_MODE_ENABLED,
-          PASEO_CLI_TEST_PORT_BASE: String(portBase),
         },
         stdio: ["ignore", "pipe", "pipe"],
       });

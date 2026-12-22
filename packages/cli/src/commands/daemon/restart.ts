@@ -1,10 +1,8 @@
 import { Command } from "commander";
 import {
-  assertNotInsideOwnDaemonSession,
   readDaemonInstance,
   isSameDaemonInstance,
   DaemonInstanceError,
-  type DaemonInstance,
   retryUnconfirmedTerminalCleanup,
   TerminalCleanupNotConfirmedError,
 } from "@getpaseo/server/daemon-control";
@@ -24,11 +22,8 @@ export function daemonRestartCommand(): Command {
       ),
     ),
   )
+    .allowExcessArguments(false)
     .option("--timeout <seconds>", "Replacement readiness deadline (default: 600)")
-    .option(
-      "--override-session-guard",
-      "Restart even when this shell may run inside a session of that daemon (operators outside sessions only)",
-    )
     .option("--kill-terminals", "Close every terminal instead of keeping them across the restart")
     .action(withOutput(runRestartCommand));
 }
@@ -78,7 +73,6 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
   let acknowledged = false;
   try {
     workerPid = (await client.getDaemonStatus({ timeout: remaining() })).pid;
-    guardOwnSession(options, serverId, instance, workerPid);
     await checkSupervisor();
     try {
       await client.restartServer("cli_restart", undefined, {
@@ -133,47 +127,14 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
       lastError = error;
       const code = (error as { code?: string } | null)?.code;
       if (code === "DAEMON_REPLACED" || code === "DAEMON_NOT_RUNNING") break;
-      if (!isRetryableAfterRestart(error)) throw error;
+      if (!isReconnectFailure(error)) throw error;
     }
     await delay(Math.min(100, remaining()));
   }
   throw {
     code: "RESTART_NOT_CONFIRMED",
-    message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${describeObservation(lastError)}`,
+    message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${String(lastError)}`,
   };
-}
-
-function guardOwnSession(
-  options: CommandOptions,
-  serverId: string | undefined,
-  instance: DaemonInstance | null,
-  workerPid: number,
-): void {
-  assertNotInsideOwnDaemonSession({
-    action: "restart",
-    serverId,
-    // Process ids only mean something for a daemon on this computer.
-    daemonPids: options.daemonTarget.kind === "instance" ? [instance?.pid, workerPid] : [],
-    override: options.overrideSessionGuard === true,
-  });
-}
-
-// Every worker boot writes a new local credential, and the worker being replaced deletes the old
-// one. A connection made during that hand-over can read a credential the daemon no longer accepts.
-// The first connection of this command already authenticated, so retry; each attempt re-reads the
-// credential. A real fault still ends at the deadline as RESTART_NOT_CONFIRMED with the last error.
-function isCredentialRotationFailure(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return code === "AUTH_FAILED" || code === "AUTH_REQUIRED";
-}
-
-function describeObservation(value: unknown): string {
-  const message = (value as { message?: unknown } | null)?.message;
-  return typeof message === "string" ? message : String(value);
-}
-
-function isRetryableAfterRestart(error: unknown): boolean {
-  return isReconnectFailure(error) || isCredentialRotationFailure(error);
 }
 
 function isReconnectFailure(error: unknown): boolean {

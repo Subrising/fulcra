@@ -6,21 +6,13 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { chromium } = require("playwright");
 const { extractFile } = require("@electron/asar");
-const { assertTestHome } = require("../../../scripts/test-support/test-home.cjs");
 const { WebSocket } = require("ws");
 const assert = require("node:assert/strict");
 
-// Fallback only. electron-builder names the artifacts from ITS OWN productName, which is not
-// required to match this package.json -- and since the Fulcra rename it does not. Callers in the
-// packaging path pass `executableName` from the builder context instead; on macOS the name is read
-// straight off the bundle, which cannot disagree with what was produced.
-const EXECUTABLE_NAME = require("../package.json").productName || "Paseo";
-
-// The .app directory IS the product filename, so nothing here has to be told what it is.
-function macProductName(appPath) {
-  return path.basename(appPath, ".app");
-}
+const EXECUTABLE_NAME = "Paseo";
 const SMOKE_TIMEOUT_MS = 60_000;
+const DAEMON_STATUS_CALL_TIMEOUT_MS = 10_000;
+const ARTIFACT_PAGE_TIMEOUT_MS = 5_000;
 const EXIT_TIMEOUT_MS = 10_000;
 const TERMINAL_CAPTURE_ATTEMPTS = 20;
 const TERMINAL_CAPTURE_INTERVAL_MS = 500;
@@ -57,7 +49,7 @@ async function assertBuiltinPluginsStarted(listen) {
     await client.connect();
     const catalog = await client.getPluginCatalog();
     assert.deepEqual(
-      (Array.isArray(catalog) ? catalog : catalog.plugins).map(({ id }) => id).sort(),
+      catalog.map(({ id }) => id).sort(),
       [...builtinPlugins].sort(),
       "Every built-in plugin must start in the packaged desktop daemon",
     );
@@ -75,16 +67,16 @@ function assertExecutable(filePath, label) {
   }
 }
 
-function getExecutablePath(appPath, executableName = EXECUTABLE_NAME) {
+function getExecutablePath(appPath) {
   if (process.platform === "darwin") {
-    return path.join(appPath, "Contents", "MacOS", macProductName(appPath));
+    return path.join(appPath, "Contents", "MacOS", EXECUTABLE_NAME);
   }
 
   if (process.platform === "win32") {
-    return path.join(appPath, `${executableName}.exe`);
+    return path.join(appPath, `${EXECUTABLE_NAME}.exe`);
   }
 
-  return path.join(appPath, executableName);
+  return path.join(appPath, EXECUTABLE_NAME);
 }
 
 function getCliShimPath(appPath) {
@@ -100,7 +92,20 @@ function getCliShimPath(appPath) {
 }
 
 function getMacMainExecutablePath(appPath) {
-  return path.join(appPath, "Contents", "MacOS", macProductName(appPath));
+  return path.join(appPath, "Contents", "MacOS", EXECUTABLE_NAME);
+}
+
+function getMacHelperBundlePath(appPath, suffix = "") {
+  return path.join(appPath, "Contents", "Frameworks", `${EXECUTABLE_NAME} Helper${suffix}.app`);
+}
+
+function getMacHelperExecutablePath(appPath, suffix = "") {
+  return path.join(
+    getMacHelperBundlePath(appPath, suffix),
+    "Contents",
+    "MacOS",
+    `${EXECUTABLE_NAME} Helper${suffix}`,
+  );
 }
 
 function getLaunchCommand(executablePath, args) {
@@ -165,7 +170,6 @@ function createDefaultDaemonEnv(extraEnv) {
 }
 
 function createIsolatedDesktopEnv({ home, listen, userData, cdpPort }) {
-  assertTestHome(home, "the packaged app smoke");
   return {
     ...createDefaultDaemonEnv({ HOME: home, USERPROFILE: home }),
     PASEO_HOME: home,
@@ -284,14 +288,282 @@ function listDarwinTextExecutables(pid) {
     .map((line) => line.slice(1));
 }
 
-function assertDarwinProcessDoesNotUseMainAppExecutable({ appPath, pid, label }) {
+function parsePlistTrueKeys(xml) {
+  const keys = [];
+  const pattern = /<key>([^<]+)<\/key>\s*<(true|false)\/>/g;
+  for (const match of xml.matchAll(pattern)) {
+    if (match[2] === "true") {
+      keys.push(match[1]);
+    }
+  }
+  return keys.sort();
+}
+
+function readDarwinBundleEntitlements(bundlePath, runSync = spawnSync) {
+  const result = runSync("codesign", ["-d", "--entitlements", ":-", bundlePath], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  if (result.error) {
+    throw result.error;
+  }
+  if (result.status !== 0) {
+    throw new Error(
+      `codesign -d --entitlements failed for ${bundlePath} (code ${result.status}): ${
+        result.stderr?.trim() || result.stdout?.trim() || "<empty>"
+      }`,
+    );
+  }
+  return parsePlistTrueKeys(result.stdout ?? "");
+}
+
+function findBundledDarwinPtyAddon(appPath, arch = process.arch) {
+  const unpackedRoot = path.join(appPath, "Contents", "Resources", "app.asar.unpacked");
+  const expectedSuffix = path.join("node-pty", "prebuilds", `darwin-${arch}`, "pty.node");
+  const directCandidates = [
+    path.join(unpackedRoot, "node_modules", expectedSuffix),
+    path.join(unpackedRoot, "node_modules", "@getpaseo", "server", "node_modules", expectedSuffix),
+  ];
+  for (const candidate of directCandidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  if (fs.existsSync(unpackedRoot)) {
+    for (const entry of fs.readdirSync(unpackedRoot, { withFileTypes: true, recursive: true })) {
+      if (!entry.isFile() || entry.name !== "pty.node") {
+        continue;
+      }
+      const fullPath = path.join(entry.parentPath || entry.path, entry.name);
+      if (fullPath.endsWith(expectedSuffix)) {
+        return fullPath;
+      }
+    }
+  }
+
+  throw new Error(`Bundled darwin-${arch} pty.node not found under ${unpackedRoot}`);
+}
+
+const DARWIN_TCC_ENTITLEMENT_PATTERN =
+  /^com\.apple\.security\.(device|personal-information|automation)\./;
+const DARWIN_HARDENED_RUNTIME_FLAG_PATTERN = /flags=0x[0-9a-f]+\([^)]*\bruntime\b[^)]*\)/i;
+const DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN =
+  /not valid for use in process|different Team IDs|mapping process and mapped file|library validation|code signature/i;
+
+function assertDarwinHardenedRuntimeFlag(bundlePath, label, runSync) {
+  const result = runSyncChecked(runSync, "codesign", ["-d", "-v", bundlePath], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  const output = `${result.stderr ?? ""}\n${result.stdout ?? ""}`.trim();
+  if (result.status !== 0 || !DARWIN_HARDENED_RUNTIME_FLAG_PATTERN.test(output)) {
+    throw new Error(
+      `Expected Hardened Runtime flag on ${label} (${bundlePath}), got code ${result.status}.\nOutput:\n${
+        output || "<empty>"
+      }`,
+    );
+  }
+}
+
+function readDarwinSipStatus(runSync) {
+  const result = runSync("csrutil", ["status"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (result.error) {
+    return { enabled: true, raw: `<csrutil error: ${result.error.message}>` };
+  }
+  const raw = `${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim();
+  const disabled = /System Integrity Protection status:\s*disabled/i.test(raw);
+  return { enabled: !disabled, raw: raw || `<exit ${result.status}>` };
+}
+
+function assertDarwinBundleEntitlements(appPath, { runSync, log }) {
+  const expectedBundles = [
+    {
+      label: `${EXECUTABLE_NAME}.app`,
+      bundlePath: appPath,
+      expectedKeys: ["com.apple.security.cs.allow-jit", "com.apple.security.device.audio-input"],
+    },
+    {
+      label: `${EXECUTABLE_NAME} Helper.app`,
+      bundlePath: getMacHelperBundlePath(appPath, ""),
+      expectedKeys: ["com.apple.security.cs.allow-jit"],
+    },
+    {
+      label: `${EXECUTABLE_NAME} Helper (GPU).app`,
+      bundlePath: getMacHelperBundlePath(appPath, " (GPU)"),
+      expectedKeys: ["com.apple.security.cs.allow-jit"],
+    },
+    {
+      label: `${EXECUTABLE_NAME} Helper (Renderer).app`,
+      bundlePath: getMacHelperBundlePath(appPath, " (Renderer)"),
+      expectedKeys: ["com.apple.security.cs.allow-jit"],
+    },
+    {
+      label: `${EXECUTABLE_NAME} Helper (Plugin).app`,
+      bundlePath: getMacHelperBundlePath(appPath, " (Plugin)"),
+      expectedKeys: [
+        "com.apple.security.cs.allow-jit",
+        "com.apple.security.cs.allow-unsigned-executable-memory",
+        "com.apple.security.cs.disable-library-validation",
+      ],
+    },
+  ];
+
+  for (const { label, bundlePath, expectedKeys } of expectedBundles) {
+    assertDarwinHardenedRuntimeFlag(bundlePath, label, runSync);
+    const actualKeys = readDarwinBundleEntitlements(bundlePath, runSync);
+    log(`Packaged desktop smoke: entitlements for ${label}: ${actualKeys.join(", ") || "<none>"}`);
+    assert.deepEqual(
+      actualKeys,
+      expectedKeys,
+      `Unexpected macOS entitlements on ${label} (${bundlePath})`,
+    );
+    if (label === `${EXECUTABLE_NAME} Helper (Plugin).app`) {
+      const forbiddenTccKey = actualKeys.find((key) => DARWIN_TCC_ENTITLEMENT_PATTERN.test(key));
+      if (forbiddenTccKey) {
+        throw new Error(`${label} must not carry macOS TCC entitlement ${forbiddenTccKey}`);
+      }
+    }
+  }
+}
+
+function runSyncChecked(runSync, command, args, options) {
+  const result = runSync(command, args, options);
+  if (result.error) {
+    throw result.error;
+  }
+  return result;
+}
+
+function assertDarwinAdhocAddonLibraryValidation(appPath, { runSync, arch, log, findAddon }) {
+  const pluginHelperExecutable = getMacHelperExecutablePath(appPath, " (Plugin)");
+  const genericHelperExecutable = getMacHelperExecutablePath(appPath, "");
+  assertExecutable(pluginHelperExecutable, "Packaged Plugin Helper executable");
+  assertExecutable(genericHelperExecutable, "Packaged generic Helper executable");
+
+  const bundledPtyAddon = findAddon(appPath, arch);
+  const addonTempDir = createTempDir("paseo-smoke-addon-");
+  try {
+    const tempAddonPath = path.join(addonTempDir, "pty.node");
+    fs.copyFileSync(bundledPtyAddon, tempAddonPath);
+
+    const adhocSign = runSyncChecked(
+      runSync,
+      "codesign",
+      ["--force", "--sign", "-", tempAddonPath],
+      { encoding: "utf8", timeout: 15_000 },
+    );
+    if (adhocSign.status !== 0) {
+      throw new Error(
+        `Ad-hoc codesign failed for ${tempAddonPath} (code ${adhocSign.status}): ${
+          adhocSign.stderr?.trim() || adhocSign.stdout?.trim() || "<empty>"
+        }`,
+      );
+    }
+
+    const dlopenScript =
+      'const mod = { exports: {} }; process.dlopen(mod, process.argv[1]); console.log(Object.keys(mod.exports).sort().join(","));';
+    const execOptions = {
+      encoding: "utf8",
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      timeout: 15_000,
+    };
+
+    const pluginLoad = runSyncChecked(
+      runSync,
+      pluginHelperExecutable,
+      ["-e", dlopenScript, tempAddonPath],
+      execOptions,
+    );
+    const pluginStdout = (pluginLoad.stdout ?? "").trim();
+    if (pluginLoad.status !== 0 || !pluginStdout.includes("fork")) {
+      throw new Error(
+        `Expected Helper (Plugin) to dlopen ad-hoc-signed addon ${tempAddonPath}, got code ${pluginLoad.status}.\nStdout:\n${
+          pluginStdout || "<empty>"
+        }\nStderr:\n${pluginLoad.stderr?.trim() || "<empty>"}`,
+      );
+    }
+    log(
+      `Packaged desktop smoke: Helper (Plugin) loaded ad-hoc-signed pty.node (exports: ${pluginStdout})`,
+    );
+
+    const sip = readDarwinSipStatus(runSync);
+    const genericLoad = runSyncChecked(
+      runSync,
+      genericHelperExecutable,
+      ["-e", dlopenScript, tempAddonPath],
+      execOptions,
+    );
+    const genericOutput = `${genericLoad.stderr ?? ""}\n${genericLoad.stdout ?? ""}`.trim();
+    const rejectedByLibraryValidation =
+      genericLoad.status !== 0 && DARWIN_LIBRARY_VALIDATION_ERROR_PATTERN.test(genericOutput);
+
+    if (rejectedByLibraryValidation) {
+      const rejectionSummary =
+        genericOutput.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
+      log(
+        `Packaged desktop smoke: generic Helper rejected ad-hoc-signed pty.node under Library Validation (code ${genericLoad.status}): ${rejectionSummary.slice(0, 300)}`,
+      );
+      return;
+    }
+
+    if (!sip.enabled && genericLoad.status === 0) {
+      log(
+        `Packaged desktop smoke: generic Helper loaded ad-hoc-signed pty.node because host SIP is disabled (${sip.raw}); Hardened Runtime flag and entitlements were verified via codesign`,
+      );
+      return;
+    }
+
+    throw new Error(
+      `Expected generic Helper to reject ad-hoc-signed addon ${tempAddonPath} under Library Validation (SIP status: ${sip.raw}), got code ${genericLoad.status}.\nOutput:\n${
+        genericOutput || "<empty>"
+      }`,
+    );
+  } finally {
+    fs.rmSync(addonTempDir, { recursive: true, force: true });
+  }
+}
+
+function assertDarwinSigningAndLibraryValidation(appPath, deps = {}) {
+  if ((deps.platform ?? process.platform) !== "darwin") {
+    return;
+  }
+
+  const runSync = deps.spawnSync ?? spawnSync;
+  const log = deps.log ?? console.log;
+  assertDarwinBundleEntitlements(appPath, { runSync, log });
+  assertDarwinAdhocAddonLibraryValidation(appPath, {
+    runSync,
+    arch: deps.arch ?? process.arch,
+    log,
+    findAddon: deps.findBundledDarwinPtyAddon ?? findBundledDarwinPtyAddon,
+  });
+}
+
+function assertDarwinProcessUsesPluginHelper({ appPath, pid, label }) {
   const mainExecutablePath = getMacMainExecutablePath(appPath);
+  const pluginHelperPath = getMacHelperExecutablePath(appPath, " (Plugin)");
   assertExecutable(mainExecutablePath, "Packaged app executable");
+  assertExecutable(pluginHelperPath, "Packaged Plugin Helper executable");
 
   const textExecutables = listDarwinTextExecutables(pid);
   if (textExecutables.includes(mainExecutablePath)) {
     throw new Error(
       `${label} PID ${pid} launched through the main app executable ${mainExecutablePath}.\nText executables:\n${textExecutables.join(
+        "\n",
+      )}`,
+    );
+  }
+  const expectedPaths = new Set([pluginHelperPath]);
+  try {
+    expectedPaths.add(fs.realpathSync(pluginHelperPath));
+  } catch {}
+  if (!textExecutables.some((entry) => expectedPaths.has(entry))) {
+    throw new Error(
+      `${label} PID ${pid} did not launch through Plugin Helper ${pluginHelperPath}.\nText executables:\n${textExecutables.join(
         "\n",
       )}`,
     );
@@ -302,14 +574,122 @@ function readIfExists(filePath) {
   return fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : null;
 }
 
-function formatLogs({ stdout, stderr, userData, daemonHome }) {
+function captureProcessList() {
+  if (process.platform === "win32") {
+    return null;
+  }
+
+  const result = spawnSync("ps", ["-axo", "pid,ppid,%cpu,%mem,rss,state,comm,args"], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (result.error) {
+    return `<ps error: ${result.error.message}>`;
+  }
+  if (result.status !== 0) {
+    return `<ps exited ${result.status}: ${result.stderr.trim() || "<empty>"}>`;
+  }
+  return result.stdout.trim();
+}
+
+function captureVmStat() {
+  if (process.platform !== "darwin") {
+    return null;
+  }
+
+  const result = spawnSync("vm_stat", [], {
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  if (result.error) {
+    return `<vm_stat error: ${result.error.message}>`;
+  }
+  if (result.status !== 0) {
+    return `<vm_stat exited ${result.status}: ${result.stderr.trim() || "<empty>"}>`;
+  }
+  return result.stdout.trim();
+}
+
+function extractPaseoElectronPids(processList) {
+  if (!processList) {
+    return [];
+  }
+
+  const pids = [];
+  for (const line of processList.split(/\r?\n/).slice(1)) {
+    if (!line.includes("Paseo.app/Contents/")) {
+      continue;
+    }
+    const match = line.trim().match(/^(\d+)\s+/);
+    if (match) {
+      pids.push(Number(match[1]));
+    }
+  }
+  return pids.slice(0, 6);
+}
+
+function captureDarwinSamples(artifactDir, processList) {
+  if (process.platform !== "darwin") {
+    return;
+  }
+
+  for (const pid of extractPaseoElectronPids(processList)) {
+    const result = spawnSync("sample", [String(pid), "1"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    const output = result.error
+      ? `<sample error for pid ${pid}: ${result.error.message}>`
+      : [result.stdout, result.stderr].filter(Boolean).join("\n");
+    fs.writeFileSync(path.join(artifactDir, `sample-${pid}.txt`), `${output}\n`);
+  }
+}
+
+function filterRelevantProcesses(processList) {
+  if (!processList) {
+    return null;
+  }
+
+  const lines = processList.split(/\r?\n/);
+  const header = lines[0] ?? "";
+  const matching = lines.slice(1).filter((line) => /paseo|node/i.test(line));
+  return [header, ...matching].filter(Boolean).join("\n") || "<none>";
+}
+
+function raceWithTimeout(promise, timeoutMs, label) {
+  // Prevent unhandled rejections if the inner promise rejects after the timeout wins.
+  promise.catch(() => undefined);
+  let timer = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  });
+}
+
+function formatLogs({
+  stdout,
+  stderr,
+  userData,
+  daemonHome,
+  processList = captureProcessList(),
+  vmStat = captureVmStat(),
+}) {
   const desktopLog = readIfExists(path.join(userData, "logs", "main.log"));
   const daemonLog = readIfExists(path.join(daemonHome, "daemon.log"));
+  const relevantProcesses = filterRelevantProcesses(processList);
   return [
     `App stdout:\n${stdout.join("").trim() || "<empty>"}`,
     `App stderr:\n${stderr.join("").trim() || "<empty>"}`,
     `Desktop log:\n${desktopLog?.trim() || "<missing>"}`,
     `Daemon log:\n${daemonLog?.trim() || "<missing>"}`,
+    `Live processes (paseo|node):\n${relevantProcesses || "<unavailable>"}`,
+    ...(vmStat !== null ? [`vm_stat:\n${vmStat}`] : []),
   ].join("\n\n");
 }
 
@@ -319,6 +699,8 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
     return;
   }
 
+  const processList = captureProcessList();
+  const vmStat = captureVmStat();
   fs.mkdirSync(artifactDir, { recursive: true });
   fs.writeFileSync(
     path.join(artifactDir, error ? "failure.txt" : "success.txt"),
@@ -328,10 +710,21 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
         stderr,
         userData,
         daemonHome,
+        processList,
+        vmStat,
       },
     )}\n`,
   );
 
+  if (processList !== null) {
+    fs.writeFileSync(path.join(artifactDir, "ps.txt"), `${processList}\n`);
+  }
+  if (vmStat !== null) {
+    fs.writeFileSync(path.join(artifactDir, "vm_stat.txt"), `${vmStat}\n`);
+  }
+  if (error) {
+    captureDarwinSamples(artifactDir, processList);
+  }
   const desktopLog = readIfExists(path.join(userData, "logs", "main.log"));
   if (desktopLog !== null) {
     fs.writeFileSync(path.join(artifactDir, "desktop-main.log"), desktopLog);
@@ -342,8 +735,8 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
   }
 
   if (page) {
-    const renderer = await page
-      .evaluate(() => ({
+    const renderer = await raceWithTimeout(
+      page.evaluate(() => ({
         url: window.location.href,
         title: document.title,
         rootChildCount: document.querySelector("#root")?.childElementCount ?? 0,
@@ -352,15 +745,19 @@ async function writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome,
           typeof window.paseoDesktop === "object" && window.paseoDesktop !== null
             ? Object.keys(window.paseoDesktop)
             : [],
-      }))
-      .catch((evaluationError) => ({ evaluationError: String(evaluationError) }));
+      })),
+      ARTIFACT_PAGE_TIMEOUT_MS,
+      "renderer artifact capture",
+    ).catch((evaluationError) => ({ evaluationError: String(evaluationError) }));
     fs.writeFileSync(
       path.join(artifactDir, "renderer.json"),
       `${JSON.stringify(renderer, null, 2)}\n`,
     );
-    await page
-      .screenshot({ path: path.join(artifactDir, "renderer.png"), fullPage: true })
-      .catch(() => undefined);
+    await raceWithTimeout(
+      page.screenshot({ path: path.join(artifactDir, "renderer.png"), fullPage: true }),
+      ARTIFACT_PAGE_TIMEOUT_MS,
+      "renderer screenshot capture",
+    ).catch(() => undefined);
   }
 }
 
@@ -505,50 +902,7 @@ async function assertPackagedRendererLoaded(page, deadline) {
   }
 }
 
-// Orca connects to an existing controller, so the packaged app must not boot a
-// daemon of its own on launch: the main-process default for manageBuiltInDaemon
-// is false (packages/desktop/src/settings/desktop-settings.ts). The built-in
-// daemon is a deliberate opt-in, so the smoke asserts that startup contract and
-// then drives the same enable flow the settings UI uses
-// (packages/app/src/desktop/daemon/daemon-management-toggle.ts).
-async function assertNoAutoStartedDaemon({ page, stdout, stderr, userData, daemonHome }) {
-  const status = await page.evaluate(() => window.paseoDesktop.invoke("desktop_daemon_status"));
-  if (status?.desktopManaged === true || status?.status === "running") {
-    throw new Error(
-      `Packaged renderer started a daemon on launch. Orca connects to an existing controller and must leave the built-in daemon opt-in. Status: ${JSON.stringify(status)}.\n${formatLogs(
-        { stdout, stderr, userData, daemonHome },
-      )}`,
-    );
-  }
-  return status;
-}
-
-async function enableDesktopManagedDaemon({ page, stdout, stderr, userData, daemonHome }) {
-  try {
-    const settings = await page.evaluate(() =>
-      window.paseoDesktop.invoke("patch_desktop_settings", {
-        daemon: { manageBuiltInDaemon: true },
-      }),
-    );
-    if (settings?.daemon?.manageBuiltInDaemon !== true) {
-      throw new Error(
-        `Enabling built-in daemon management did not persist. Settings: ${JSON.stringify(settings)}`,
-      );
-    }
-    return await page.evaluate(() => window.paseoDesktop.invoke("start_desktop_daemon"));
-  } catch (error) {
-    // The renderer's own startup path swallows start failures into its splash
-    // state, so an explicit failure here is the only place the reason survives.
-    throw new Error(
-      `Packaged renderer failed to enable and start its desktop-managed daemon: ${error}.\n${formatLogs(
-        { stdout, stderr, userData, daemonHome },
-      )}`,
-      { cause: error },
-    );
-  }
-}
-
-async function waitForDesktopManagedDaemon({
+async function waitForRendererStartedDaemon({
   page,
   daemonHome,
   listen,
@@ -559,10 +913,24 @@ async function waitForDesktopManagedDaemon({
 }) {
   let lastStatus = null;
   let lastError = null;
+  let loggedFirstOutcome = false;
+  let attempt = 0;
 
   while (Date.now() < deadline) {
+    attempt += 1;
+    const callTimeoutMs = Math.min(DAEMON_STATUS_CALL_TIMEOUT_MS, remainingTime(deadline));
     try {
-      lastStatus = await page.evaluate(() => window.paseoDesktop.invoke("desktop_daemon_status"));
+      lastStatus = await raceWithTimeout(
+        page.evaluate(() => window.paseoDesktop.invoke("desktop_daemon_status")),
+        callTimeoutMs,
+        "desktop_daemon_status",
+      );
+      if (!loggedFirstOutcome) {
+        loggedFirstOutcome = true;
+        console.log(
+          `Packaged desktop smoke: first desktop_daemon_status response (attempt ${attempt}): ${JSON.stringify(lastStatus)}`,
+        );
+      }
       if (
         lastStatus?.status === "running" &&
         lastStatus.desktopManaged === true &&
@@ -576,12 +944,20 @@ async function waitForDesktopManagedDaemon({
       }
     } catch (error) {
       lastError = error;
+      if (!loggedFirstOutcome || String(error).includes("timed out")) {
+        loggedFirstOutcome = true;
+        console.warn(
+          `Packaged desktop smoke: desktop_daemon_status attempt ${attempt} failed: ${error}`,
+        );
+      }
     }
-    await delay(250);
+    if (Date.now() < deadline) {
+      await delay(Math.min(250, remainingTime(deadline)));
+    }
   }
 
   throw new Error(
-    `Packaged renderer did not bring up its desktop-managed daemon after the built-in daemon was enabled. Last status: ${JSON.stringify(lastStatus)}. Last error: ${lastError}.\n${formatLogs({ stdout, stderr, userData, daemonHome })}`,
+    `Packaged renderer did not start its desktop-managed daemon. Last status: ${JSON.stringify(lastStatus)}. Last error: ${lastError}.\n${formatLogs({ stdout, stderr, userData, daemonHome })}`,
   );
 }
 
@@ -696,7 +1072,6 @@ async function smokeCliShim({ appPath, env }) {
 
 async function smokeColdCliDaemonStart({ appPath }) {
   const home = createTempDir("paseo-smoke-cli-daemon-home-");
-  assertTestHome(home, "the packaged CLI daemon smoke");
   const pidPath = path.join(home, "paseo.pid");
   const port = await reserveLocalTcpPort();
   const listen = `127.0.0.1:${port}`;
@@ -718,14 +1093,14 @@ async function smokeColdCliDaemonStart({ appPath }) {
     }
 
     if (process.platform === "darwin") {
-      assertDarwinProcessDoesNotUseMainAppExecutable({
+      assertDarwinProcessUsesPluginHelper({
         appPath,
         pid: pidInfo.pid,
         label: "Cold CLI daemon supervisor",
       });
       const childPids = await waitForChildPids(pidInfo.pid);
       for (const childPid of childPids) {
-        assertDarwinProcessDoesNotUseMainAppExecutable({
+        assertDarwinProcessUsesPluginHelper({
           appPath,
           pid: childPid,
           label: "Cold CLI daemon worker",
@@ -840,78 +1215,28 @@ async function stopCliDaemon({ appPath, env }) {
   });
 }
 
-// What the renderer was showing, bounded and printed to the job log. Reads only
-// the route and rendered accessible names: no command arguments, no process
-// environment, no daemon secrets.
-const RENDERER_STATE_TEXT_LIMIT = 600;
-const RENDERER_STATE_NAME_LIMIT = 25;
+async function expectPageDownKeepsWorkspaceAligned(page) {
+  const composer = page.getByRole("textbox", { name: "Message agent..." });
+  const newTab = page.getByRole("button", { name: "New tab", exact: true });
+  await composer.fill("Keep the workspace in place");
+  await composer.press("ArrowLeft");
+  const before = await newTab.boundingBox();
+  assert.ok(before, "Workspace tab controls are visible before Page Down");
 
-async function describeRendererState(page) {
-  try {
-    const state = await page.evaluate(
-      ({ textLimit, nameLimit }) => {
-        const root = document.querySelector("#root");
-        const named = Array.from(
-          document.querySelectorAll('[role="button"], button, [role="link"], a, [role="tab"]'),
-        )
-          .map((node) => node.getAttribute("aria-label") ?? node.textContent ?? "")
-          .map((label) => label.replace(/\s+/g, " ").trim().slice(0, 240))
-          .filter(Boolean);
-        return {
-          route: location.pathname,
-          rootText: (root?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, textLimit),
-          namedCount: named.length,
-          names: Array.from(new Set(named)).slice(0, nameLimit),
-        };
-      },
-      { textLimit: RENDERER_STATE_TEXT_LIMIT, nameLimit: RENDERER_STATE_NAME_LIMIT },
-    );
-    return [
-      `  route: ${state.route}`,
-      `  #root text (first ${RENDERER_STATE_TEXT_LIMIT}): ${state.rootText || "<empty>"}`,
-      `  clickable names (${state.namedCount} found, first ${RENDERER_STATE_NAME_LIMIT} distinct):`,
-      ...state.names.map((name) => `    - ${name}`),
-    ].join("\n");
-  } catch (error) {
-    return `  renderer state unavailable: ${error}`;
-  }
+  await composer.press("PageDown");
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+
+  const after = await newTab.boundingBox();
+  assert.ok(after, "Workspace tab controls are visible after Page Down");
+  assert.equal(after.x, before.x, "Page Down in the chat draft keeps the workspace aligned");
 }
 
-/**
- * Give the renderer a host before expecting it to show one.
- *
- * Enabling the built-in daemon persists the setting and starts the process; it does not add a
- * host to the app's registry. A packaged profile with no saved hosts therefore sits on the
- * welcome connection picker, which is correct product behaviour and is where this smoke was
- * stranded: it went straight from "daemon running" to "click a workspace row" with nothing in
- * between that could have produced a sidebar.
- *
- * Drive the real onboarding instead of seeding storage, so the step under test is the flow a
- * user actually performs on first launch.
- */
-async function connectRendererToLocalDaemon({ page, listen, deadline }) {
-  const separator = listen.lastIndexOf(":");
-  const host = listen.slice(0, separator);
-  const port = listen.slice(separator + 1);
-
-  // Already connected from an earlier step or a restored profile: nothing to onboard.
-  if (!new URL(page.url()).pathname.startsWith("/welcome")) return false;
-
-  // testIDs, not labels: welcome-screen.tsx renders this entry point and add-host-modal.tsx
-  // the form, and both are already the selectors the app's own e2e uses.
-  await page.getByTestId("welcome-direct-connection").click();
-  await page.getByTestId("direct-host-input").fill(host);
-  await page.getByTestId("direct-port-input").fill(port);
-  await page.getByTestId("direct-host-submit").click();
-  await page.waitForURL((url) => !url.pathname.startsWith("/welcome"), {
-    timeout: remainingTime(deadline),
-  });
-  console.log(`Packaged desktop smoke: renderer connected to ${listen} through the welcome flow`);
-  return true;
-}
-
-async function openSmokeWorkspace({ appPath, env, page, daemonHome, listen, deadline }) {
-  await connectRendererToLocalDaemon({ page, listen, deadline });
+async function openSmokeWorkspace({ appPath, env, page, daemonHome }) {
   const projectPath = path.join(daemonHome, "sandbox-smoke-project");
   fs.mkdirSync(projectPath);
   fs.writeFileSync(path.join(projectPath, "README.md"), "Packaged Linux sandbox smoke\n");
@@ -930,27 +1255,15 @@ async function openSmokeWorkspace({ appPath, env, page, daemonHome, listen, dead
     ],
     label: "Create packaged smoke workspace",
   });
-  // The sidebar row's accessible name is a comma-joined composite built by
-  // resolveSidebarWorkspaceAccessibilityLabel: project name, title, host badge,
-  // change request, service and status bucket. An exact match on the bare title
-  // can therefore never succeed. Require the title as a whole comma-separated
-  // segment instead, which still fails if the row is missing or mistitled and
-  // will not match a different workspace whose title merely contains this one.
-  //
-  // A correct locator is not enough on its own: if the renderer is not showing
-  // the workspace sidebar, no row exists to match and the click times out with
-  // nothing to say. Report where the renderer actually was, to the job log,
-  // because the artifact storage quota makes file-only diagnostics unavailable.
-  try {
-    await page.getByRole("button", { name: /(^|,\s)Sandbox smoke workspace(,|$)/ }).click();
-  } catch (error) {
-    console.log(`Packaged desktop smoke: renderer state when the workspace row was not clickable`);
-    console.log(await describeRendererState(page));
-    throw error;
-  }
+  // The fresh daemon had no projects at launch, so first-run setup is open over the sidebar.
+  await page.evaluate(() =>
+    localStorage.setItem("@paseo:onboarding", JSON.stringify({ completedAt: "1970-01-01" })),
+  );
+  await page.reload();
+  await page.getByRole("button", { name: "Sandbox smoke workspace", exact: true }).click();
   await page.waitForURL((url) => url.pathname.endsWith(`/workspace/${workspace.workspaceId}`));
   await page.getByRole("button", { name: "Agent", exact: true }).click();
-  await page.getByRole("textbox", { name: "Message agent..." }).click();
+  await expectPageDownKeepsWorkspaceAligned(page);
   console.log(`Packaged desktop smoke: renderer opened workspace ${workspace.workspaceId}`);
 }
 
@@ -989,7 +1302,7 @@ async function assertSandboxState({ browser, page, expectedSandbox, stdout, stde
   }
 }
 
-function assertLinuxDesktopIdentity(appPath, executableName = EXECUTABLE_NAME) {
+function assertLinuxDesktopIdentity(appPath) {
   if (process.platform === "linux") {
     assert.deepEqual(
       fs.readFileSync(path.join(appPath, "resources", "icon.png")),
@@ -999,9 +1312,9 @@ function assertLinuxDesktopIdentity(appPath, executableName = EXECUTABLE_NAME) {
     const metadata = JSON.parse(
       extractFile(path.join(appPath, "resources", "app.asar"), "package.json").toString(),
     );
-    if (metadata.desktopName !== `${executableName}.desktop`) {
+    if (metadata.desktopName !== `${EXECUTABLE_NAME}.desktop`) {
       throw new Error(
-        `Packaged Linux desktop identity ${JSON.stringify(metadata.desktopName)} does not match ${executableName}.desktop`,
+        `Packaged Linux desktop identity ${JSON.stringify(metadata.desktopName)} does not match ${EXECUTABLE_NAME}.desktop`,
       );
     }
   }
@@ -1009,13 +1322,13 @@ function assertLinuxDesktopIdentity(appPath, executableName = EXECUTABLE_NAME) {
 
 async function smokePackagedDesktopApp({
   appPath,
-  executableName = EXECUTABLE_NAME,
-  executablePath = getExecutablePath(appPath, executableName),
+  executablePath = getExecutablePath(appPath),
   launchArgs = [],
   expectedSandbox,
 }) {
   assertExecutable(executablePath, "Packaged app executable");
-  assertLinuxDesktopIdentity(appPath, executableName);
+  assertLinuxDesktopIdentity(appPath);
+  assertDarwinSigningAndLibraryValidation(appPath);
   await smokeColdCliDaemonStart({ appPath });
 
   const userData = createTempDir("paseo-smoke-user-data-");
@@ -1079,12 +1392,7 @@ async function smokePackagedDesktopApp({
     page = await waitForPackagedAppPage(browser, deadline);
     await assertPackagedRendererLoaded(page, deadline);
     console.log("Packaged desktop smoke: real app renderer and preload bridge loaded");
-    await assertNoAutoStartedDaemon({ page, stdout, stderr, userData, daemonHome });
-    console.log(
-      "Packaged desktop smoke: launch left the built-in daemon opt-in; enabling it through the real settings flow",
-    );
-    await enableDesktopManagedDaemon({ page, stdout, stderr, userData, daemonHome });
-    const status = await waitForDesktopManagedDaemon({
+    const status = await waitForRendererStartedDaemon({
       page,
       daemonHome,
       listen,
@@ -1100,12 +1408,12 @@ async function smokePackagedDesktopApp({
     await smokeCliTerminal({ appPath, env });
     if (expectedSandbox !== undefined) {
       await assertSandboxState({ browser, page, expectedSandbox, stdout, stderr });
-      await openSmokeWorkspace({ appPath, env, page, daemonHome, listen, deadline });
+      await openSmokeWorkspace({ appPath, env, page, daemonHome });
     }
     await writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome });
     await stopDaemonForCleanup();
     console.log(
-      `Packaged desktop smoke passed: real renderer and preload loaded; launch started no daemon; opt-in desktop-managed daemon pid ${status.pid}, listen ${status.listen}; CLI shim daemon status and terminal smoke succeeded`,
+      `Packaged desktop smoke passed: real renderer and preload loaded; renderer-started desktop daemon pid ${status.pid}, listen ${status.listen}; CLI shim daemon status and terminal smoke succeeded`,
     );
   } catch (error) {
     await writeSmokeArtifacts({ page, stdout, stderr, userData, daemonHome, error }).catch(
@@ -1135,6 +1443,7 @@ async function smokePackagedDesktopApp({
 }
 
 module.exports = {
+  assertDarwinSigningAndLibraryValidation,
   smokePackagedDesktopApp,
 };
 

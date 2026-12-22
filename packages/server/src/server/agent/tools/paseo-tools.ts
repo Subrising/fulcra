@@ -1,55 +1,80 @@
-import { noticePaused, NoticePausedError } from "../../notice-pause.js";
-import { hostLinksFor, type HostLinks } from "../../host-links.js";
-import { randomUUID } from "node:crypto";
-import { HostLinkSpawnSchema } from "../../host-link-contracts.js";
-import { noteDeliveredReport } from "../../lead-events.js";
-import { compactToolResult } from "./compact-result.js";
-import { NativeArtifactProduceInputSchema } from "@getpaseo/protocol/native-evidence";
+import type { ChangeRequestWatches } from "../change-request-watches/index.js";
+import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
-import type { FinishSubscriptions, FinishRegistration } from "../finish-subscriptions/index.js";
+import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
 import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
+import {
+  describeSubscribedUpdates,
+  TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
+} from "../agent-messages/guidance.js";
 import {
   createHostResolver,
-  HostOperationRejectedError,
   type HostOperation,
   type HostOperations,
   type ToolHosts,
 } from "../host-operations/index.js";
 import { AgentDirectory } from "../directory.js";
+import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { requireNativeReportOrigin, type NativeReportOrigin } from "../../report-origin.js";
 import { z } from "zod";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { HostDirectorySchema } from "@getpaseo/protocol/hosts";
+import { resolveWorkspaceIsolation } from "@getpaseo/protocol/workspace-isolation";
 import { ensureValidJson } from "../../json-utils.js";
+import { CompactUsageReportSchema, projectCompactUsageReport } from "./usage-projection.js";
+import type { TargetUsageReport } from "../../plugins/usage-sources/index.js";
+import { applyRecordPatch } from "../../record-patch.js";
 import type { Logger } from "pino";
 
 import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-types.js";
-import type { AgentManager } from "../agent-manager.js";
-import { ActiveTurnBehaviorSchema, AgentProfileSchema } from "@getpaseo/protocol/messages";
+import type { AgentManager, ManagedAgent } from "../agent-manager.js";
+import {
+  AgentActiveTurnBehaviorSchema,
+  AgentProfileSchema,
+  type DaemonPermission,
+} from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
+import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "../../tools-config.js";
+import {
+  BUILTIN_TOOL_METADATA,
+  isBuiltInToolGroup,
+  isToolAllowedInScope,
+  type BuiltInToolName,
+} from "./tool-metadata.js";
+import { featuresFromControls } from "@getpaseo/protocol/option-controls";
 import {
   AgentFeatureSchema,
   AgentPermissionRequestPayloadSchema,
-  AgentListItemPayloadSchema,
   AgentPermissionResponseSchema,
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
+import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
 import {
-  buildStoredAgentPayload,
-  selectAgentListItems,
-  toAgentPayload,
-} from "../agent-projections.js";
+  AgentDiscoveryItemSchema,
+  toAgentMcpListItem,
+  toWorkspaceMcpInspectPayload,
+  toWorkspaceMcpListItem,
+  WorkspaceDiscoveryItemSchema,
+  WorkspaceInspectPayloadSchema,
+} from "../discovery-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
-import type { AgentStorage } from "../agent-storage.js";
-import { AgentNotFoundError, ensureAgentLoaded } from "../agent-loading.js";
+import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
+import {
+  AgentNotFoundError,
+  ensureUnarchivedAgentLoaded,
+  loadAgentHistory,
+} from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
-  archiveByScope,
   killTerminalsForWorkspace,
   requireActiveWorkspaceForArchive,
   type ArchiveDependencies,
 } from "../../workspace-archive-service.js";
+import { createWorkspaceArchive, type WorkspaceArchive } from "../../workspace-archive/index.js";
 import { createAgentCommand } from "../create-agent/create.js";
+import { inheritWorkspaceBackground } from "../create-agent/intent.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
 import type { FirstAgentContext } from "../../messages.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
@@ -60,6 +85,7 @@ import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode
 import type { CreatePaseoWorktreeWorkflowFn } from "../../worktree-session.js";
 import { computeNextRunAt, validateScheduleCadence } from "../../schedule/cron.js";
 import {
+  InvalidScheduleIdError,
   ScheduleNotFoundError,
   ScheduleStateConflictError,
   type ScheduleService,
@@ -84,23 +110,7 @@ import {
   serializeSnapshotWithMetadata,
   toScheduleSummary,
 } from "../mcp-shared.js";
-import {
-  sendPromptToAgentAndWaitForStart,
-  type PromptDispatchDisposition,
-  sendPromptToAgent,
-  waitForAgentRunStartWithTimeout,
-  disarmFinishNotification,
-  armPromptFinishNotification,
-  SteerUnavailableError,
-} from "../agent-prompt.js";
-import { FINAL_INPUT_CHECK } from "../agent-sdk-types.js";
-import { reviewWork } from "../work-review.js";
-import {
-  recipientLimit,
-  queuedAgentMessagesFor,
-  queuedReceiverCheck,
-  loadQueuedReceiver,
-} from "../../queued-agent-messages.js";
+import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
@@ -111,11 +121,20 @@ import {
 } from "../lifecycle-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
-import type {
-  PersistedWorkspaceRecord,
-  ProjectRegistry,
-  WorkspaceRegistry,
+import {
+  type PersistedWorkspaceRecord,
+  type ProjectRegistry,
+  resolveProjectDisplayName,
+  resolveWorkspaceDisplayName,
+  type WorkspaceRegistry,
 } from "../../workspace-registry.js";
+import { checkoutFromPersistedWorkspacePlacement } from "../../workspace-registry-model.js";
+import {
+  projectWorkspaceDescriptorRecord,
+  resolveWorkspaceDescriptorName,
+  WorkspaceDirectory,
+} from "../../workspace-directory.js";
+import type { WorkspaceRuntimeStore } from "../../workspace-runtime-store/index.js";
 import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
 import {
@@ -135,15 +154,16 @@ import {
 } from "./types.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
-import { checkPromptLine, lineStoreOf } from "../../reporting-lines.js";
-import { noteAgentMessage, noteAgentMessageDelivered } from "../../agent-message-log.js";
+import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
-  nativeReportOrigin?: NativeReportOrigin;
-  serverId?: string;
-  hostLinks?: Pick<HostLinks, "spawnForAgent">;
+  resolveTargetUsageReports?: (
+    targets: { provider: string; model?: string }[],
+  ) => Promise<TargetUsageReport[][]>;
   agentMessages?: () => AgentMessageDelivery;
-  finishSubscriptions?: () => FinishSubscriptions;
+  changeRequestWatches?: ChangeRequestWatches;
+  agentSubscriptions?: () => AgentSubscriptions;
+  serverId?: string;
   hosts?: () => ToolHosts;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
@@ -155,30 +175,54 @@ export interface PaseoToolHostDependencies {
   github?: ForgeService;
   workspaceGitService?: Pick<
     WorkspaceGitService,
-    "getSnapshot" | "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees"
+    "listWorktrees" | "resolveRepoRoot" | "invalidateWorktrees" | "scheduleRefreshForCwd"
   >;
+  projectConfigStore: ArchiveDependencies["projectConfigStore"];
   findWorkspaceIdForCwd?: ArchiveDependencies["findWorkspaceIdForCwd"];
+  worktreeManagers?: ArchiveDependencies["worktreeManagers"];
+  workspaceArchiveOperations?: ArchiveDependencies["workspaceArchiveOperations"];
+  /** Centralized daemon WorkspaceArchive factory; when provided, skips re-assembling archive deps. */
+  createWorkspaceArchive?: (overrides?: Partial<ArchiveDependencies>) => WorkspaceArchive;
+  assertWorkspaceAutomationAllowed?: ArchiveDependencies["assertWorkspaceAutomationAllowed"];
+  isCheckoutUntrusted?: ArchiveDependencies["isCheckoutUntrusted"];
   listActiveWorkspaces?: ArchiveDependencies["listActiveWorkspaces"];
   archiveWorkspaceRecord?: ArchiveDependencies["archiveWorkspaceRecord"];
   emitWorkspaceUpdatesForWorkspaceIds?: ArchiveDependencies["emitWorkspaceUpdatesForWorkspaceIds"];
-  workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "list" | "upsert">;
+  workspaceRegistry?: Pick<WorkspaceRegistry, "get" | "listActive" | "upsert" | "update">;
   projectRegistry?: Pick<ProjectRegistry, "get" | "list">;
+  workspaceRuntimeStore?: WorkspaceRuntimeStore;
+  getArchivingAt?: (workspaceId: string) => string | null;
   createDirectoryWorkspace?: (
     cwd: string,
     title?: string | null,
     projectId?: string,
-    context?: { background?: boolean; callerWorkspaceId?: string },
+    context?: {
+      background?: boolean;
+      callerWorkspaceId?: string;
+      metadata?: Record<string, JsonValue>;
+    },
   ) => Promise<PersistedWorkspaceRecord>;
+  createManagedDirectoryWorkspace?: (input: {
+    workspaceId?: string;
+    title?: string | null;
+    metadata?: Record<string, JsonValue>;
+    background?: boolean;
+    callerWorkspaceId?: string;
+  }) => Promise<PersistedWorkspaceRecord>;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
+  lifecycle?: ArchiveDependencies["lifecycle"];
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: (
     cwd: string,
     firstAgentContext?: FirstAgentContext,
-    context?: { callerWorkspaceId?: string },
+    context?: { background?: boolean; callerWorkspaceId?: string },
   ) => Promise<string>;
+  toolsConfig?: ResolvedDaemonToolsConfig;
+  allowedPermissions?: ReadonlySet<DaemonPermission>;
+  // COMPAT(legacyBrowserToolsOption): added in v0.18.2, prefer toolsConfig.groups.browser.
   browserToolsEnabled?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
@@ -189,8 +233,6 @@ export interface PaseoToolHostDependencies {
    * Used for cwd/mode inheritance when agents spawn child agents.
    */
   callerAgentId?: string;
-  /** FU-349: false when the caller id came from an unverified request. Work tools then refuse. */
-  callerVerified?: boolean;
   /**
    * Optional resolver for session-bound speak handlers.
    * Used by hidden voice agents to narrate through daemon-managed TTS.
@@ -212,14 +254,30 @@ interface ProviderSummary {
   error?: string;
 }
 
+// MCP clients time out a silent tool call after 60 s, so progress goes out well inside that.
+const SPEAK_PROGRESS_INTERVAL_MS = 10_000;
+
+const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+const AGENT_ID_INPUT_SCHEMA = z
+  .string()
+  .describe("Full agent UUID or a unique ID prefix (for example, from list_agents or paseo ls).");
+
+function formatAmbiguousAgentMatches(ids: readonly string[]): string {
+  const preview = ids.slice(0, 5).join(", ");
+  return ids.length > 5 ? `${preview}, …` : preview;
+}
+
 const WorkspaceAutomationSummarySchema = z.object({
+  parentWorkspaceId: z.string().optional(),
   workspaceId: z.string(),
-  projectId: z.string(),
+  projectId: z.string().nullable(),
   cwd: z.string(),
-  isolation: z.enum(["local", "worktree"]),
+  isolation: z.enum(["local", "worktree", "managed"]),
   kind: z.enum(["directory", "local_checkout", "worktree"]),
   title: z.string().nullable(),
   background: z.boolean().optional(),
+  metadata: z.record(z.string(), z.unknown()),
 });
 
 function toWorkspaceAutomationSummary(workspace: PersistedWorkspaceRecord) {
@@ -227,11 +285,44 @@ function toWorkspaceAutomationSummary(workspace: PersistedWorkspaceRecord) {
     workspaceId: workspace.workspaceId,
     projectId: workspace.projectId,
     cwd: workspace.cwd,
-    isolation: workspace.kind === "worktree" ? ("worktree" as const) : ("local" as const),
+    isolation: resolveWorkspaceIsolation({
+      workspaceKind: workspace.kind,
+      projectId: workspace.projectId,
+      isPaseoOwnedDirectory: workspace.isPaseoOwnedDirectory,
+    }),
     kind: workspace.kind,
     title: workspace.title,
     background: workspace.background,
+    parentWorkspaceId: workspace.parentWorkspaceId,
+    metadata: workspace.metadata ?? {},
   };
+}
+
+function validateWorkspaceMetadataPatch(
+  metadata: Record<string, unknown>,
+): Record<string, JsonValue> {
+  try {
+    const serialized = JSON.stringify(metadata, (_key, value) => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new PaseoToolInputError("Invalid metadata value: numbers must be finite");
+      }
+      if (
+        value === undefined ||
+        typeof value === "function" ||
+        typeof value === "symbol" ||
+        typeof value === "bigint"
+      ) {
+        throw new PaseoToolInputError("Invalid metadata value: values must be JSON-serializable");
+      }
+      return value;
+    });
+    return JSON.parse(serialized) as Record<string, JsonValue>;
+  } catch (error) {
+    if (error instanceof PaseoToolInputError) throw error;
+    throw new PaseoToolInputError(
+      `Invalid metadata value: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 type WorkspaceWorktreeMode = "branch-off" | "checkout-branch" | "checkout-pr";
@@ -422,6 +513,7 @@ interface ScheduleUpdateToolInput {
   model?: string | null;
   mode?: string | null;
   cwd?: string;
+  archiveOnFinish?: boolean;
   expiresIn?: string;
   clearExpires?: boolean;
 }
@@ -555,6 +647,7 @@ function buildScheduleUpdateInput(input: ScheduleUpdateToolInput): UpdateSchedul
     ...(providerModelPatch.model !== undefined ? { model: providerModelPatch.model } : {}),
     ...(input.mode !== undefined ? { modeId: input.mode } : {}),
     ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(input.archiveOnFinish !== undefined ? { archiveOnFinish: input.archiveOnFinish } : {}),
   };
 
   return {
@@ -657,13 +750,19 @@ function createToolCatalog(
     providerSnapshotManager,
     daemonConfigStore,
     callerAgentId,
-    callerVerified = true,
     resolveSpeakHandler,
     resolveCallerContext,
     logger,
   } = options;
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
   const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
+  const callerPolicy = createAgentCallerPolicy({
+    callerAgentId,
+    serverId: options.serverId,
+    agentManager,
+    agentStorage,
+    providerSnapshotManager,
+  });
 
   const parseToolInput = async (tool: PaseoToolDefinition, input: unknown): Promise<unknown> => {
     const inputSchema = tool.inputSchema;
@@ -683,48 +782,124 @@ function createToolCatalog(
     return result.data;
   };
 
-  function finishSubscriptions(): FinishSubscriptions {
-    if (!options.finishSubscriptions) throw new Error("Finish subscriptions are not configured");
-    return options.finishSubscriptions();
+  function agentMessages(): AgentMessageDelivery {
+    if (!options.agentMessages) throw new Error("Agent message delivery is not configured");
+    return options.agentMessages();
   }
-  async function prepareRemoteNotification(
-    name: string,
-    destination: string | undefined,
-    input: Record<string, unknown>,
-  ): Promise<FinishRegistration | undefined> {
-    if (
-      name !== "send_agent_prompt" ||
-      destination === options.serverId ||
-      !callerAgentId ||
-      input.notifyOnFinish === false
-    )
-      return undefined;
-    return finishSubscriptions().register(
-      { childAgentId: input.agentId as string, callerAgentId, serverId: destination },
-      true,
+  function agentSubscriptions(): AgentSubscriptions {
+    if (!options.agentSubscriptions) throw new Error("Agent subscriptions are not configured");
+    return options.agentSubscriptions();
+  }
+  /** Settings apply to a running session, so a stored agent is resumed first, as the app does. */
+  async function loadAgentForSettings(agentId: string): Promise<void> {
+    // Reject first, like the app's settings path: a call that waits out a provider switch would
+    // otherwise land on the replacement provider's session.
+    agentManager.assertSettingsMutationAllowedDuringSwitch(agentId);
+    await ensureUnarchivedAgentLoaded(agentId, {
+      agentManager,
+      agentStorage,
+      logger: childLogger,
+    });
+  }
+  async function resolveToolAgentId(requestedId: string): Promise<string> {
+    const trimmed = requestedId.trim();
+    if (!trimmed) {
+      throw new PaseoToolInputError("Agent ID cannot be empty");
+    }
+
+    const liveAgents = agentManager.listAgents();
+    const liveExact = liveAgents.find((agent) => !agent.internal && agent.id === trimmed);
+    if (liveExact) {
+      return liveExact.id;
+    }
+
+    const storedRecords = await agentStorage.listActive({ includeArchived: true });
+    const knownIds = new Set<string>();
+    for (const agent of liveAgents) {
+      if (!agent.internal) {
+        knownIds.add(agent.id);
+      }
+    }
+    for (const record of storedRecords) {
+      if (!record.internal) {
+        knownIds.add(record.id);
+      }
+    }
+
+    if (knownIds.has(trimmed)) {
+      return trimmed;
+    }
+
+    const normalized = trimmed.toLowerCase();
+    if (FULL_AGENT_UUID_PATTERN.test(trimmed)) {
+      for (const id of knownIds) {
+        if (id.toLowerCase() === normalized) {
+          return id;
+        }
+      }
+      return trimmed;
+    }
+
+    const prefixMatches = Array.from(knownIds).filter((id) =>
+      id.toLowerCase().startsWith(normalized),
     );
+    if (prefixMatches.length === 1 && prefixMatches[0]) {
+      return prefixMatches[0];
+    }
+    if (prefixMatches.length > 1) {
+      throw new PaseoToolInputError(
+        `Agent ID prefix "${trimmed}" is ambiguous (${formatAmbiguousAgentMatches(prefixMatches)}). Pass a longer prefix or the full agent UUID.`,
+      );
+    }
+
+    return trimmed;
   }
+
+  const subscribedCreateGuidance = (callerCanSteer: boolean) =>
+    `You have a durable subscription to this agent and will be notified when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)} Call unsubscribe_agent to stop receiving updates.`;
+  const UNSUBSCRIBED_CREATE_GUIDANCE =
+    "Creation acknowledged. You are not subscribed to this agent; call subscribe_agent if you want lifecycle updates, or check with get_agent_status/get_agent_activity.";
+  const TOP_LEVEL_CREATE_GUIDANCE =
+    "Creation acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+
+  function createAgentGuidance(subscribed: boolean): string {
+    if (!callerAgentId) return TOP_LEVEL_CREATE_GUIDANCE;
+    return subscribed
+      ? subscribedCreateGuidance(agentManager.canSteer(callerAgentId))
+      : UNSUBSCRIBED_CREATE_GUIDANCE;
+  }
+
   async function registerRemoteCreation(
     name: string,
     destination: string | undefined,
     input: Record<string, unknown>,
     response: PaseoToolResult,
-  ): Promise<void> {
-    if (
-      name !== "create_agent" ||
-      destination === options.serverId ||
-      !callerAgentId ||
-      input.notifyOnFinish === false ||
-      response.isError
-    )
-      return;
-    const childAgentId = (response.structuredContent as { agentId: string }).agentId;
-    await finishSubscriptions().register({
-      childAgentId,
-      callerAgentId,
-      serverId: destination,
-      requireParentOwnership: true,
-    });
+  ): Promise<{ detached: boolean; subscribed: boolean; guidance: string } | undefined> {
+    if (name !== "create_agent" || destination === options.serverId || response.isError) {
+      return undefined;
+    }
+    const detached = input.detached === true;
+    const shouldSubscribe = Boolean(
+      callerAgentId && (input.subscribe === undefined ? !detached : input.subscribe === true),
+    );
+    if (shouldSubscribe && callerAgentId) {
+      const targetAgentId = (response.structuredContent as { agentId: string }).agentId;
+      const hasInitialPrompt =
+        typeof input.initialPrompt === "string" && input.initialPrompt.trim().length > 0;
+      await agentSubscriptions().subscribe({
+        subscriberAgentId: callerAgentId,
+        targetAgentId,
+        targetServerId: destination,
+        boundToParent: !detached,
+        initiallyActive: hasInitialPrompt,
+        awaitingInitialRun: hasInitialPrompt,
+      });
+    }
+    return {
+      detached,
+      subscribed: shouldSubscribe,
+      guidance: createAgentGuidance(shouldSubscribe),
+    };
   }
   const localHostOperations = new Map<string, HostOperation>();
   const tools = new Map<string, PaseoToolDefinition>();
@@ -733,6 +908,8 @@ function createToolCatalog(
     ["create_agent", "createAgent"],
     ["create_workspace", "createWorkspace"],
     ["list_workspaces", "listWorkspaces"],
+    ["inspect_workspace", "inspectWorkspace"],
+    ["update_workspace", "updateWorkspace"],
     ["send_agent_prompt", "sendPrompt"],
     ["get_agent_status", "getStatus"],
     ["get_agent_activity", "getActivity"],
@@ -741,6 +918,8 @@ function createToolCatalog(
   const hostResolver = createHostResolver({
     serverId: options.serverId ?? "self",
     callerAgentId,
+    caller: () => resolveCallerAgent(),
+    callerPolicy,
     lockedCwd: callerContext?.lockedCwd,
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
@@ -751,19 +930,41 @@ function createToolCatalog(
       createWorkspace: (args, context) =>
         localHostOperations.get("create_workspace")!(args, context),
       listWorkspaces: (args, context) => localHostOperations.get("list_workspaces")!(args, context),
+      inspectWorkspace: (args, context) =>
+        localHostOperations.get("inspect_workspace")!(args, context),
+      updateWorkspace: (args, context) =>
+        localHostOperations.get("update_workspace")!(args, context),
       sendPrompt: (args, context) => localHostOperations.get("send_agent_prompt")!(args, context),
       getStatus: (args, context) => localHostOperations.get("get_agent_status")!(args, context),
       getActivity: (args, context) => localHostOperations.get("get_agent_activity")!(args, context),
       listAgents: (args, context) => localHostOperations.get("list_agents")!(args, context),
     },
   });
+  const toolsConfig: ResolvedDaemonToolsConfig = options.toolsConfig ?? {
+    enabled: true,
+    groups: normalizeDaemonToolGroups(undefined, options.browserToolsEnabled),
+  };
   const registerTool = (
-    name: string,
+    name: BuiltInToolName,
     config: PaseoToolConfig,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Tool handlers are schema-validated at registration boundaries.
     handler: (input: any, context: PaseoToolExecutionContext) => Promise<PaseoToolResult>,
   ) => {
     builtinNames.add(name);
+    const metadata = BUILTIN_TOOL_METADATA[name];
+    if (!isToolAllowedInScope(metadata.scope, scope)) {
+      return;
+    }
+    // Voice mode delivers `speak` on its own, whether or not agent tools are enabled.
+    if (scope === "agent" && !toolsConfig.enabled && metadata.group !== "voice") {
+      return;
+    }
+    if (isBuiltInToolGroup(metadata.group) && !toolsConfig.groups[metadata.group]) {
+      return;
+    }
+    if (options.allowedPermissions && !options.allowedPermissions.has(metadata.permission)) {
+      return;
+    }
     if (!isPaseoToolEnabled(options.paseoToolPolicy, name)) {
       return;
     }
@@ -785,34 +986,37 @@ function createToolCatalog(
             ? original.extend(selector)
             : { ...(original as z.ZodRawShape), ...selector },
       };
-      const localHandler = handler;
-      handler = async (args, context) => {
-        const { serverId, ...input } = args;
-        // Fulcra: a create with hostLink grant identifiers goes through the Fulcra host link.
-        if (name === "create_agent" && input.hostLink !== undefined)
-          return localHandler(args, context);
+      handler = async ({ serverId, ...input }, context) => {
         const destination = serverId ?? options.serverId;
-        const remoteNotification = await prepareRemoteNotification(name, destination, input);
+        const operationContext =
+          name === "send_agent_prompt" && destination !== options.serverId && callerAgentId
+            ? {
+                ...context,
+                remoteCaller: {
+                  canSteer: agentManager.canSteer(callerAgentId),
+                  isSubscribed: (resolvedAgentId: string) =>
+                    options.agentSubscriptions?.().isSubscribed({
+                      subscriberAgentId: callerAgentId,
+                      targetAgentId: resolvedAgentId,
+                      targetServerId: destination,
+                    }) ?? false,
+                },
+              }
+            : context;
         try {
           const response = await hostResolver.use(serverId, (host) =>
-            host[operation](input, context),
+            host[operation](input, operationContext),
           );
-          if (response.isError) await remoteNotification?.reject();
-          else remoteNotification?.accept();
-          await registerRemoteCreation(name, destination, input, response);
+          const remoteCreateMeta = await registerRemoteCreation(name, destination, input, response);
           return {
             ...response,
             structuredContent: {
               ...(response.structuredContent as object),
+              ...remoteCreateMeta,
               ...(destination ? { serverId: destination } : {}),
             },
           };
         } catch (error) {
-          // A lost response does not establish whether the remote daemon admitted the prompt.
-          // Reconcile the child rather than silently dropping notification intent.
-          if (error instanceof PaseoToolInputError || error instanceof HostOperationRejectedError)
-            await remoteNotification?.reject();
-          else remoteNotification?.accept();
           if (!options.serverId) throw error;
           const failure = {
             serverId: destination,
@@ -828,70 +1032,18 @@ function createToolCatalog(
         }
       };
     }
-    const compact = [
-      "list_agents",
-      "get_agent_status",
-      "get_agent_activity",
-      "schedule_logs",
-      "inspect_provider",
-    ].includes(name);
-    const fullResultField = {
-      fullResult: z
-        .boolean()
-        .optional()
-        .describe("Return the full result. Default results show counts and errors."),
-    };
-    let inputSchema = config.inputSchema;
-    if (compact) {
-      inputSchema =
-        config.inputSchema instanceof z.ZodObject
-          ? config.inputSchema.extend(fullResultField)
-          : z.object({ ...(config.inputSchema as z.ZodRawShape), ...fullResultField });
-    }
     tools.set(name, {
       name,
       title: config.title,
       description: config.description ?? name,
-      inputSchema,
+      group: metadata.group,
+      scope: metadata.scope,
+      permission: metadata.permission,
+      inputSchema: config.inputSchema,
       outputSchema: config.outputSchema,
-      handler: ((input, context) =>
-        agentManager.withAgentCaller(
-          callerAgentId,
-          () =>
-            agentManager.trustedPlugins.agentInput(() => {
-              if (options.nativeReportOrigin) requireNativeReportOrigin(options.nativeReportOrigin);
-              if (!compact) return handler(input, context);
-              const { fullResult, ...args } = z.record(z.string(), z.unknown()).parse(input);
-              return handler({ ...args, fullResult }, context).then((result) =>
-                compactToolResult(result, fullResult === true),
-              );
-            }),
-          callerAgentId
-            ? agentManager.injectionLabelCallerValidator(callerAgentId, options.nativeReportOrigin)
-            : undefined,
-        )) as PaseoToolDefinition["handler"],
+      handler: handler as PaseoToolDefinition["handler"],
     });
   };
-  if (options.nativeReportOrigin)
-    registerTool(
-      "produce_artifact",
-      {
-        title: "Produce managed artifact",
-        description:
-          "Create a bounded declared text output in private host storage. Requires explicit owner tool opt-in; never imports a file path.",
-        inputSchema: NativeArtifactProduceInputSchema,
-      },
-      async (_input, context) => {
-        if (!context.nativeArtifactInvocation)
-          throw new Error("Private native artifact invocation required");
-        const result = await agentManager.produceManagedArtifact(context.nativeArtifactInvocation);
-        return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
-          structuredContent: result,
-        };
-      },
-    );
-
   const toCatalog = (): PaseoToolCatalog => ({
     tools,
     getTool(name: string): PaseoToolDefinition | undefined {
@@ -902,22 +1054,9 @@ function createToolCatalog(
       input: unknown,
       context: PaseoToolExecutionContext = {},
     ): Promise<PaseoToolResult> {
-      if (options.nativeReportOrigin) requireNativeReportOrigin(options.nativeReportOrigin);
       const tool = tools.get(name);
       if (!tool) {
-        throw new PaseoToolInputError(`Fulcra tool not found: ${name}`);
-      }
-      if (name === "produce_artifact") {
-        if (!options.nativeReportOrigin)
-          throw new Error("Authenticated native producing origin required");
-        // Never accept an injected context capability. Capture exact original runtime before parse awaits.
-        const nativeArtifactInvocation = agentManager.captureManagedArtifactInvocation(
-          options.nativeReportOrigin,
-          input,
-          context.signal,
-        );
-        const parsed = await parseToolInput(tool, input);
-        return tool.handler(parsed, { signal: context.signal, nativeArtifactInvocation });
+        throw new PaseoToolInputError(`Paseo tool not found: ${name}`);
       }
       return tool.handler(await parseToolInput(tool, input), context);
     },
@@ -956,6 +1095,29 @@ function createToolCatalog(
     return parentAgent;
   };
 
+  const workspaceBackgroundIntent = (background: boolean | undefined) => {
+    const caller = resolveCallerAgent();
+    return {
+      background: inheritWorkspaceBackground(background, caller),
+      callerWorkspaceId: caller?.workspaceId,
+    };
+  };
+
+  const resolveCreateAgentConfig = (
+    selectedProvider: string,
+    rawSystemPrompt?: string,
+  ): Partial<AgentSessionConfig> | undefined => {
+    const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
+    const systemPrompt = rawSystemPrompt?.trim();
+    if (!inheritedConfig && !systemPrompt) {
+      return undefined;
+    }
+    return {
+      ...inheritedConfig,
+      ...(systemPrompt ? { systemPrompt } : {}),
+    };
+  };
+
   const resolveInheritedProviderConfig = (
     selectedProvider: string,
   ): Pick<AgentSessionConfig, "providerOptions"> | undefined => {
@@ -963,13 +1125,7 @@ function createToolCatalog(
     if (callerAgent?.provider !== selectedProvider || !callerAgent.config?.providerOptions) {
       return undefined;
     }
-    // FIX-8 W3: never the mode-derived pins; the child's own mode (and its restriction-class rule) decides them.
-    const {
-      approval_policy: _approval,
-      sandbox_mode: _sandbox,
-      ...inherited
-    } = callerAgent.config.providerOptions;
-    return Object.keys(inherited).length ? { providerOptions: inherited } : undefined;
+    return { providerOptions: callerAgent.config.providerOptions };
   };
 
   const resolveScopedCwd = (requestedCwd?: string, opts?: { required?: boolean }): string => {
@@ -1041,9 +1197,6 @@ function createToolCatalog(
       ...(callerAgent.provider === resolvedProvider && callerAgent.config.providerOptions
         ? { providerOptions: callerAgent.config.providerOptions }
         : {}),
-      ...(callerAgent.config.featureValues
-        ? { featureValues: callerAgent.config.featureValues }
-        : {}),
       ...(callerAgent.config.systemPrompt ? { systemPrompt: callerAgent.config.systemPrompt } : {}),
       ...(callerAgent.config.mcpServers ? { mcpServers: callerAgent.config.mcpServers } : {}),
     };
@@ -1084,7 +1237,10 @@ function createToolCatalog(
     provider?: string;
     cwd?: string;
     isolation?: "local" | "worktree";
+    archiveOnFinish?: boolean;
   }) => {
+    const archiveOnFinish =
+      params?.archiveOnFinish === undefined ? {} : { archiveOnFinish: params.archiveOnFinish };
     const callerAgent = resolveCallerAgent();
     if (callerAgent) {
       return {
@@ -1092,6 +1248,7 @@ function createToolCatalog(
         config: {
           ...buildCallerAgentScheduleConfig(callerAgent, params),
           ...(params?.isolation ? { isolation: params.isolation } : {}),
+          ...archiveOnFinish,
         },
       };
     }
@@ -1111,6 +1268,7 @@ function createToolCatalog(
         cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : process.cwd(),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(params?.isolation ? { isolation: params.isolation } : {}),
+        ...archiveOnFinish,
       },
     };
   };
@@ -1123,7 +1281,7 @@ function createToolCatalog(
     try {
       schedule = await scheduleService.inspect(id);
     } catch (error) {
-      if (error instanceof ScheduleNotFoundError) {
+      if (error instanceof ScheduleNotFoundError || error instanceof InvalidScheduleIdError) {
         throw new PaseoToolInputError(error.message);
       }
       throw error;
@@ -1140,7 +1298,7 @@ function createToolCatalog(
     try {
       return await action();
     } catch (error) {
-      if (error instanceof ScheduleStateConflictError) {
+      if (error instanceof ScheduleStateConflictError || error instanceof InvalidScheduleIdError) {
         throw new PaseoToolInputError(error.message);
       }
       throw error;
@@ -1157,6 +1315,24 @@ function createToolCatalog(
     }
     return schedule;
   }
+  const ProviderModelInputSchema = AgentProviderEnum.trim()
+    .refine((value) => value.includes("/"), {
+      message: "provider must be provider/model, for example codex/gpt-5.4",
+    })
+    .refine(
+      (value) => {
+        if (!value.includes("/")) {
+          return true;
+        }
+        try {
+          resolveRequiredProviderModel(value);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { message: "provider must be provider/model, for example codex/gpt-5.4" },
+    );
   const ProviderOrProviderModelInputSchema = AgentProviderEnum.trim()
     .min(1, "provider is required")
     .refine(
@@ -1181,6 +1357,10 @@ function createToolCatalog(
         .record(z.string(), z.unknown())
         .optional()
         .describe("Provider-specific feature values, for example { fast_mode: true } for Codex."),
+      systemPrompt: z
+        .string()
+        .optional()
+        .describe("Optional system prompt applied to the new agent."),
     })
     .strict();
   const UpdateAgentSettingsInputSchema = z
@@ -1256,54 +1436,17 @@ function createToolCatalog(
       .strict()
       .describe("Create a new workspace for the agent."),
   ]);
-  const remotePlacementFields = {
-    serverId: z
-      .string()
-      .min(1)
-      .optional()
-      .describe("Destination host ID. Omit for local creation."),
-    hostLink: HostLinkSpawnSchema.pick({
-      messageId: true,
-      issuedAt: true,
-      workload: true,
-      workspace: true,
-      profile: true,
-    })
-      .optional()
-      .describe(
-        "Remote grant identifiers and retained request UUID. The source sets and retains issuedAt. Remote finish notices default to enabled.",
-      ),
-  };
-  const remoteCreateAgentArgsSchema = z
-    .object({
-      ...remotePlacementFields,
-      serverId: z.string().min(1),
-      hostLink: remotePlacementFields.hostLink.unwrap(),
-      provider: ProviderOrProviderModelInputSchema,
-      title: z.string().trim().min(1).max(60),
-      initialPrompt: z.string().trim().min(1),
-      notifyOnFinish: z.boolean().optional().default(Boolean(callerAgentId)),
-      settings: z.object({ modeId: z.string().optional() }).strict().optional(),
-    })
-    .strict();
   const commonCreateAgentFields = {
-    ...remotePlacementFields,
     title: z
       .string()
       .trim()
       .min(1, "Title is required")
       .max(60, "Title must be 60 characters or fewer")
       .describe("Short descriptive title (<= 60 chars) summarizing the agent's focus."),
-    // Update-7 W3: a bare provider leaves the model to the role default (the agent.create hook).
-    provider: ProviderOrProviderModelInputSchema.describe(
-      "Provider, or provider/model to choose the model (for example claude or codex/gpt-6.1-sol). A bare provider uses the role default model.",
+    provider: ProviderModelInputSchema.describe(
+      "Required provider/model pair, for example codex/gpt-5.4.",
     ),
-    labels: z
-      .record(z.string(), z.string())
-      .optional()
-      .describe(
-        'Labels to set on the agent. For full-access Codex jobs, computerUse.allowApps accepts a JSON array of exact app names, for example ["VRoid Studio","Simulator"]. The app list is fixed at job creation.',
-      ),
+    labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
     settings: CreateAgentSettingsInputSchema.optional().describe(
       "Initial runtime settings for the new agent.",
     ),
@@ -1312,6 +1455,12 @@ function createToolCatalog(
       .trim()
       .min(1, "initialPrompt is required")
       .describe("Required first task to run immediately after creation."),
+    background: z
+      .boolean()
+      .optional()
+      .describe(
+        "Hide the agent from the UI. Inherits your visibility when omitted. Omit unless the user asks for a specific value.",
+      ),
   };
   const legacyCreateAgentPlacementFields = {
     relationship: AgentRelationshipInputSchema.describe(
@@ -1333,34 +1482,46 @@ function createToolCatalog(
   };
   const agentToAgentInputSchema = {
     ...canonicalCreateAgentFields,
-    notifyOnFinish: z
-      .boolean()
-      .optional()
-      .default(true)
-      .describe(
-        "Get notified when the created agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
-      ),
-  };
-  const canonicalTopLevelInputSchema = {
-    ...canonicalCreateAgentFields,
-    notifyOnFinish: z
+    detached: z
       .boolean()
       .optional()
       .default(false)
       .describe(
-        "Agent-scoped only: get notified when the created agent finishes, errors, or needs permission.",
+        "Create an independent agent with no parent link, UI nesting, or archive cascade. Defaults to false (attached subagent). Setting true flips the default for subscribe to false.",
+      ),
+    subscribe: z
+      .boolean()
+      .optional()
+      .describe(
+        "Create a durable subscription to receive updates when this agent settles (idle with no active work or PR watches), errors, needs input, or closes while active. Defaults to true for attached subagents and false when detached.",
+      ),
+  };
+  const canonicalTopLevelInputSchema = {
+    ...canonicalCreateAgentFields,
+    detached: z
+      .boolean()
+      .optional()
+      .describe("Agent-scoped only: create an independent agent with no parent link."),
+    subscribe: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "Agent-scoped only: create a durable subscription for lifecycle updates from the created agent.",
       ),
   };
   const legacyAgentToAgentInputSchema = {
     ...commonCreateAgentFields,
     ...legacyCreateAgentPlacementFields,
-    notifyOnFinish: agentToAgentInputSchema.notifyOnFinish,
+    detached: agentToAgentInputSchema.detached.optional(),
+    subscribe: agentToAgentInputSchema.subscribe,
   };
   const legacyTopLevelCreateAgentInputSchema = {
     ...commonCreateAgentFields,
     relationship: legacyCreateAgentPlacementFields.relationship.optional(),
     workspace: legacyCreateAgentPlacementFields.workspace.optional(),
-    notifyOnFinish: canonicalTopLevelInputSchema.notifyOnFinish,
+    detached: canonicalTopLevelInputSchema.detached,
+    subscribe: canonicalTopLevelInputSchema.subscribe,
     cwd: z
       .string()
       .optional()
@@ -1385,32 +1546,21 @@ function createToolCatalog(
     .object(legacyTopLevelCreateAgentInputSchema)
     .strict();
   const commonSendAgentPromptInputSchema = {
-    activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
-      'How to send into a running turn: "steer" joins it, falling back to interrupt when unavailable; "interrupt" replaces it. Defaults to steer for agent callers and interrupt otherwise.',
-    ),
-    agentId: z.string(),
+    agentId: AGENT_ID_INPUT_SCHEMA,
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
-    notifyOnFinish: z
-      .boolean()
-      .optional()
-      .default(true)
-      .describe(
-        "Get notified when the prompted agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
-      ),
+    activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
+      'Default "steer": the message joins the running turn, or waits until the turn ends if the provider cannot steer. "queue": the message waits until the running turn ends. "interrupt": the running turn stops and a new turn starts with the message. A steer or interrupt carries earlier agent-queued messages ahead of it (never human-queued items), in order.',
+    ),
   };
   const topLevelSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
-    notifyOnFinish: z
-      .boolean()
-      .optional()
-      .default(false)
-      .describe(
-        "Agent-scoped only: get notified when the prompted agent finishes, errors, or needs permission.",
-      ),
+    activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional().describe(
+      'Default "interrupt": the running turn stops and a new turn starts with the prompt. "steer": the prompt joins the running turn; a provider that cannot steer interrupts the turn instead. "queue": ordinary prompts wait for the running turn to end. Some provider commands can run alongside an active turn.',
+    ),
   };
   const sendAgentPromptInputSchema =
     scope === "agent" ? agentToAgentSendAgentPromptInputSchema : topLevelSendAgentPromptInputSchema;
@@ -1459,11 +1609,20 @@ function createToolCatalog(
             `No speak handler registered for your session '${callerAgentId}'`,
           );
         }
-        await handler({
-          text: args.text,
-          callerAgentId,
-          signal: context?.signal,
-        });
+        // The call blocks until the audio finishes. MCP clients give up on a silent call
+        // after their tool timeout (60 s for Claude Code and Pi), so report progress meanwhile.
+        const progressTimer = context.notifyProgress
+          ? setInterval(context.notifyProgress, SPEAK_PROGRESS_INTERVAL_MS)
+          : undefined;
+        try {
+          await handler({
+            text: args.text,
+            callerAgentId,
+            signal: context?.signal,
+          });
+        } finally {
+          clearInterval(progressTimer);
+        }
         return {
           content: [],
           structuredContent: ensureValidJson({ ok: true }),
@@ -1476,7 +1635,7 @@ function createToolCatalog(
     return toCatalog();
   }
 
-  if (options.browserToolsEnabled && options.browserToolsBroker) {
+  if (options.browserToolsBroker) {
     registerBrowserTools({
       registerTool,
       broker: options.browserToolsBroker,
@@ -1491,6 +1650,7 @@ function createToolCatalog(
       title: "List hosts",
       description: "Discover this host and registered destination hosts for fleet tools.",
       inputSchema: {},
+      outputSchema: HostDirectorySchema.shape,
     },
     async () => ({
       content: [],
@@ -1503,22 +1663,25 @@ function createToolCatalog(
     {
       title: "Create workspace",
       description:
-        "Create a workspace using an existing local checkout or a new Paseo-managed worktree.",
+        "Create a workspace using an existing local checkout, a new Paseo-managed worktree, or a standalone Paseo-managed directory without a project.",
       inputSchema: {
-        isolation: z.enum(["local", "worktree"]),
+        isolation: z.enum(["local", "worktree", "managed"]),
         path: z
           .string()
           .optional()
           .describe(
-            "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one.",
+            "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one. Forbidden for managed isolation.",
           ),
-        projectId: z.string().optional().describe("Existing project id to own the workspace."),
+        projectId: z
+          .string()
+          .optional()
+          .describe("Existing project id to own the workspace. Forbidden for managed isolation."),
         title: z.string().trim().min(1).optional(),
         background: z
           .boolean()
           .optional()
           .describe(
-            "True hides the workspace from default lists and the sidebar while its contents remain durable and accessible; omit background to inherit your current workspace’s value (false without a caller), and override it only when the user explicitly asks.",
+            "Hide the workspace from the UI. Inherits your visibility when omitted. Omit unless the user asks for a specific value.",
           ),
         mode: z
           .enum(["branch-off", "checkout-branch", "checkout-pr"])
@@ -1531,7 +1694,14 @@ function createToolCatalog(
           .min(1)
           .optional()
           .describe("New branch name for branch-off mode."),
-        baseBranch: z.string().trim().min(1).optional().describe("Base ref for branch-off mode."),
+        baseBranch: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            "Base ref for branch-off mode. Defaults to the repository default branch. A bare branch name resolves remote-first (origin/<name>); pass refs/heads/<name> to branch from local commits.",
+          ),
         branch: z
           .string()
           .trim()
@@ -1550,6 +1720,12 @@ function createToolCatalog(
           .min(1)
           .optional()
           .describe("Forge for checkout-pr mode. Defaults to the source checkout."),
+        metadata: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe(
+            "Optional structured metadata to attach to the workspace (top-level JSON keys; null values are omitted). Common keys include issues (array of issue URLs or refs) and body/summary/notes; any JSON-serializable custom keys are allowed.",
+          ),
       },
       outputSchema: WorkspaceAutomationSummarySchema.shape,
     },
@@ -1566,31 +1742,49 @@ function createToolCatalog(
       branch,
       prNumber,
       forge,
+      metadata,
     }) => {
+      const initialMetadata =
+        metadata !== undefined
+          ? applyRecordPatch<JsonValue>({}, validateWorkspaceMetadataPatch(metadata))
+          : undefined;
       let workspace: PersistedWorkspaceRecord;
-      if (isolation === "local") {
+      const worktreeOnlyOptions: Array<[string, unknown]> = [
+        ["mode", mode],
+        ["worktreeSlug", worktreeSlug],
+        ["branchName", branchName],
+        ["baseBranch", baseBranch],
+        ["branch", branch],
+        ["prNumber", prNumber],
+        ["forge", forge],
+      ];
+      if (isolation === "managed") {
+        assertOptionsAbsent([["path", path]], "path cannot be set when isolation is managed");
+        assertOptionsAbsent(
+          [["projectId", projectId]],
+          "projectId cannot be set when isolation is managed",
+        );
+        assertOptionsAbsent(worktreeOnlyOptions, "Worktree options require isolation worktree");
+        if (!options.createManagedDirectoryWorkspace) {
+          throw new Error("Workspace provisioning is not configured");
+        }
+        workspace = await options.createManagedDirectoryWorkspace({
+          ...(title ? { title } : {}),
+          ...workspaceBackgroundIntent(background),
+          ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+        });
+      } else if (isolation === "local") {
         const cwd = resolveScopedCwd(path, { required: true });
         if (!(await isExistingDirectory(cwd))) {
           throw new PaseoToolInputError(`Directory not found: ${cwd}`);
         }
-        assertOptionsAbsent(
-          [
-            ["mode", mode],
-            ["worktreeSlug", worktreeSlug],
-            ["branchName", branchName],
-            ["baseBranch", baseBranch],
-            ["branch", branch],
-            ["prNumber", prNumber],
-            ["forge", forge],
-          ],
-          "Worktree options require isolation worktree",
-        );
+        assertOptionsAbsent(worktreeOnlyOptions, "Worktree options require isolation worktree");
         if (!options.createDirectoryWorkspace) {
           throw new Error("Workspace provisioning is not configured");
         }
         workspace = await options.createDirectoryWorkspace(cwd, title, projectId, {
-          background,
-          callerWorkspaceId: resolveCallerAgent()?.workspaceId,
+          ...workspaceBackgroundIntent(background),
+          ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
         });
       } else {
         let cwd =
@@ -1622,8 +1816,8 @@ function createToolCatalog(
             ...(worktreeSlug ? { worktreeSlug } : {}),
             ...worktreeTarget,
             ...(title ? { title } : {}),
-            background,
-            callerWorkspaceId: resolveCallerAgent()?.workspaceId,
+            ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+            ...workspaceBackgroundIntent(background),
           },
         );
         if (!result.ok) {
@@ -1639,26 +1833,208 @@ function createToolCatalog(
     },
   );
 
+  let cachedAgentDirectory: AgentDirectory | undefined;
+
+  function getAgentDirectory(): AgentDirectory {
+    if (!cachedAgentDirectory) {
+      if (!options.workspaceRegistry) {
+        throw new Error("Workspace registry is not configured");
+      }
+      const workspaceRegistry = options.workspaceRegistry;
+      cachedAgentDirectory = new AgentDirectory({
+        manager: agentManager,
+        storage: agentStorage,
+        workspaces: workspaceRegistry,
+        resolveProjectPlacement: async (workspaceId) => {
+          const workspace = await workspaceRegistry.get(workspaceId);
+          if (!workspace) return null;
+          if (!workspace.projectId) return null;
+          const project = await options.projectRegistry?.get(workspace.projectId);
+          if (!project) return null;
+          const snapshot = options.workspaceRuntimeStore?.get(workspace.cwd);
+          return {
+            projectKey: project.projectId,
+            projectName: resolveProjectDisplayName(project),
+            workspaceName: resolveWorkspaceDisplayName(workspace),
+            checkout: checkoutFromPersistedWorkspacePlacement({
+              workspace,
+              fallbackBranch: snapshot?.git.currentBranch ?? null,
+              fallbackWorktreeRoot: snapshot?.git.repoRoot,
+            }),
+          };
+        },
+        projectLive: (agent) =>
+          projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent),
+        projectStored: (record) =>
+          projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record),
+        isProviderVisible: () => true,
+        isStoredProviderAvailable: (record) =>
+          isStoredAgentProviderAvailable(
+            record,
+            new Set(providerSnapshotManager.listRegisteredProviderIds()),
+          ),
+      });
+    }
+    return cachedAgentDirectory;
+  }
+
+  function getWorkspaceDirectory(): WorkspaceDirectory {
+    if (!options.workspaceRegistry) {
+      throw new Error("Workspace registry is not configured");
+    }
+    const workspaceRegistry = options.workspaceRegistry;
+    const agentDirectory = getAgentDirectory();
+    return new WorkspaceDirectory({
+      logger: childLogger,
+      projectRegistry: options.projectRegistry ?? { list: async () => [], get: async () => null },
+      workspaceRegistry,
+      getArchivingAt: options.getArchivingAt ?? (() => null),
+      listAgentPayloads: (workspaceIds) =>
+        agentDirectory.list({
+          workspaceIds,
+          includeBackground: true,
+          includeAncestors: true,
+        }),
+      workspaceLastUserMessageTimes: (workspaceIds) =>
+        agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
+      listProviderSubagentActivity: async () =>
+        typeof agentManager.listProviderSubagentActivity === "function"
+          ? agentManager.listProviderSubagentActivity()
+          : [],
+      listTerminalActivityContributions: async () => {
+        if (!terminalManager || typeof terminalManager.listDirectories !== "function") {
+          return [];
+        }
+        const directories = terminalManager.listDirectories();
+        const terminalsByDirectory = await Promise.all(
+          directories.map((cwd) => terminalManager.getTerminals(cwd)),
+        );
+        return terminalsByDirectory.flat().map((session) => {
+          const item: {
+            cwd: string;
+            workspaceId?: string;
+            activity: ReturnType<typeof session.getActivity>;
+          } = {
+            cwd: session.cwd,
+            activity: session.getActivity(),
+          };
+          if (session.workspaceId) {
+            item.workspaceId = session.workspaceId;
+          }
+          return item;
+        });
+      },
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace, nameOptions) =>
+        resolveWorkspaceDescriptorName({
+          workspace,
+          includeGitData: nameOptions.includeGitData,
+          snapshot: options.workspaceRuntimeStore?.get(workspace.cwd),
+        }),
+      resolveWorkspaceBranch: (workspace) =>
+        options.workspaceRuntimeStore?.get(workspace.cwd)?.git.currentBranch ??
+        workspace.branch ??
+        null,
+      buildWorkspaceDescriptor: async ({ workspace, projectRecord, includeGitData }) => {
+        const resolvedProjectRecord =
+          projectRecord ??
+          (workspace.projectId ? await options.projectRegistry?.get(workspace.projectId) : null) ??
+          null;
+        return projectWorkspaceDescriptorRecord({
+          workspace,
+          resolvedProjectRecord,
+          snapshot: options.workspaceRuntimeStore?.get(workspace.cwd),
+          includeGitData,
+        });
+      },
+    });
+  }
+
   registerTool(
     "list_workspaces",
     {
       title: "List workspaces",
-      description: "List active workspaces.",
-      inputSchema: { includeBackground: z.boolean().optional().default(false) },
-      outputSchema: { workspaces: z.array(WorkspaceAutomationSummarySchema) },
+      description:
+        "List active workspaces as compact summaries. Supports search query, projectId, and cwd filtering, bounded by limit (default 20, max 100).",
+      inputSchema: {
+        query: z
+          .string()
+          .optional()
+          .describe(
+            "Search query ranked across workspace name, title, branch, project, directory path, workspaceId, labels, and metadata.",
+          ),
+        projectId: z.string().min(1).optional().describe("Filter to an exact project ID."),
+        cwd: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Filter to exact or descendant directory path (expands leading ~)."),
+        includeBackground: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Include background workspaces (defaults to false)."),
+        limit: z
+          .number()
+          .int()
+          .positive()
+          .max(100)
+          .optional()
+          .default(20)
+          .describe("Maximum number of workspaces to return (default 20, max 100)."),
+      },
+      outputSchema: {
+        workspaces: z.array(WorkspaceDiscoveryItemSchema),
+        totalCount: z.number().int().nonnegative(),
+        hasMore: z.boolean(),
+      },
     },
-    async ({ includeBackground = false }) => {
-      if (!options.workspaceRegistry) {
-        throw new Error("Workspace registry is not configured");
-      }
-      const workspaces = (await options.workspaceRegistry.list())
-        .filter(
-          (workspace) => !workspace.archivedAt && (includeBackground || !workspace.background),
-        )
-        .map(toWorkspaceAutomationSummary);
+    async ({ query, projectId, cwd, includeBackground = false, limit = 20 }) => {
+      const result = await getWorkspaceDirectory().queryWorkspaces({
+        query: query?.trim() || undefined,
+        projectId: projectId?.trim() || undefined,
+        cwd: cwd?.trim() || undefined,
+        includeBackground,
+        limit,
+      });
       return {
         content: [],
-        structuredContent: ensureValidJson({ workspaces }),
+        structuredContent: ensureValidJson({
+          workspaces: result.workspaces.map(toWorkspaceMcpListItem),
+          totalCount: result.totalCount,
+          hasMore: result.hasMore,
+        }),
+      };
+    },
+  );
+
+  registerTool(
+    "inspect_workspace",
+    {
+      title: "Inspect workspace",
+      description:
+        "Inspect a single active workspace in full detail, including metadata, branches, labels, status, and timestamps. Omit workspaceId on the local host to inspect your current workspace.",
+      inputSchema: {
+        workspaceId: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            "Workspace ID to inspect. Omit on the local host to inspect your current workspace.",
+          ),
+      },
+      outputSchema: WorkspaceInspectPayloadSchema.shape,
+    },
+    async ({ workspaceId: requestedWorkspaceId }) => {
+      const workspaceId = resolveWorkspaceIdForRename(requestedWorkspaceId);
+      const workspace = await getWorkspaceDirectory().getWorkspace(workspaceId);
+      if (!workspace) {
+        throw new PaseoToolInputError(`Workspace ${workspaceId} not found`);
+      }
+      return {
+        content: [],
+        structuredContent: ensureValidJson(toWorkspaceMcpInspectPayload(workspace)),
       };
     },
   );
@@ -1667,15 +2043,17 @@ function createToolCatalog(
     "archive_workspace",
     {
       title: "Archive workspace",
-      description: "Archive a workspace and everything it owns.",
-      inputSchema: { workspaceId: z.string().min(1) },
+      description:
+        "Archive a workspace. If archiving would delete or interrupt something, the call fails and lists the warnings without changing anything. Report them to the user. Pass force: true only when the user agreed or the work is known to be disposable.",
+      inputSchema: { workspaceId: z.string().min(1), force: z.boolean().optional() },
       outputSchema: {
         workspaceId: z.string(),
         archivedAgentIds: z.array(z.string()),
         removedDirectory: z.boolean(),
+        directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
       },
     },
-    async ({ workspaceId }) => {
+    async ({ workspaceId, force }) => {
       if (!options.listActiveWorkspaces) {
         throw new Error("Active workspace lister is required to archive workspaces");
       }
@@ -1683,144 +2061,88 @@ function createToolCatalog(
         { listActiveWorkspaces: options.listActiveWorkspaces },
         workspaceId,
       );
-      const result = await archiveByScope(
-        archiveWorktreeDependencies(options, {
-          agentManager,
-          agentStorage,
-          terminalManager: terminalManager ?? null,
-          logger: childLogger,
-        }),
-        {
-          requestId: "mcp:archive_workspace",
-          scope: { kind: "workspace", workspaceId: workspace.workspaceId },
-        },
-      );
+      const workspaceArchive = options.createWorkspaceArchive
+        ? options.createWorkspaceArchive({ sessionLogger: childLogger })
+        : createWorkspaceArchive(
+            archiveWorktreeDependencies(options, {
+              agentManager,
+              agentStorage,
+              terminalManager: terminalManager ?? null,
+              logger: childLogger,
+            }),
+          );
+      const result = await workspaceArchive.archive({
+        requestId: "mcp:archive_workspace",
+        force,
+        ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+        scope: { kind: "workspace", workspaceId: workspace.workspaceId },
+      });
+      if (result.status === "blocked") {
+        const message = [
+          "Archive blocked:",
+          ...result.warnings.map((warning) => `- ${warning.message}`),
+          "Nothing was changed.",
+        ].join("\n");
+        return {
+          isError: true,
+          content: [{ type: "text", text: message }],
+          structuredContent: ensureValidJson({
+            workspaceId,
+            blocked: true,
+            warnings: result.warnings,
+            error: message,
+          }),
+        };
+      }
       return {
         content: [],
         structuredContent: ensureValidJson({
           workspaceId,
           archivedAgentIds: result.archivedAgentIds,
           removedDirectory: result.removedDirectory,
+          ...(result.directoryLeftBehind
+            ? { directoryLeftBehind: result.directoryLeftBehind }
+            : {}),
         }),
       };
     },
   );
-
-  if (options.nativeReportOrigin) {
-    const origin = options.nativeReportOrigin;
-    registerTool(
-      "supervisor_inbox",
-      {
-        title: "Report inbox",
-        description:
-          "Read scoped native lifecycle report metadata. Wake acceptance is not human receipt or completion acceptance.",
-        inputSchema: z.object({}).strict(),
-      },
-      async () => ({
-        content: [],
-        structuredContent: ensureValidJson(await agentManager.nativeReportInbox(origin)),
-      }),
-    );
-    registerTool(
-      "supervisor_acknowledge",
-      {
-        title: "Consume report",
-        description:
-          "Consume one report metadata event only. Does not acknowledge action permissions, hand off leadership, or accept completion.",
-        inputSchema: z.object({ eventId: z.string().uuid() }).strict(),
-      },
-      async ({ eventId }: { eventId: string }) => ({
-        content: [],
-        structuredContent: ensureValidJson(await agentManager.nativeReportInbox(origin, eventId)),
-      }),
-    );
-  }
-
-  async function createRemoteAgent(args: unknown): Promise<PaseoToolResult | null> {
-    const placement = z.object(remotePlacementFields).passthrough().parse(args);
-    if (placement.serverId && placement.serverId !== options.serverId) {
-      if (!callerAgentId) throw new Error("Remote creation requires an agent-scoped caller.");
-      const remote = remoteCreateAgentArgsSchema.parse(args);
-      if (!options.hostLinks) throw new Error("The requested host has no configured host link.");
-      const selected = remote.provider.includes("/")
-        ? resolveRequiredProviderModel(remote.provider)
-        : { provider: remote.provider };
-      const receipt = await options.hostLinks.spawnForAgent(callerAgentId, remote.serverId, {
-        ...remote.hostLink,
-        kind: "spawn",
-        notifyOnFinish: remote.notifyOnFinish,
-        title: remote.title,
-        prompt: remote.initialPrompt,
-        expected: {
-          ...selected,
-          ...(remote.settings?.modeId ? { modeId: remote.settings.modeId } : {}),
-        },
-      });
-      return {
-        content: [],
-        structuredContent: ensureValidJson({
-          serverId: receipt.serverId,
-          agentId: receipt.agentId,
-          messageId: receipt.messageId,
-          state: receipt.state,
-          guidance: remote.notifyOnFinish
-            ? "Permission notices and the first finish or error return to this lead. Keep this request UUID. Do not create a replacement after an uncertain response."
-            : "Finish notices are disabled. Keep this request UUID. Do not create a replacement after an uncertain response.",
-        }),
-      };
-    }
-    if (placement.hostLink) throw new Error("hostLink requires a remote serverId.");
-    return null;
-  }
 
   registerTool(
     "create_agent",
     {
       title: "Create agent",
       description:
-        "Create an agent. For a remote serverId, supply hostLink grant identifiers. Finish notices return to the calling lead. Remote profiles own the model and mode. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires a provider and an initial prompt. Pass provider/model (for example codex/gpt-6.1-sol) to choose the model, or a bare provider (for example claude) to use the role default model and effort. Do not guess model ids; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false). Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
-        agentId: z.string().nullable(),
-        serverId: z.string().optional(),
-        messageId: z.string().optional(),
-        state: z.string().optional(),
-        type: AgentProviderEnum.optional(),
-        status: AgentStatusEnum.optional(),
-        cwd: z.string().optional(),
+        agentId: z.string(),
+        type: AgentProviderEnum,
+        status: AgentStatusEnum,
+        cwd: z.string(),
         workspaceId: z.string().optional(),
-        currentModeId: z.string().nullable().optional(),
-        availableModes: z.array(ProviderModeSchema).optional(),
-        lastMessage: z.string().nullable().optional(),
-        permission: AgentPermissionRequestPayloadSchema.nullable().optional(),
+        currentModeId: z.string().nullable(),
+        availableModes: z.array(ProviderModeSchema),
+        detached: z.boolean().optional(),
+        subscribed: z.boolean().optional(),
         guidance: z.string().optional(),
       },
     },
     async (args: unknown) => {
-      const remote = await createRemoteAgent(args);
-      if (remote) return remote;
       const resolvedArgs = await resolveCreateAgentToolArgs(args);
       const { parsedArgs } = resolvedArgs;
-      agentManager.assertInjectionLabelWrite(parsedArgs.labels);
-      let notifyOnFinish: boolean;
-      if (resolvedArgs.kind === "agent-scoped") {
-        notifyOnFinish = parsedArgs.notifyOnFinish;
-      } else {
-        notifyOnFinish = resolvedArgs.parsedArgs.notifyOnFinish ?? false;
-      }
-      const reportCreation = await captureReportCreationForTool(
-        notifyOnFinish,
-        resolvedArgs.detached,
-      );
-      const selectedProvider = parsedArgs.provider.includes("/")
-        ? resolveRequiredProviderModel(parsedArgs.provider).provider
-        : parsedArgs.provider.trim();
-      const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-      const { snapshot, initialPromptStarted } = await createAgentCommand(
+      const settings = parsedArgs.settings ?? {};
+      const detached = resolvedArgs.detached;
+      const subscribe =
+        resolvedArgs.kind === "agent-scoped" ? (parsedArgs.subscribe ?? !detached) : false;
+      const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
+      const createConfig = resolveCreateAgentConfig(selectedProvider, settings.systemPrompt);
+      callerPolicy.assertMutableLabels(parsedArgs.labels);
+      const { snapshot } = await createAgentCommand(
         {
           agentManager,
           agentStorage,
-          finishSubscriptions: options.finishSubscriptions?.(),
+          agentSubscriptions: options.agentSubscriptions?.(),
           logger: childLogger,
           paseoHome: options.paseoHome,
           worktreesRoot: options.worktreesRoot,
@@ -1833,25 +2155,25 @@ function createToolCatalog(
         },
         {
           kind: "mcp",
-          reportCreation,
           provider: parsedArgs.provider,
           title: parsedArgs.title,
           initialPrompt: parsedArgs.initialPrompt,
-          config: inheritedConfig,
+          config: createConfig,
           cwd: resolvedArgs.cwd,
           workspaceId: resolvedArgs.workspaceId,
-          thinking: parsedArgs.settings?.thinkingOptionId,
-          features: parsedArgs.settings?.features,
+          thinking: settings.thinkingOptionId,
+          providerOptions: settings.features,
           labels: {
             ...parsedArgs.labels,
-            ...(callerAgentId && !resolvedArgs.detached && options.serverId
+            ...(callerAgentId && !detached && options.serverId
               ? { "paseo.parent-server-id": options.serverId }
               : {}),
           },
-          mode: parsedArgs.settings?.modeId,
+          mode: settings.modeId,
           promptFailure: "throw",
-          notifyOnFinish,
-          detached: resolvedArgs.detached,
+          subscribe,
+          background: parsedArgs.background,
+          detached,
           callerAgentId,
           callerContext,
         },
@@ -1859,10 +2181,8 @@ function createToolCatalog(
 
       // Return immediately for async creation.
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
-      const guidance =
-        callerAgentId && notifyOnFinish && initialPromptStarted
-          ? "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives."
-          : "Creation acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.";
+      const subscribed = Boolean(callerAgentId && subscribe);
+      const guidance = createAgentGuidance(subscribed);
       const response = {
         content: [],
         structuredContent: ensureValidJson({
@@ -1873,6 +2193,8 @@ function createToolCatalog(
           ...(currentSnapshot.workspaceId ? { workspaceId: currentSnapshot.workspaceId } : {}),
           currentModeId: currentSnapshot.currentModeId,
           availableModes: currentSnapshot.availableModes,
+          detached,
+          subscribed,
           ...(guidance ? { guidance } : {}),
         }),
       };
@@ -1895,18 +2217,6 @@ function createToolCatalog(
         cwd: string | undefined;
         workspaceId: string | undefined;
       };
-
-  function captureReportCreation() {
-    return options.nativeReportOrigin
-      ? agentManager.captureNativeReportCreationForFinish(options.nativeReportOrigin)
-      : undefined;
-  }
-
-  function captureReportCreationForTool(notifyOnFinish: boolean, detached: boolean) {
-    if (!notifyOnFinish || detached || daemonConfigStore?.get().nativeFinishNotices !== true)
-      return undefined;
-    return captureReportCreation();
-  }
 
   async function resolveCreateAgentToolArgs(args: unknown): Promise<ResolvedCreateAgentToolArgs> {
     const placement = args as {
@@ -1955,7 +2265,7 @@ function createToolCatalog(
       return {
         kind: "agent-scoped",
         parsedArgs: parsed,
-        detached: false,
+        detached: parsed.detached,
         cwd,
         workspaceId,
       };
@@ -1992,7 +2302,7 @@ function createToolCatalog(
     return {
       kind: "top-level",
       parsedArgs,
-      detached: false,
+      detached: parsedArgs.detached ?? false,
       cwd,
       workspaceId,
     };
@@ -2023,11 +2333,6 @@ function createToolCatalog(
     workspaceId: string;
   }> {
     if (workspaceId) {
-      if (workspaceId.includes("/") || workspaceId.includes("\\")) {
-        throw new Error(
-          "workspaceId must be an existing workspace ID, not a folder path. Omit it to use your workspace.",
-        );
-      }
       const resolved = await resolveCreateAgentWorkspace(
         { kind: "existing", workspaceId },
         undefined,
@@ -2041,9 +2346,11 @@ function createToolCatalog(
       const cwd = process.cwd();
       return {
         cwd,
-        workspaceId: await options.ensureWorkspaceForCreate(cwd, firstAgentContext, {
-          callerWorkspaceId: resolveCallerAgent()?.workspaceId,
-        }),
+        workspaceId: await options.ensureWorkspaceForCreate(
+          cwd,
+          firstAgentContext,
+          workspaceBackgroundIntent(undefined),
+        ),
       };
     }
     const caller = resolveCallerAgent();
@@ -2110,7 +2417,7 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Caller agent ${callerAgentId} has no current workspace`);
       }
       return {
-        cwd: workspace.cwd,
+        cwd: resolveScopedCwd(workspace.cwd),
         workspaceId: callerAgent.workspaceId,
       };
     }
@@ -2147,9 +2454,11 @@ function createToolCatalog(
       }
       return {
         cwd,
-        workspaceId: await options.ensureWorkspaceForCreate(cwd, firstAgentContext, {
-          callerWorkspaceId: resolveCallerAgent()?.workspaceId,
-        }),
+        workspaceId: await options.ensureWorkspaceForCreate(
+          cwd,
+          firstAgentContext,
+          workspaceBackgroundIntent(undefined),
+        ),
       };
     }
 
@@ -2158,42 +2467,19 @@ function createToolCatalog(
     );
   }
 
-  const PROMPTED_AGENT_NOTIFICATION_GUIDANCE =
-    "You will get notified when the prompted agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives.";
+  const subscribedPromptGuidance = (callerCanSteer: boolean) =>
+    `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)}`;
+  const promptSubscriptionGuidance = (subscribed: boolean, subscriberAgentId: string) =>
+    subscribed
+      ? subscribedPromptGuidance(agentManager.canSteer(subscriberAgentId))
+      : UNSUBSCRIBED_PROMPT_GUIDANCE;
+  const UNSUBSCRIBED_PROMPT_GUIDANCE =
+    "You are not subscribed to this agent and will not be notified automatically. Call subscribe_agent if you want lifecycle updates.";
 
-  const HELD_PROMPT_GUIDANCE =
-    "Your prompt is queued for combined delivery after the current turn or usage limit ends. A finish notice follows if requested. Do not poll.";
-
-  function localPromptIdentifier(requested: string): string {
-    const parts = requested.split("@");
-    return parts.length === 2 ? parts[0]! : requested;
-  }
-
-  async function remotePrompt(
-    requestedAgentId: string,
-    prompt: string,
-    notifyOnFinish: boolean,
-  ): Promise<PaseoToolResult | null> {
-    const remote = requestedAgentId.split("@");
-    if (remote.length !== 2 || remote[1] === options.serverId) return null;
-    if (!callerAgentId) throw new Error("Remote prompts require the parent chat identity.");
-    const links = hostLinksFor(agentManager);
-    if (!links) throw new Error("Remote sends require a configured host link.");
-    await links.promptForAgent(callerAgentId, remote[1]!, {
-      agentId: remote[0]!,
-      prompt,
-      messageId: randomUUID(),
-      issuedAt: Date.now(),
-      notifyOnFinish,
-    });
-    return {
-      content: [],
-      structuredContent: {
-        success: true,
-        status: "running",
-        guidance: PROMPTED_AGENT_NOTIFICATION_GUIDANCE,
-      },
-    };
+  async function assertQueueRecipientExists(agentId: string): Promise<void> {
+    if (!agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
+      throw new PaseoToolInputError(`Agent ${agentId} not found`);
+    }
   }
 
   registerTool(
@@ -2201,177 +2487,112 @@ function createToolCatalog(
     {
       title: "Send agent prompt",
       description:
-        'Send a task. An idle agent starts a turn at once. For an agent caller, a busy agent gets the message steered into its running turn; when steering is unavailable, or the agent is paused or at a usage limit, the message is queued for the end of the turn (deliveryStatus "queued"). With notifyOnFinish, the caller gets a finish notice when the target\'s final message has a result line (DONE, BLOCKED, DECISION, QUESTION or RISK), and always for errors, permission requests and closed chats. Paseo supplies caller identity.',
+        scope === "agent"
+          ? "Send a message to another agent. The response returns at once without changing your subscriptions and reports `subscribed: true | false`. Its guidance says whether the message steers the running turn, waits for it to end, or interrupts it, and whether you will be notified automatically (call subscribe_agent if you are not subscribed and want lifecycle updates). By default activeTurnBehavior is steer (or queue if the provider cannot steer); pass queue to wait for turn end. The recipient reads your messages in the order you sent them. Paseo supplies caller identity."
+          : "Send a prompt to an agent. With activeTurnBehavior queue, ordinary prompts wait for a running turn to end. Some provider commands can run alongside an active turn. The default is interrupt.",
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
         success: z.boolean(),
         disposition: z.enum(["turn_started", "out_of_band", "steered"]).optional(),
         deliveryStatus: z.literal("queued").optional(),
         messageId: z.string().optional(),
+        activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
         status: AgentStatusEnum,
+        subscribed: z.boolean().optional(),
         guidance: z.string().optional(),
       },
     },
-    async ({
-      agentId: requestedAgentId,
-      prompt,
-      sessionMode,
-      notifyOnFinish = Boolean(callerAgentId),
-      activeTurnBehavior = callerAgentId ? "steer" : "interrupt",
-    }) => {
-      // FULCRA(orchestration): reporting lines. The daemon knows the calling chat here, so the line check is the
-      // same one a stamped CLI send gets, and "role:main-assistant" reaches the chat that holds the role now.
-      const remoteResult = await remotePrompt(requestedAgentId, prompt, notifyOnFinish);
-      if (remoteResult) return remoteResult;
-      const agentId = await checkPromptLine(
-        lineStoreOf({ agentManager, agentStorage }),
-        callerAgentId,
-        localPromptIdentifier(requestedAgentId),
-      );
-      let rearmedFinishMessageId: string | null = null;
-      async function armFinishNotification(forNextTurn = false): Promise<boolean> {
-        if (!callerAgentId || !notifyOnFinish) {
-          return false;
-        }
-        rearmedFinishMessageId = await armPromptFinishNotification({
-          agentManager,
-          agentStorage,
-          childAgentId: agentId,
-          callerAgentId,
-          forNextTurn,
-          logger: childLogger,
-        });
-        if (rearmedFinishMessageId) return true;
-        return !agentManager.nativeReportOwnsFinish(agentId, callerAgentId);
+    async ({ agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior }) => {
+      const { checkPromptLine, lineStoreOf, resolveRoleTarget } =
+        await import("../../reporting-lines.js");
+      const lines = lineStoreOf({ agentManager, agentStorage });
+      const role = await resolveRoleTarget(lines, requestedAgentId);
+      if (role && !role.ok) throw new Error(role.error);
+      const target = role?.ok ? role.agentId : await resolveToolAgentId(requestedAgentId);
+      const agentId = await checkPromptLine(lines, callerAgentId, target);
+      const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
+      if (useQueue) await assertQueueRecipientExists(agentId);
+      if (sessionMode !== undefined) {
+        await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
       }
-
-      let backgroundNotify = false;
-      const dispatch = async () => {
-        if (callerAgentId) {
-          const record = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
-          await loadQueuedReceiver(
-            { agentManager, agentStorage, logger: childLogger },
-            agentId,
-            record?.persistence?.sessionId ?? null,
-          );
-        }
-        const receiver = agentManager.getAgent(agentId);
-        const check = callerAgentId
-          ? queuedReceiverCheck(
-              agentManager,
-              agentId,
-              receiver?.persistence?.sessionId ?? null,
-              undefined,
-              () => {
-                if (
-                  noticePaused(
-                    agentStorage.noticePausePath,
-                    agentManager.getAgent(agentId),
-                    (id) => agentManager.getAgent(id) ?? agentStorage.getCached(id),
-                  )
-                )
-                  throw new NoticePausedError();
-              },
-            )
-          : undefined;
-        try {
-          if (callerAgentId && notifyOnFinish) backgroundNotify = await armFinishNotification(true);
-          const send = callerAgentId ? sendPromptToAgentAndWaitForStart : sendPromptToAgent;
-          const result = await send({
-            agentManager,
-            agentStorage,
-            agentId,
-            prompt,
-            // Upstream sender envelope (#6373): the receiver sees who sent the message.
-            source: callerAgentId
-              ? {
-                  kind: "agent-message",
-                  agentId: callerAgentId,
-                  title: resolveCallerAgent()?.config.title ?? undefined,
-                }
-              : undefined,
-            sessionMode,
-            // FU-657 row 6 (owner decision, 5 Nov): an agent caller steers a busy receiver's turn, as upstream
-            // Paseo. It never interrupts unless it asks; steer unavailable falls back to the Fulcra queue below.
-            activeTurnBehavior,
-            ...(callerAgentId && activeTurnBehavior === "steer" ? { steerOnly: true } : {}),
-            ...(check ? { runOptions: { [FINAL_INPUT_CHECK]: check }, unarchive: false } : {}),
-            logger: childLogger,
-          });
-          if (!callerAgentId && result.disposition === "turn_started")
-            await waitForAgentRunStartWithTimeout(agentManager, agentId);
-          if (result.disposition !== "turn_started") await clearBackgroundNotification();
-          noteDeliveredReport(agentManager, agentId, callerAgentId);
-          if (callerAgentId) noteAgentMessageDelivered(callerAgentId, agentId);
-          return result;
-        } catch (error) {
-          await clearBackgroundNotification();
-          throw error;
-        }
-      };
-      async function clearBackgroundNotification(): Promise<void> {
-        if (backgroundNotify && callerAgentId)
-          disarmFinishNotification(agentManager, agentId, callerAgentId);
-        if (rearmedFinishMessageId)
-          await agentStorage.settleFinishNotice(agentId, rearmedFinishMessageId, "cancelled");
-        rearmedFinishMessageId = null;
-        backgroundNotify = false;
-      }
-      const queueForTurnEnd = async (senderId: string, resumeAt?: number) => {
-        await queuedAgentMessagesFor({ agentManager, agentStorage, logger: childLogger }).enqueue(
-          agentId,
-          { text: prompt, sender: { agentId: senderId }, sessionMode, notifyOnFinish },
-          undefined,
-          resumeAt,
-        );
-        noteAgentMessageDelivered(senderId, agentId);
+      const messageId = callerAgentId ? randomUUID() : undefined;
+      const subscribed = callerAgentId
+        ? (options.agentSubscriptions?.().isSubscribed({
+            subscriberAgentId: callerAgentId,
+            targetAgentId: agentId,
+          }) ?? false)
+        : false;
+      function formatQueuedResponse(receipt: AgentMessageReceipt) {
+        const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
+        const guidance = callerAgentId
+          ? `${baseGuidance} ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
+          : baseGuidance;
         return {
           content: [],
-          structuredContent: ensureValidJson({
+          structuredContent: {
             success: true,
-            deliveryStatus: "queued",
-            status: agentManager.getAgent(agentId)?.lifecycle ?? "running",
-            guidance: HELD_PROMPT_GUIDANCE,
-          }),
+            deliveryStatus: receipt.status,
+            messageId: receipt.messageId,
+            activeTurnBehavior: receipt.activeTurnBehavior,
+            status: agentManager.getAgent(agentId)?.lifecycle ?? "idle",
+            subscribed,
+            guidance,
+          },
         };
-      };
-      if (callerAgentId) noteAgentMessage(callerAgentId, agentId);
-      const shouldQueuePrompt = async () => {
-        if (!callerAgentId) return false;
-        const target = agentManager.getAgent(agentId) ?? (await agentStorage.get(agentId));
-        return noticePaused(
-          agentStorage.noticePausePath,
-          target,
-          (id) => agentManager.getAgent(id) ?? agentStorage.getCached(id),
-        );
-      };
-      if (await shouldQueuePrompt()) return queueForTurnEnd(callerAgentId!);
-      let disposition: PromptDispatchDisposition;
-      try {
-        ({ disposition } = await dispatch());
-      } catch (error) {
-        // FULCRA(FU-657): upstream maps an unknown target to a client error (400); the merge lost it.
-        if (error instanceof AgentNotFoundError) throw new PaseoToolInputError(error.message);
-        const limit = recipientLimit(error);
-        if (
-          callerAgentId &&
-          (limit || error instanceof SteerUnavailableError || error instanceof NoticePausedError)
-        )
-          return queueForTurnEnd(callerAgentId, limit?.resumeAt);
-        throw error;
       }
 
-      // Upstream removed blocking sends: the result always arrives as a finish notice.
-      const notifying = backgroundNotify;
+      if (useQueue) {
+        const receipt = await agentMessages().enqueue({
+          recipientId: agentId,
+          messageId,
+          text: prompt,
+          source: callerAgentId
+            ? {
+                kind: "agent-message",
+                agentId: callerAgentId,
+                title: resolveCallerAgent()?.config.title ?? undefined,
+              }
+            : undefined,
+          sessionMode,
+          activeTurnBehavior: activeTurnBehavior ?? "steer",
+        });
+        return formatQueuedResponse(receipt);
+      }
 
+      const dispatch = await sendPromptToAgent({
+        agentMessages: agentMessages(),
+        agentManager,
+        agentStorage,
+        agentId,
+        prompt,
+        source: undefined,
+        sessionMode,
+        activeTurnBehavior,
+        logger: childLogger,
+      }).catch((error) => {
+        if (error instanceof AgentNotFoundError) {
+          throw new PaseoToolInputError(error.message);
+        }
+        throw error;
+      });
+
+      // Return once the provider has accepted the turn, so the status reports it running.
+      if (dispatch.disposition === "queued") {
+        return formatQueuedResponse(dispatch.receipt);
+      }
+      const { disposition } = dispatch;
+      if (dispatch.disposition === "turn_started") {
+        await waitForAgentRunStartWithTimeout(agentManager, agentId, dispatch.started);
+      }
       const currentSnapshot = agentManager.getAgent(agentId);
 
       const responseData = {
         success: true,
         disposition,
         status: currentSnapshot?.lifecycle ?? "idle",
-        guidance: notifying
-          ? PROMPTED_AGENT_NOTIFICATION_GUIDANCE
+        subscribed,
+        guidance: callerAgentId
+          ? `Dispatch acknowledged. ${promptSubscriptionGuidance(subscribed, callerAgentId)}`
           : "Dispatch acknowledged. Observe completion using get_agent_status/get_agent_activity or SDK/RPC subscriptions and wait APIs.",
       };
       const validJson = ensureValidJson(responseData);
@@ -2384,6 +2605,285 @@ function createToolCatalog(
     },
   );
 
+  function isLocalSubscribeTargetActive(
+    agentId: string,
+    targetStatus: z.infer<typeof AgentStatusEnum>,
+    targetWaitingOn: number,
+  ): boolean {
+    return (
+      agentManager.hasInFlightRun(agentId) ||
+      targetStatus === "running" ||
+      targetStatus === "initializing" ||
+      targetWaitingOn > 0 ||
+      agentManager.hasPendingWakeup(agentId) ||
+      agentManager.hasPendingPermissions(agentId) ||
+      (options.agentMessages?.().hasPending(agentId) ?? false)
+    );
+  }
+
+  async function resolveLocalSubscribeTarget(
+    requestedAgentId: string,
+    subscriberId: string,
+  ): Promise<{
+    resolvedAgentId: string;
+    targetStatus: z.infer<typeof AgentStatusEnum>;
+    targetWaitingOn: number;
+    initiallyActive: boolean;
+    initialSettledTurnId: string | null | undefined;
+  }> {
+    const resolvedAgentId = await resolveToolAgentId(requestedAgentId);
+    if (resolvedAgentId === subscriberId) {
+      throw new PaseoToolInputError("An agent cannot subscribe to itself");
+    }
+    const live = agentManager.getAgent(resolvedAgentId);
+    const stored = await agentStorage.get(resolvedAgentId);
+    if (!live && !stored) {
+      throw new PaseoToolInputError(`Agent ${requestedAgentId} not found`);
+    }
+    if (stored?.archivedAt) {
+      throw new PaseoToolInputError(`Agent ${resolvedAgentId} is archived`);
+    }
+    const targetStatus = live ? live.lifecycle : (stored!.lastStatus ?? "closed");
+    const targetWaitingOn = agentManager.getAgentWaitingOn(resolvedAgentId);
+    const initiallyActive = isLocalSubscribeTargetActive(
+      resolvedAgentId,
+      targetStatus,
+      targetWaitingOn,
+    );
+    const settledTurnId = live?.lastSettledTurnId ?? stored?.lastSettledTurnId ?? null;
+    const initialSettledTurnId = initiallyActive ? undefined : (settledTurnId ?? "settled:initial");
+    return {
+      resolvedAgentId,
+      targetStatus,
+      targetWaitingOn,
+      initiallyActive,
+      initialSettledTurnId,
+    };
+  }
+
+  async function resolveRemoteSubscribeTarget(
+    requestedAgentId: string,
+    targetServerId: string,
+  ): Promise<{
+    resolvedAgentId: string;
+    targetStatus: z.infer<typeof AgentStatusEnum>;
+    targetWaitingOn: number;
+    initiallyActive: boolean;
+    initialSettledTurnId: string | null | undefined;
+  }> {
+    if (callerContext?.lockedCwd) {
+      throw new PaseoToolInputError("This caller is restricted to its local working directory");
+    }
+    if (!options.hosts) {
+      throw new Error("Connected hosts are not configured");
+    }
+    const remote = await options.hosts().use(targetServerId, async (client) => {
+      const entry = await client.fetchAgent(requestedAgentId);
+      return entry?.agent ?? null;
+    });
+    if (!remote) {
+      throw new PaseoToolInputError(`Agent ${requestedAgentId} not found`);
+    }
+    if (remote.archivedAt) {
+      throw new PaseoToolInputError(`Agent ${remote.id} is archived`);
+    }
+    const targetWaitingOn = remote.waitingOn ?? 0;
+    // COMPAT(localWaitingOn): added in v0.22.0, remove after 2027-06-14 once connected-host floor >= v0.22.0.
+    const remoteLocalWaitingOn = remote.localWaitingOn ?? targetWaitingOn;
+    const initiallyActive =
+      remote.status === "running" ||
+      remote.status === "initializing" ||
+      remoteLocalWaitingOn > 0 ||
+      remote.pendingPermissions.length > 0;
+    let initialSettledTurnId: string | undefined;
+    if (!initiallyActive) {
+      initialSettledTurnId = remote.updatedAt ? `remote:${remote.updatedAt}` : "settled:initial";
+    }
+    return {
+      resolvedAgentId: remote.id,
+      targetStatus: remote.status,
+      targetWaitingOn,
+      initiallyActive,
+      initialSettledTurnId,
+    };
+  }
+
+  registerTool(
+    "subscribe_agent",
+    {
+      title: "Subscribe to agent",
+      description:
+        "Create or keep a durable subscription to another agent so you are notified whenever it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Idempotent. Supports local and remote hosts via serverId.",
+      inputSchema: {
+        agentId: AGENT_ID_INPUT_SCHEMA,
+        serverId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Destination server ID from list_hosts; omit for this host."),
+      },
+      outputSchema: {
+        subscription: z.object({
+          agentId: z.string(),
+          serverId: z.string().optional(),
+          boundToParent: z.boolean(),
+          createdAt: z.string(),
+        }),
+        targetStatus: AgentStatusEnum,
+        targetWaitingOn: z.number().int().nonnegative(),
+        guidance: z.string(),
+      },
+    },
+    async ({ agentId: requestedAgentId, serverId }) => {
+      if (!callerAgentId) {
+        throw new PaseoToolInputError("subscribe_agent requires an agent-scoped session");
+      }
+      const isRemote = Boolean(serverId && serverId !== options.serverId);
+      const target = isRemote
+        ? await resolveRemoteSubscribeTarget(requestedAgentId, serverId!)
+        : await resolveLocalSubscribeTarget(requestedAgentId, callerAgentId);
+
+      const record = await agentSubscriptions().subscribe({
+        subscriberAgentId: callerAgentId,
+        targetAgentId: target.resolvedAgentId,
+        targetServerId: isRemote ? serverId! : null,
+        initiallyActive: target.initiallyActive,
+        awaitingInitialRun: false,
+        ...(target.initialSettledTurnId !== undefined
+          ? { initialSettledTurnId: target.initialSettledTurnId }
+          : {}),
+      });
+
+      const guidance = target.initiallyActive
+        ? "Subscribed. This agent is currently active; you will be notified when it settles, errors, needs input, or closes. Call unsubscribe_agent to stop receiving updates."
+        : "Subscribed. This agent is currently idle; you will be notified on future turns when it settles, errors, needs input, or closes while active. Call unsubscribe_agent to stop receiving updates.";
+
+      return {
+        content: [],
+        structuredContent: ensureValidJson({
+          subscription: {
+            agentId: record.targetAgentId,
+            ...(record.targetServerId ? { serverId: record.targetServerId } : {}),
+            boundToParent: record.boundToParent,
+            createdAt: record.createdAt,
+          },
+          targetStatus: target.targetStatus,
+          targetWaitingOn: target.targetWaitingOn,
+          guidance,
+        }),
+      };
+    },
+  );
+
+  registerTool(
+    "unsubscribe_agent",
+    {
+      title: "Unsubscribe from agent",
+      description:
+        "Remove your durable subscription to another agent. Idempotent; succeeds even if already unsubscribed or if the target host is offline.",
+      inputSchema: {
+        agentId: AGENT_ID_INPUT_SCHEMA,
+        serverId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Destination server ID from list_hosts; omit for this host."),
+      },
+      outputSchema: {
+        unsubscribed: z.boolean(),
+        agentId: z.string(),
+        serverId: z.string().optional(),
+      },
+    },
+    async ({ agentId: requestedAgentId, serverId }) => {
+      if (!callerAgentId) {
+        throw new PaseoToolInputError("unsubscribe_agent requires an agent-scoped session");
+      }
+      const trimmed = requestedAgentId.trim();
+      if (!trimmed) {
+        throw new PaseoToolInputError("Agent ID cannot be empty");
+      }
+      const isRemote = Boolean(serverId && serverId !== options.serverId);
+      const targetServerId = isRemote ? serverId! : null;
+      let resolvedAgentId = trimmed;
+      const existing = await agentSubscriptions().listBySubscriber(callerAgentId);
+      const scoped = existing.filter((entry) => (entry.serverId ?? null) === targetServerId);
+      const exactSub = scoped.find((entry) => entry.agentId === trimmed);
+      if (exactSub) {
+        resolvedAgentId = exactSub.agentId;
+      } else {
+        const lower = trimmed.toLowerCase();
+        const prefixSubs = scoped.filter((entry) => entry.agentId.toLowerCase().startsWith(lower));
+        if (prefixSubs.length === 1 && prefixSubs[0]) {
+          resolvedAgentId = prefixSubs[0].agentId;
+        } else if (prefixSubs.length > 1) {
+          throw new PaseoToolInputError(
+            `Agent ID prefix "${trimmed}" is ambiguous (${formatAmbiguousAgentMatches(prefixSubs.map((s) => s.agentId))}). Pass a longer prefix or the full agent UUID.`,
+          );
+        } else if (!isRemote) {
+          resolvedAgentId = await resolveToolAgentId(trimmed);
+        }
+      }
+
+      const unsubscribed = await agentSubscriptions().unsubscribe({
+        subscriberAgentId: callerAgentId,
+        targetAgentId: resolvedAgentId,
+        targetServerId,
+      });
+
+      return {
+        content: [],
+        structuredContent: ensureValidJson({
+          unsubscribed,
+          agentId: resolvedAgentId,
+          ...(targetServerId ? { serverId: targetServerId } : {}),
+        }),
+      };
+    },
+  );
+
+  registerTool(
+    "list_agent_subscriptions",
+    {
+      title: "List agent subscriptions",
+      description:
+        "List all active durable agent subscriptions owned by this agent across all hosts.",
+      inputSchema: {},
+      outputSchema: {
+        subscriptions: z.array(
+          z.object({
+            agentId: z.string(),
+            serverId: z.string().optional(),
+            title: z.string().optional(),
+            targetStatus: AgentStatusEnum.optional(),
+            targetWaitingOn: z.number().int().nonnegative().optional(),
+            boundToParent: z.boolean(),
+            createdAt: z.string(),
+          }),
+        ),
+      },
+    },
+    async () => {
+      if (!callerAgentId) {
+        throw new PaseoToolInputError("list_agent_subscriptions requires an agent-scoped session");
+      }
+      const subscriptions = await agentSubscriptions().listBySubscriber(callerAgentId);
+      return {
+        content: [],
+        structuredContent: ensureValidJson({ subscriptions }),
+      };
+    },
+  );
+
+  // Match the WebSocket snapshot: idle agents can still own background work.
+  function projectLiveAgent(agent: ManagedAgent) {
+    return projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent);
+  }
+
+  function projectStoredAgent(record: StoredAgentRecord) {
+    return projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record);
+  }
+
   registerTool(
     "get_agent_status",
     {
@@ -2391,21 +2891,18 @@ function createToolCatalog(
       description:
         "Return the latest snapshot for an agent, including lifecycle state, capabilities, and pending permissions.",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
       },
       outputSchema: {
         status: AgentStatusEnum,
         snapshot: AgentSnapshotPayloadSchema,
       },
     },
-    async ({ agentId }) => {
+    async ({ agentId: requestedAgentId }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
       const snapshot = agentManager.getAgent(agentId);
       if (snapshot) {
-        const structuredSnapshot = await serializeSnapshotWithMetadata(
-          agentStorage,
-          snapshot,
-          childLogger,
-        );
+        const structuredSnapshot = await projectLiveAgent(snapshot);
         return {
           content: [],
           structuredContent: ensureValidJson({
@@ -2420,10 +2917,7 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
 
-      const structuredSnapshot = buildStoredAgentPayload(
-        record,
-        new Set(providerSnapshotManager.listRegisteredProviderIds()),
-      );
+      const structuredSnapshot = projectStoredAgent(record);
       return {
         content: [],
         structuredContent: ensureValidJson({
@@ -2438,62 +2932,82 @@ function createToolCatalog(
     "list_agents",
     {
       title: "List agents",
-      description: "List recent agents as compact metadata.",
+      description:
+        "List recent agents as compact summaries across the host. Supports search query, workspaceId, cwd, statuses, and labels filtering, bounded by limit (default 20, max 100).",
       inputSchema: {
-        includeBackground: z.boolean().optional().default(false),
-        includeArchived: z.boolean().optional().default(false),
-        cwd: z.string().optional(),
-        sinceHours: z
+        query: z
+          .string()
+          .optional()
+          .describe(
+            "Search query ranked across title, ID, directory path, workspace name, branch, project name, and provider/model.",
+          ),
+        workspaceId: z.string().min(1).optional().describe("Filter to an exact workspace ID."),
+        cwd: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Filter to exact or descendant directory path (expands leading ~)."),
+        statuses: z.array(AgentStatusEnum).optional().describe("Filter by agent lifecycle status."),
+        labels: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe("Filter by exact label key=value pairs."),
+        includeArchived: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe("Include archived agents (defaults to false)."),
+        includeBackground: z
+          .boolean()
+          .optional()
+          .default(false)
+          .describe(
+            "Include background agents and agents in background workspaces (defaults to false).",
+          ),
+        limit: z
           .number()
           .int()
           .positive()
-          .max(24 * 30)
+          .max(100)
           .optional()
-          .default(48),
-        statuses: z.array(AgentStatusEnum).optional(),
-        limit: z.number().int().positive().max(200).optional().default(50),
+          .default(20)
+          .describe("Maximum number of agents to return (default 20, max 100)."),
       },
       outputSchema: {
-        agents: z.array(AgentListItemPayloadSchema),
+        agents: z.array(AgentDiscoveryItemSchema),
+        totalCount: z.number().int().nonnegative(),
+        hasMore: z.boolean(),
       },
     },
     async ({
-      includeBackground = false,
-      includeArchived = false,
+      query,
+      workspaceId,
       cwd,
-      sinceHours = 48,
       statuses,
-      limit = 50,
+      labels,
+      includeArchived = false,
+      includeBackground = false,
+      limit = 20,
     }) => {
-      const callerCwd = callerAgentId ? resolveCallerAgent()?.cwd : undefined;
-      const requestedCwd = cwd?.trim() ? expandUserPath(cwd) : callerCwd;
-      if (!options.workspaceRegistry) throw new Error("Workspace registry is not configured");
-      const directory = new AgentDirectory({
-        manager: agentManager,
-        storage: agentStorage,
-        workspaces: options.workspaceRegistry,
-        projectLive: (snapshot) =>
-          serializeSnapshotWithMetadata(agentStorage, snapshot, childLogger),
-        projectStored: (record) =>
-          buildStoredAgentPayload(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
-          ),
-        isProviderVisible: () => true,
-        isStoredProviderAvailable: (record) =>
-          isStoredAgentProviderAvailable(
-            record,
-            new Set(providerSnapshotManager.listRegisteredProviderIds()),
-          ),
+      const result = await getAgentDirectory().queryAgents({
+        query: query?.trim() || undefined,
+        order: "attention",
+        workspaceId: workspaceId?.trim() || undefined,
+        cwd: cwd?.trim() || undefined,
+        statuses,
+        labels,
+        includeArchived,
+        includeBackground,
+        limit,
       });
-      const agents = selectAgentListItems(
-        await directory.list({ includeBackground, includeArchived }),
-        { cwd: requestedCwd, statuses, sinceHours, limit },
-      );
 
       return {
         content: [],
-        structuredContent: ensureValidJson({ agents }),
+        structuredContent: ensureValidJson({
+          agents: result.entries.map((entry) => toAgentMcpListItem(entry.agent)),
+          totalCount: result.totalCount,
+          hasMore: result.hasMore,
+        }),
       };
     },
   );
@@ -2504,13 +3018,14 @@ function createToolCatalog(
       title: "Cancel agent run",
       description: "Abort the agent's current run but keep the agent alive for future tasks.",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
-    async ({ agentId }) => {
+    async ({ agentId: requestedAgentId }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
       const { cancelled } = await cancelAgentRunCommand(
         { agentManager, agentStorage, logger: childLogger },
         agentId,
@@ -2522,190 +3037,6 @@ function createToolCatalog(
     },
   );
 
-  // FULCRA(orchestration): FU-349 approve-before-close. The host keeps the assignment; the model only asks.
-  const workStore = () => {
-    const store = agentManager.workAcceptance;
-    if (!store) throw new Error("Approve-before-close is not configured on this daemon.");
-    return store;
-  };
-  // The caller id of an HTTP request is a claim until the agent's own token proves it. Work tools act on that id
-  // (lead, worker, reviewer), so they refuse an unproven one.
-  const verifiedWorkCaller = (): string | undefined => {
-    if (callerAgentId && !callerVerified)
-      throw new Error(
-        "Work tools need a verified agent identity. Restart the session to get its own token.",
-      );
-    return callerAgentId;
-  };
-  const workResult = (value: unknown) => ({
-    content: [],
-    structuredContent: ensureValidJson({ success: true, result: value as never }),
-  });
-  const workOutput = { success: z.boolean(), result: z.unknown() };
-
-  registerTool(
-    "work_assign",
-    {
-      title: "Open work assignment",
-      description:
-        "Record a worker's goal before work starts. The worker cannot be archived or closed until its result is verified and approved. Routine work is approved by its passing check; milestone work by the assigning lead or the owner; a creative look by the owner.",
-      inputSchema: {
-        item: z.string().min(1),
-        project: z.string().min(1),
-        workerId: z.string().min(1),
-        goal: z.string().min(1),
-        acceptance: z.array(z.string()).default([]),
-        approvalClass: z.enum(["routine", "milestone", "creative"]).default("routine"),
-        requestId: z.string().min(1),
-        turnLimit: z.number().int().positive().optional(),
-      },
-      outputSchema: workOutput,
-    },
-    async (input) => {
-      const worker =
-        agentManager.getAgent(input.workerId) ?? (await agentStorage.get(input.workerId));
-      return workResult(
-        await workStore().open({
-          ...input,
-          leadId: verifiedWorkCaller(),
-          cwd: worker?.cwd,
-        }),
-      );
-    },
-  );
-
-  registerTool(
-    "work_submit",
-    {
-      title: "Submit work result",
-      description:
-        "The worker submits its result and check evidence. Failed checks keep the worker running. A passing result waits for approval and starts no further turns.",
-      inputSchema: {
-        candidateKind: z.enum(["commit", "artifact"]),
-        candidateId: z.string().min(1),
-        candidatePath: z.string().optional(),
-        passed: z.boolean(),
-        checks: z.array(z.object({ command: z.string(), exitCode: z.number().int() })),
-        evidence: z.string(),
-      },
-      outputSchema: workOutput,
-    },
-    async (input) => {
-      const caller = verifiedWorkCaller();
-      if (!caller) throw new Error("Only the assigned worker can submit its result.");
-      const submitted = await workStore().submit(
-        caller,
-        { kind: input.candidateKind, id: input.candidateId, path: input.candidatePath },
-        { passed: input.passed, checks: input.checks, evidence: input.evidence },
-      );
-      return workResult(submitted);
-    },
-  );
-
-  registerTool(
-    "work_review",
-    {
-      title: "Review work result",
-      description:
-        "Approve or reject a submitted result. Approval names the exact candidate and evidence digest. Rejection sends the findings to the same worker with a new finish notice.",
-      inputSchema: {
-        item: z.string().min(1),
-        decision: z.enum(["approve", "reject"]),
-        candidateId: z.string().optional(),
-        evidenceDigest: z.string().optional(),
-        milestone: z.string().default("milestone"),
-        findings: z.string().optional(),
-      },
-      outputSchema: workOutput,
-    },
-    async (input) =>
-      workResult(
-        await reviewWork(
-          { agentManager, agentStorage, logger: childLogger },
-          input,
-          (verifiedWorkCaller(), agentManager.currentReviewer(callerAgentId)),
-        ),
-      ),
-  );
-
-  registerTool(
-    "work_wait",
-    {
-      title: "Declare the job a worker waits for",
-      description:
-        "The worker names the job it waits for (a CI run id or PC job id). If a Stop hook or goal repeats three times with no tool action, the host stops the loop and sets the worker to WAITING with this job id.",
-      inputSchema: { jobId: z.string().min(1) },
-      outputSchema: workOutput,
-    },
-    async ({ jobId }) => {
-      const caller = verifiedWorkCaller();
-      if (!caller) throw new Error("Only the assigned worker can declare its job.");
-      workStore().declareJob(caller, jobId);
-      return workResult({ jobId });
-    },
-  );
-
-  registerTool(
-    "work_job_done",
-    {
-      title: "Job completion event",
-      description:
-        "Report that a job finished. Workers waiting for it resume, and each gets the message as its next turn. Repeating the event changes nothing.",
-      inputSchema: { jobId: z.string().min(1), message: z.string().optional() },
-      outputSchema: workOutput,
-    },
-    async ({ jobId, message }) => {
-      verifiedWorkCaller();
-      const items = agentManager.resumeWorkFromJob(jobId);
-      for (const item of items) {
-        const worker = workStore().get(item)?.workerId;
-        if (worker)
-          await sendPromptToAgent({
-            agentManager,
-            agentStorage,
-            agentId: worker,
-            prompt: message ?? `Job ${jobId} finished. Continue ${item}.`,
-            logger: childLogger,
-          });
-      }
-      return workResult({ resumed: items });
-    },
-  );
-
-  registerTool(
-    "work_raise_limit",
-    {
-      title: "Raise a worker's turn limit",
-      description:
-        "The assigning lead raises the turn limit for the current round of a worker that reached it. The worker cannot raise its own limit.",
-      inputSchema: { item: z.string().min(1), turnLimit: z.number().int().positive() },
-      outputSchema: workOutput,
-    },
-    async ({ item, turnLimit }) =>
-      workResult(
-        await workStore().raiseTurnLimit(
-          item,
-          (verifiedWorkCaller(), agentManager.currentReviewer(callerAgentId)),
-          turnLimit,
-        ),
-      ),
-  );
-
-  registerTool(
-    "work_cancel",
-    {
-      title: "Cancel work assignment",
-      description:
-        "Cancel an assignment. This records CANCELLED, never DONE, and lets the worker be archived. Only the assigning lead or the owner can cancel.",
-      inputSchema: { item: z.string().min(1), reason: z.string().min(1) },
-      outputSchema: workOutput,
-    },
-    async ({ item, reason }) =>
-      workResult(
-        await workStore().cancel(item, agentManager.currentReviewer(callerAgentId), reason),
-      ),
-  );
-
   registerTool(
     "archive_agent",
     {
@@ -2713,35 +3044,26 @@ function createToolCatalog(
       description:
         "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list.",
       inputSchema: {
-        agentId: z.string(),
-        force: z.boolean().optional(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
       },
       outputSchema: {
         success: z.boolean(),
-        transferredLedgerItems: z.array(z.string()).optional(),
       },
     },
-    async ({ agentId, force }) => {
-      const archive = () =>
-        archiveAgentCommand(
-          {
-            agentManager,
-            agentStorage,
-            logger: childLogger,
-          },
-          agentId,
-        );
-      if (force) verifiedWorkCaller();
-      const transferred = force
-        ? await agentManager.withArchiveLedgerTransfer(agentId, archive)
-        : undefined;
-      if (!force) await archive();
+    async ({ agentId: requestedAgentId }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
+      await archiveAgentCommand(
+        {
+          agentManager,
+          agentStorage,
+          logger: childLogger,
+        },
+        agentId,
+        callerAgentId ? { actorAgentId: callerAgentId } : undefined,
+      );
       return {
         content: [],
-        structuredContent: ensureValidJson({
-          success: true,
-          ...(transferred ? { transferredLedgerItems: transferred.transferredLedgerItems } : {}),
-        }),
+        structuredContent: ensureValidJson({ success: true }),
       };
     },
   );
@@ -2752,13 +3074,14 @@ function createToolCatalog(
       title: "Kill agent",
       description: "Terminate an agent session permanently.",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
-    async ({ agentId }) => {
+    async ({ agentId: requestedAgentId }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
       await closeAgentCommand({ agentManager }, agentId);
       return {
         content: [],
@@ -2773,7 +3096,7 @@ function createToolCatalog(
       title: "Update agent",
       description: "Update an agent name, labels, and/or runtime settings.",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
         name: z.string().optional(),
         labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
         settings: UpdateAgentSettingsInputSchema.optional().describe(
@@ -2784,8 +3107,22 @@ function createToolCatalog(
         success: z.boolean(),
       },
     },
-    async ({ agentId, name, labels, settings }) => {
-      agentManager.assertInjectionLabelWrite(labels);
+    async ({ agentId: requestedAgentId, name, labels, settings }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
+      callerPolicy.assertMutableLabels(labels);
+      await callerPolicy.assertSelfWithinCeiling({
+        agentId,
+        modeId: settings?.modeId,
+        featurePatch: settings?.features,
+      });
+      const hasRuntimeSettings =
+        settings?.modeId !== undefined ||
+        settings?.model !== undefined ||
+        settings?.thinkingOptionId !== undefined ||
+        Boolean(settings?.features);
+      if (hasRuntimeSettings) {
+        await loadAgentForSettings(agentId);
+      }
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
       }
@@ -2796,15 +3133,10 @@ function createToolCatalog(
         await agentManager.setAgentThinkingOption(agentId, settings.thinkingOptionId);
       }
       if (settings?.features) {
-        for (const [featureId, value] of Object.entries(settings.features)) {
-          await agentManager.setAgentFeature(agentId, featureId, value);
-        }
+        await agentManager.setAgentOptions(agentId, settings.features);
       }
 
-      if (name !== undefined || labels !== undefined) {
-        const result = await updateAgentCommand({ agentManager }, { agentId, name, labels });
-        if (!result.accepted) throw new Error(result.error ?? "Agent update rejected");
-      }
+      await updateAgentCommand({ agentManager }, { agentId, name, labels });
 
       return {
         content: [],
@@ -2874,11 +3206,81 @@ function createToolCatalog(
   );
 
   registerTool(
+    "update_workspace",
+    {
+      title: "Update workspace",
+      description:
+        "Update a workspace's title and/or structured metadata. Omit workspaceId to update your current workspace. Metadata is a top-level patch where keys replace their values and null removes a key. Common keys include issues (array of issue URLs or refs) and body/summary/notes; any JSON-serializable custom keys are allowed.",
+      inputSchema: {
+        workspaceId: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe("Workspace id to update. Omit to update your current workspace."),
+        title: z
+          .string()
+          .trim()
+          .min(1, "title cannot be empty")
+          .nullable()
+          .optional()
+          .describe(
+            "New user-visible workspace title. Pass null to clear and revert to the derived name.",
+          ),
+        metadata: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe(
+            "Structured metadata patch (top-level keys replace; null removes a key). Common keys include issues (array of issue URLs or refs) and body/summary/notes; any JSON-serializable custom keys are allowed.",
+          ),
+      },
+      outputSchema: WorkspaceAutomationSummarySchema.shape,
+    },
+    async ({ workspaceId: requestedWorkspaceId, title, metadata }) => {
+      if (title === undefined && metadata === undefined) {
+        throw new PaseoToolInputError("Specify at least one field to update: title or metadata");
+      }
+      if (!options.workspaceRegistry) {
+        throw new Error("Workspace registry is required to update workspaces");
+      }
+      if (!options.emitWorkspaceUpdatesForWorkspaceIds) {
+        throw new Error("Workspace update emitter is required to update workspaces");
+      }
+
+      const validatedPatch =
+        metadata !== undefined ? validateWorkspaceMetadataPatch(metadata) : undefined;
+      const workspaceId = resolveWorkspaceIdForRename(requestedWorkspaceId);
+      const updated = await options.workspaceRegistry.update(workspaceId, (existing) => {
+        if (existing.archivedAt) {
+          throw new PaseoToolInputError(`Workspace ${workspaceId} is archived`);
+        }
+        return {
+          ...existing,
+          ...(title !== undefined ? { title } : {}),
+          ...(validatedPatch !== undefined
+            ? { metadata: applyRecordPatch<JsonValue>(existing.metadata, validatedPatch) }
+            : {}),
+          updatedAt: new Date().toISOString(),
+        };
+      });
+      if (!updated) {
+        throw new PaseoToolInputError(`Workspace ${workspaceId} not found`);
+      }
+      await options.emitWorkspaceUpdatesForWorkspaceIds([workspaceId]);
+
+      return {
+        content: [],
+        structuredContent: ensureValidJson(toWorkspaceAutomationSummary(updated)),
+      };
+    },
+  );
+
+  registerTool(
     "list_workspace_scripts",
     {
       title: "List workspace scripts",
       description:
-        "List configured workspace scripts and their lifecycle, service port, proxy URL, health, and terminal ID.",
+        "List configured workspace scripts and their lifecycle, service port, active tunnel, health, and terminal ID.",
       inputSchema: {
         workspaceId: z.string().describe("Workspace ID whose configured scripts to list."),
       },
@@ -3021,6 +3423,7 @@ function createToolCatalog(
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
       const terminal = await terminalManager.createTerminal({
+        origin: { source: "agent" },
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),
@@ -3174,13 +3577,30 @@ function createToolCatalog(
           ),
           cwd: z.string().optional(),
           isolation: z.enum(["local", "worktree"]).optional(),
+          archiveOnFinish: z
+            .boolean()
+            .optional()
+            .describe(
+              "Archive each run's workspace and agent when the run ends. Defaults to true; pass false to keep them active.",
+            ),
           maxRuns: z.number().int().positive().optional(),
           expiresIn: scheduleDurationInputSchema.optional(),
         })
         .superRefine(addScheduleCadenceIssue),
       outputSchema: ScheduleSummarySchema.shape,
     },
-    async ({ prompt, cron, timezone, name, provider, cwd, isolation, maxRuns, expiresIn }) => {
+    async ({
+      prompt,
+      cron,
+      timezone,
+      name,
+      provider,
+      cwd,
+      isolation,
+      archiveOnFinish,
+      maxRuns,
+      expiresIn,
+    }) => {
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
@@ -3192,7 +3612,7 @@ function createToolCatalog(
           cron,
           ...(timezone !== undefined ? { timezone } : {}),
         }),
-        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation }),
+        target: resolveNewAgentScheduleTarget({ provider, cwd, isolation, archiveOnFinish }),
         ...(name?.trim() ? { name: name.trim() } : {}),
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
@@ -3204,6 +3624,67 @@ function createToolCatalog(
       };
     },
   );
+
+  if (options.changeRequestWatches) {
+    const watches = options.changeRequestWatches;
+    const inputSchema = {
+      url: z
+        .string()
+        .trim()
+        .min(1)
+        .describe("URL of a pull request or merge request on a supported forge."),
+    };
+    registerTool(
+      "subscribe_change_request",
+      {
+        title: "Watch change request",
+        description:
+          "Watch a pull request or merge request for check failures, passing checks, new comments, reviews, approvals, merge queue removals, and closure. Returns the current state and sends future updates after your current turn. While active, this watch keeps your status as waiting so subscribers are not notified until your watch ends; if you need to contact your parent or another agent before the watch finishes, call send_agent_prompt explicitly or call unsubscribe_change_request.",
+        inputSchema,
+        outputSchema: {
+          url: z.string(),
+          ...changeRequestStatusSchema.shape,
+          subscribed: z.boolean(),
+          stale: z
+            .boolean()
+            .describe("The last stored status is shown because a fresh read is pending or failed."),
+        },
+      },
+      async ({ url }) => {
+        if (!callerAgentId) {
+          throw new PaseoToolInputError(
+            "subscribe_change_request requires an agent-scoped session",
+          );
+        }
+        resolveCallerAgent();
+        return {
+          content: [],
+          structuredContent: ensureValidJson(await watches.subscribe(callerAgentId, url)),
+        };
+      },
+    );
+    registerTool(
+      "unsubscribe_change_request",
+      {
+        title: "Stop watching change request",
+        description: "Stop your watch and discard its unsent updates.",
+        inputSchema,
+        outputSchema: { url: z.string(), removed: z.boolean() },
+      },
+      async ({ url }) => {
+        if (!callerAgentId) {
+          throw new PaseoToolInputError(
+            "unsubscribe_change_request requires an agent-scoped session",
+          );
+        }
+        resolveCallerAgent();
+        return {
+          content: [],
+          structuredContent: ensureValidJson(await watches.unsubscribe(callerAgentId, url)),
+        };
+      },
+    );
+  }
 
   registerTool(
     "create_heartbeat",
@@ -3451,6 +3932,10 @@ function createToolCatalog(
             .optional()
             .describe("New mode for new-agent target (null to clear)."),
           cwd: z.string().trim().min(1).optional().describe("New cwd for new-agent target."),
+          archiveOnFinish: z
+            .boolean()
+            .optional()
+            .describe("Archive the workspace and agent of later runs when each run ends."),
           expiresIn: scheduleDurationInputSchema
             .optional()
             .describe("New relative expiry duration (for example: 1h, 2d)."),
@@ -3559,6 +4044,7 @@ function createToolCatalog(
     async ({ provider }) => {
       const models = await providerSnapshotManager.listModels({
         provider,
+        cwd: resolveCallerAgent()?.cwd,
         wait: true,
       });
       return {
@@ -3578,19 +4064,48 @@ function createToolCatalog(
       description:
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating, then copy its `provider`, `model`, `modeId`, `thinkingOptionId`, and " +
-        "`featureValues` into create_agent (there is no `profile` parameter). Returns an empty " +
-        "list if none are configured.",
+        "delegating, then map it into create_agent (there is no `profile` parameter): " +
+        "`provider` and `model` combined as `provider/model` go to `provider`, `modeId` to " +
+        "`settings.modeId`, `thinkingOptionId` to `settings.thinkingOptionId`, `systemPrompt` " +
+        "to `settings.systemPrompt`, and `options` to `settings.features`. " +
+        "Returns an empty list if none are configured. When host usage reporting is enabled, " +
+        "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
+        "Factor usage, exhaustion, reset times and staleness into profile choice alongside notes.",
       inputSchema: {},
       outputSchema: {
-        profiles: z.array(AgentProfileSchema),
+        usage: z.record(z.string(), CompactUsageReportSchema).optional(),
+        profiles: z.array(
+          AgentProfileSchema.extend({ usageReportIds: z.array(z.string()).optional() }),
+        ),
       },
     },
     async () => {
       const profiles = daemonConfigStore?.get().agentProfiles ?? [];
+      let output: {
+        usage?: Record<string, z.infer<typeof CompactUsageReportSchema>>;
+        profiles: typeof profiles;
+      } = { profiles };
+      if (options.resolveTargetUsageReports && profiles.length) {
+        try {
+          const reports = await options.resolveTargetUsageReports(
+            profiles.map(({ provider, model }) => ({ provider, model })),
+          );
+          const usage: Record<string, z.infer<typeof CompactUsageReportSchema>> = {};
+          const matched = profiles.map((profile, index) => {
+            const entries = reports[index] ?? [];
+            for (const entry of entries) usage[entry.id] = projectCompactUsageReport(entry);
+            return entries.length
+              ? Object.assign({}, profile, { usageReportIds: entries.map((entry) => entry.id) })
+              : profile;
+          });
+          if (Object.keys(usage).length) output = { usage, profiles: matched };
+        } catch (error) {
+          childLogger.warn({ err: error }, "Failed to resolve profile usage");
+        }
+      }
       return {
         content: [],
-        structuredContent: ensureValidJson({ profiles }),
+        structuredContent: ensureValidJson(JSON.parse(JSON.stringify(output))),
       };
     },
   );
@@ -3633,13 +4148,13 @@ function createToolCatalog(
         throw new PaseoToolInputError(entry.error ?? `Provider '${providerId}' is unavailable`);
       }
       const selectedModel = settings?.model ?? resolvedProviderModel.model;
-      const features = await agentManager.listDraftFeatures({
+      const { controls, options: effectiveOptions } = await agentManager.listDraftControls({
         provider: providerId,
         cwd: resolvedCwd,
         ...(settings?.modeId ? { modeId: settings.modeId } : {}),
         ...(selectedModel ? { model: selectedModel } : {}),
         ...(settings?.thinkingOptionId ? { thinkingOptionId: settings.thinkingOptionId } : {}),
-        ...(settings?.features ? { featureValues: settings.features } : {}),
+        ...(settings?.features ? { providerOptions: settings.features } : {}),
       });
       return {
         content: [],
@@ -3651,7 +4166,7 @@ function createToolCatalog(
           status: summary.status,
           modes: summary.modes,
           selectedModel: selectedModel ?? null,
-          features,
+          features: featuresFromControls({ controls, options: effectiveOptions }),
         }),
       };
     },
@@ -3663,7 +4178,7 @@ function createToolCatalog(
       title: "Get agent activity",
       description: "Return recent agent timeline entries as a curated summary.",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
@@ -3676,31 +4191,30 @@ function createToolCatalog(
         content: z.string(),
       },
     },
-    async ({ agentId, limit, fullResult }) => {
-      await ensureAgentLoaded(agentId, {
+    async ({ agentId: requestedAgentId, limit }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
+      const source = await loadAgentHistory(agentId, {
         agentManager,
         agentStorage,
         logger: childLogger,
+      }).catch((error) => {
+        if (error instanceof AgentNotFoundError) {
+          throw new PaseoToolInputError(error.message);
+        }
+        throw error;
       });
-      const timeline = agentManager.getTimeline(agentId);
-      const snapshot = agentManager.getAgent(agentId);
-
-      // Fulcra: compact results list the timeline errors.
-      const errors = timeline.flatMap((item) => {
-        if (item.type === "error" || (item.type === "notification" && item.level === "error"))
-          return [{ message: item.message }];
-        if (item.type === "tool_call" && item.status === "failed")
-          return [{ message: `${item.name} failed`, error: item.error }];
-        return [];
-      });
+      const timeline = await agentManager.getTimeline(agentId);
+      const currentModeId =
+        source.kind === "live"
+          ? (agentManager.getAgent(agentId) ?? source.agent).currentModeId
+          : (source.record.lastModeId ?? null);
 
       return {
         content: [],
         structuredContent: ensureValidJson({
           agentId,
           ...summarizeAgentActivity(timeline, limit),
-          currentModeId: snapshot?.currentModeId ?? null,
-          ...(!fullResult && errors.length ? { errors } : {}),
+          currentModeId: currentModeId ?? null,
         }),
       };
     },
@@ -3713,7 +4227,7 @@ function createToolCatalog(
       description:
         "Switch the agent's session mode (plan, bypassPermissions, read-only, auto, etc.).",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
         modeId: z.string(),
       },
       outputSchema: {
@@ -3721,7 +4235,10 @@ function createToolCatalog(
         newMode: z.string(),
       },
     },
-    async ({ agentId, modeId }) => {
+    async ({ agentId: requestedAgentId, modeId }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
+      await callerPolicy.assertSelfWithinCeiling({ agentId, modeId });
+      await loadAgentForSettings(agentId);
       const result = await setAgentModeCommand({ agentManager }, { agentId, modeId });
       return {
         content: [],
@@ -3748,7 +4265,13 @@ function createToolCatalog(
       },
     },
     async () => {
-      const permissions = agentManager.listAgents().flatMap((agent) => {
+      const visibleAgents: ManagedAgent[] = [];
+      for (const agent of agentManager.listAgents()) {
+        if (await callerPolicy.isDescendant({ agentId: agent.id, labels: agent.labels })) {
+          visibleAgents.push(agent);
+        }
+      }
+      const permissions = visibleAgents.flatMap((agent) => {
         const payload = toAgentPayload(agent);
         return payload.pendingPermissions.map((request) => ({
           agentId: agent.id,
@@ -3771,7 +4294,7 @@ function createToolCatalog(
       description:
         "Approve or deny a pending permission request with an AgentManager-compatible response payload.",
       inputSchema: {
-        agentId: z.string(),
+        agentId: AGENT_ID_INPUT_SCHEMA,
         requestId: z.string(),
         response: AgentPermissionResponseSchema,
       },
@@ -3779,7 +4302,9 @@ function createToolCatalog(
         success: z.boolean(),
       },
     },
-    async ({ agentId, requestId, response }) => {
+    async ({ agentId: requestedAgentId, requestId, response }) => {
+      const agentId = await resolveToolAgentId(requestedAgentId);
+      await callerPolicy.assertDescendant({ agentId }, "respond to permissions for");
       await respondToAgentPermission({
         agentManager,
         agentId,
@@ -3798,6 +4323,8 @@ function createToolCatalog(
     agentManager,
     callerAgentId,
     scope,
+    toolsEnabled: toolsConfig.enabled,
+    allowedPermissions: options.allowedPermissions,
     tools,
     builtinNames,
     policy: options.paseoToolPolicy,
@@ -3840,14 +4367,29 @@ function archiveWorktreeDependencies(
   if (!options.clearWorkspaceArchiving) {
     throw new Error("Workspace archiving clearer is required to archive worktrees");
   }
+  if (!options.assertWorkspaceAutomationAllowed) {
+    throw new Error("Workspace automation gate is required to archive worktrees");
+  }
+  if (!options.isCheckoutUntrusted) {
+    throw new Error("Checkout trust lookup is required to archive worktrees");
+  }
   return {
+    lifecycle: options.lifecycle ?? null,
     paseoHome: options.paseoHome,
     paseoWorktreesBaseRoot: options.worktreesRoot,
+    worktreeManagers: options.worktreeManagers,
+    workspaceArchiveOperations: options.workspaceArchiveOperations,
+    assertWorkspaceAutomationAllowed: options.assertWorkspaceAutomationAllowed,
+    isCheckoutUntrusted: options.isCheckoutUntrusted,
     github: options.github,
     workspaceGitService: options.workspaceGitService,
+    projectConfigStore: options.projectConfigStore,
     agentManager: context.agentManager,
     agentStorage: context.agentStorage,
     findWorkspaceIdForCwd: options.findWorkspaceIdForCwd,
+    ...(options.workspaceRegistry
+      ? { getWorkspace: (workspaceId: string) => options.workspaceRegistry!.get(workspaceId) }
+      : {}),
     listActiveWorkspaces: options.listActiveWorkspaces,
     archiveWorkspaceRecord: options.archiveWorkspaceRecord,
     emitWorkspaceUpdatesForWorkspaceIds: options.emitWorkspaceUpdatesForWorkspaceIds,
@@ -3863,4 +4405,37 @@ function archiveWorktreeDependencies(
       ),
     sessionLogger: context.logger,
   };
+}
+
+async function projectLiveAgentSnapshot(
+  deps: { agentManager: AgentManager; agentStorage: AgentStorage; logger: Logger },
+  agent: ManagedAgent,
+) {
+  const snapshot = await serializeSnapshotWithMetadata(deps.agentStorage, agent, deps.logger);
+  const backgroundWork = deps.agentManager.getAgentBackgroundWorkSummary(agent.id);
+  return {
+    ...snapshot,
+    ...(backgroundWork ? { backgroundWork } : {}),
+    waitingOn: deps.agentManager.getAgentWaitingOn(agent.id),
+    localWaitingOn:
+      typeof deps.agentManager.getAgentLocalWaitingOn === "function"
+        ? deps.agentManager.getAgentLocalWaitingOn(agent.id)
+        : deps.agentManager.getAgentWaitingOn(agent.id),
+  };
+}
+
+function projectStoredAgentSnapshot(
+  deps: { agentManager: AgentManager; providerSnapshotManager: ProviderSnapshotManager },
+  record: StoredAgentRecord,
+) {
+  return buildStoredAgentPayload(
+    record,
+    new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
+    (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
+    deps.agentManager.getAgentBackgroundWorkSummary(record.id),
+    deps.agentManager.getAgentWaitingOn(record.id),
+    typeof deps.agentManager.getAgentLocalWaitingOn === "function"
+      ? deps.agentManager.getAgentLocalWaitingOn(record.id)
+      : deps.agentManager.getAgentWaitingOn(record.id),
+  );
 }

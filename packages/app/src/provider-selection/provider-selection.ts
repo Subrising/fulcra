@@ -23,29 +23,25 @@ export interface ProviderSelectionModelRow {
   modelLabel: string;
   description?: string;
   isDefault?: boolean;
+  /** A previous release, folded behind the current models. */
+  legacy?: boolean;
 }
 
 function buildModelRowKey(provider: string, modelId: string): string {
   return `${provider}:${modelId}`;
 }
 
-export interface ProviderModelSelectionWarning {
-  message: string;
-  fetchedAt?: string;
-}
-
 export type ProviderModelSelection =
-  | { kind: "models"; rows: ProviderSelectionModelRow[]; warning?: ProviderModelSelectionWarning }
+  | { kind: "models"; rows: ProviderSelectionModelRow[] }
   | { kind: "loading" }
-  // The host reported the provider's CLI as not available (not installed) — distinct from a CLI that
-  // is installed and failed, which stays an error.
-  | { kind: "unavailable" }
   | { kind: "error"; message: string };
 
 export interface ProviderSelectorProvider {
   id: string;
   label: string;
   modelSelection: ProviderModelSelection;
+  /** User-picked model IDs, in display order. Absent means the user picked none. */
+  shownModels?: readonly string[];
 }
 
 export interface ProviderSelectionState {
@@ -75,6 +71,7 @@ function buildModelRows(
     modelLabel: model.label,
     description: model.description ?? model.id,
     isDefault: model.isDefault,
+    ...(model.legacy ? { legacy: true } : {}),
   }));
 }
 
@@ -113,21 +110,6 @@ function buildEntryModelSelection(
   label: string,
   isConnected: boolean,
 ): ProviderModelSelection {
-  const failed = entry.status === "error" || (entry.status === "unavailable" && !!entry.error);
-  if (failed) {
-    const message = entry.error ?? i18n.t("providerSelection.unknownError");
-    const rows = buildModelRows(
-      entry.provider,
-      label,
-      filterSelectableModels(entry.models ?? []) ?? [],
-    );
-    if (rows.length > 0) {
-      const warning: ProviderModelSelectionWarning = { message };
-      if (entry.fetchedAt !== undefined) warning.fetchedAt = entry.fetchedAt;
-      return { kind: "models", rows, warning };
-    }
-    return { kind: "error", message };
-  }
   if ((entry.models?.length ?? 0) > 0) {
     return buildModelSelection(entry.provider, label, entry.models ?? null);
   }
@@ -138,9 +120,6 @@ function buildEntryModelSelection(
     return isConnected
       ? { kind: "loading" }
       : { kind: "error", message: i18n.t("providerSelection.readiness.hostDisconnected") };
-  }
-  if (entry.status === "unavailable" && !entry.error) {
-    return { kind: "unavailable" };
   }
   return {
     kind: "error",
@@ -169,25 +148,36 @@ export function buildProviderSelectorProviders(input: {
   }));
 }
 
+/** One provider in a selector, whatever its state. */
+export function buildSelectorProvider(
+  entry: ProviderSnapshotEntry,
+  isConnected = true,
+): ProviderSelectorProvider {
+  const label = entry.label ?? entry.provider;
+  return {
+    id: entry.provider,
+    label,
+    modelSelection: buildEntryModelSelection(entry, label, isConnected),
+    ...(entry.shownModels ? { shownModels: entry.shownModels } : {}),
+  };
+}
+
+/**
+ * The providers a user can pick a model from: enabled, and installed or still being probed. The
+ * provider of the picker's current choice stays whatever its state, so the selector still names
+ * it. Every picker says what that choice is, or `null` for none, so none can forget it.
+ */
 export function buildSelectableProviderSelectorProviders(
   entries: ProviderSnapshotEntry[] | undefined,
-  isConnected = true,
+  options: { isConnected?: boolean; selectedProvider: string | null },
 ): ProviderSelectorProvider[] {
-  const providers = (entries ?? [])
-    .filter((entry) => entry.enabled)
-    .map((entry) => {
-      const label = entry.label ?? entry.provider;
-      return {
-        id: entry.provider,
-        label,
-        modelSelection: buildEntryModelSelection(entry, label, isConnected),
-      };
-    });
-  // Providers whose CLI is not installed go last, in the host's order; everything else keeps its place.
-  return [
-    ...providers.filter((provider) => provider.modelSelection.kind !== "unavailable"),
-    ...providers.filter((provider) => provider.modelSelection.kind === "unavailable"),
-  ];
+  const { isConnected = true, selectedProvider } = options;
+  return (entries ?? [])
+    .filter(
+      (entry) =>
+        entry.provider === selectedProvider || (entry.enabled && entry.status !== "unavailable"),
+    )
+    .map((entry) => buildSelectorProvider(entry, isConnected));
 }
 
 export function getProviderModelRows(
@@ -226,9 +216,6 @@ export function resolveSelectedModelLabel(input: {
   }
   if (provider.modelSelection.kind === "error") {
     return i18n.t("providerSelection.error");
-  }
-  if (provider.modelSelection.kind === "unavailable") {
-    return i18n.t("providerSelection.unavailable");
   }
   if (provider.modelSelection.kind !== "models") {
     return i18n.t("providerSelection.selectModel");
@@ -346,7 +333,7 @@ export function buildDraftCommandTarget(input: {
   cwd: string;
   effectiveModelId: string;
   effectiveThinkingOptionId: string;
-  featureValues?: Record<string, unknown>;
+  providerOptions?: Record<string, unknown>;
 }): DraftCommandTarget {
   const cwd = input.cwd.trim();
   if (!cwd) {
@@ -366,7 +353,7 @@ export function buildDraftCommandTarget(input: {
     ...(input.effectiveThinkingOptionId
       ? { thinkingOptionId: input.effectiveThinkingOptionId }
       : {}),
-    ...(input.featureValues ? { featureValues: input.featureValues } : {}),
+    ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
   };
   return { status: "ready", config };
 }

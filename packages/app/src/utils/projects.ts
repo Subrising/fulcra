@@ -1,8 +1,10 @@
-import { sessionDisplayName } from "@/utils/session-display-name";
-import type { SidebarConversationLabel } from "@/hooks/sidebar-conversation-labels";
-import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-store";
+import {
+  resolveWorkspaceBranch,
+  type ProjectDescriptor,
+  type WorkspaceDescriptor,
+} from "@/stores/session-store";
 import type { HostProjectListItem } from "@/projects/host-project-model";
-import { buildWorkspaceStructureProjects } from "@/projects/workspace-structure";
+import { buildWorkspaceStructure } from "@/projects/workspace-structure";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 
 export interface WorkspaceSummary {
@@ -10,6 +12,8 @@ export interface WorkspaceSummary {
   name: string;
   title?: string;
   workspaceKind: WorkspaceDescriptor["workspaceKind"];
+  /** Started by automation rather than the user. The sidebar hides it unless asked. */
+  background: boolean;
   status: WorkspaceDescriptor["status"];
   currentBranch: string | null;
   archivingAt?: string;
@@ -55,11 +59,18 @@ export interface ProjectHost {
 
 export interface BuildProjectsInput {
   hosts: ProjectHost[];
-  conversationLabels?: ReadonlyMap<string, SidebarConversationLabel>;
+}
+
+/** A workspace that belongs to no project, on the host that runs it. */
+export interface UnownedWorkspaceEntry {
+  serverId: string;
+  serverName: string;
+  workspace: WorkspaceSummary;
 }
 
 export interface BuildProjectsResult {
   projects: ProjectSummary[];
+  unownedWorkspaces: UnownedWorkspaceEntry[];
 }
 
 export function getProjectSummaryForHostProject(
@@ -116,7 +127,7 @@ function findProjectMetadata(
     if (project.projectId === projectId) {
       return {
         customName: project.projectCustomName ?? null,
-        displayName: project.projectCustomName ?? project.projectDisplayName,
+        displayName: project.projectDisplayName,
       };
     }
   }
@@ -124,13 +135,13 @@ function findProjectMetadata(
 }
 
 function buildHostProjectEntries(hosts: ProjectHost[]): HostProjectListItem[] {
-  return buildWorkspaceStructureProjects({
+  return buildWorkspaceStructure({
     sessions: hosts.map((host) => ({
       serverId: host.serverId,
       projects: host.projects,
       workspaces: host.workspaces,
     })),
-  });
+  }).projects;
 }
 
 function resolveHostRepoRoot(input: {
@@ -155,14 +166,14 @@ function toChangeRequestNumber(workspace: WorkspaceDescriptor): number | null {
 }
 
 function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {
-  const currentBranch = workspace.gitRuntime?.currentBranch?.trim();
   return {
     id: workspace.id,
     name: workspace.name,
     ...(workspace.title ? { title: workspace.title } : {}),
     workspaceKind: workspace.workspaceKind,
+    background: workspace.background ?? false,
     status: workspace.status,
-    currentBranch: currentBranch && currentBranch !== "HEAD" ? currentBranch : null,
+    currentBranch: resolveWorkspaceBranch(workspace),
     ...(workspace.archivingAt ? { archivingAt: workspace.archivingAt } : {}),
     changeRequestNumber: toChangeRequestNumber(workspace),
     statusEnteredAt: workspace.statusEnteredAt,
@@ -273,6 +284,7 @@ function attachHostWorkspaces(
   );
 
   for (const workspace of host.workspaces) {
+    if (workspace.projectId === null) continue;
     const key = projectViewKeyByProjectId.get(workspace.projectId);
     if (key) groups.get(key)?.hostsByServerId.get(host.serverId)?.workspaces.push(workspace);
   }
@@ -291,39 +303,6 @@ export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
   }
 
   const projects = Array.from(groups.values()).map(toProjectSummary);
-  // These summaries are fresh display objects; descriptors and routing identities stay untouched.
-  for (const project of projects) {
-    const labels = project.hosts
-      .flatMap((host) =>
-        host.workspaces.map(
-          (workspace) =>
-            input.conversationLabels?.get(`${host.serverId}:${workspace.id}`)?.projectName,
-        ),
-      )
-      .filter((name): name is string => Boolean(name));
-    let conversationTitle: string | null | undefined = null;
-    if (project.totalWorkspaceCount === 1) conversationTitle = labels[0];
-    else if (labels.length) conversationTitle = "Saved conversations";
-    project.projectName = sessionDisplayName(
-      project.projectName,
-      project.projectCustomName,
-      conversationTitle,
-    );
-    for (const host of project.hosts) {
-      host.projectName = sessionDisplayName(
-        host.projectName,
-        host.projectCustomName,
-        conversationTitle,
-      );
-      for (const workspace of host.workspaces) {
-        workspace.name = sessionDisplayName(
-          workspace.name,
-          workspace.title,
-          input.conversationLabels?.get(`${host.serverId}:${workspace.id}`)?.workspaceName,
-        );
-      }
-    }
-  }
   projects.sort((left, right) => {
     const name = left.projectName.localeCompare(right.projectName);
     if (name !== 0) {
@@ -332,5 +311,15 @@ export function buildProjects(input: BuildProjectsInput): BuildProjectsResult {
     return left.viewKey.localeCompare(right.viewKey);
   });
 
-  return { projects };
+  const unownedWorkspaces = input.hosts.flatMap((host) =>
+    host.workspaces
+      .filter((workspace) => workspace.projectId === null)
+      .map((workspace) => ({
+        serverId: host.serverId,
+        serverName: host.serverName,
+        workspace: toWorkspaceSummary(workspace),
+      })),
+  );
+
+  return { projects, unownedWorkspaces };
 }

@@ -1,8 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { Pressable, Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
-import { Info } from "lucide-react-native";
+import Info from "lucide-react-native/icons/info";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -41,7 +40,6 @@ export function SettingsInfoTip({
   testID,
 }: SettingsInfoTipProps) {
   const { t } = useTranslation();
-  const touch = useTouchTargets();
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile>
       <TooltipTrigger asChild>
@@ -50,7 +48,7 @@ export function SettingsInfoTip({
           accessibilityLabel={accessibilityLabel ?? t("settings.groupInfo", { title })}
           testID={testID}
           hitSlop={8}
-          style={[styles.button, touch && touchTargetStyles.iconButton]}
+          style={styles.button}
         >
           <ThemedTipIcon icon={icon} uniProps={mutedIconMapping} />
         </Pressable>

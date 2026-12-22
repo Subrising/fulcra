@@ -1,11 +1,10 @@
-import { useMemo, type ReactElement, type ReactNode } from "react";
+import { type ReactElement, type ReactNode } from "react";
 import { Text, View, type PressableProps, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { isWeb } from "@/constants/platform";
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import {
   iconButtonChromeFrameStyle,
   useIconButtonChromeStyle,
@@ -47,16 +46,10 @@ export function HeaderToggleButton({
       ? ({ "aria-expanded": expandedState } as Record<string, boolean>)
       : null;
 
-  // FU-73: a 48 px target on a touch screen; the drawn icon frame stays the same.
-  const touch = useTouchTargets();
-  const touchStyle = useMemo(
-    () => (touch ? [style, touchTargetStyles.icon] : style),
-    [style, touch],
-  );
   const combinedStyle = useIconButtonChromeStyle({
     size: "large",
     disabled: Boolean(disabled),
-    style: touchStyle,
+    style,
   });
 
   return (

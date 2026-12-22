@@ -28,9 +28,7 @@ export function fingerprintLimitResumeBinding(
   const orderedOptions = Object.keys(options)
     .sort()
     .map((key) => [key, options[key]]);
-  const features = Object.keys(config.featureValues ?? {})
-    .sort()
-    .map((key) => [key, config.featureValues![key]]);
+  const features: unknown[] = [];
   const intent = createHash("sha256")
     .update(
       JSON.stringify([

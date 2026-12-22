@@ -70,8 +70,7 @@ function discoverAlternativeRoutes(): string[] {
     .filter((entry) => entry.isFile() && entry.name.endsWith(".tsx"))
     .map((entry) => entry.name.replace(/\.tsx$/, ""))
     .sort();
-  // There is no /alternatives index page, so list only the comparison pages.
-  return slugs.map((slug) => `/alternatives/${slug}`);
+  return ["/alternatives", ...slugs.map((slug) => `/alternatives/${slug}`)];
 }
 
 function discoverBlogRoutes(): string[] {
@@ -130,8 +129,12 @@ export default defineConfig((): UserConfig => {
       },
     },
     plugins: [
-      cloudflare({ viteEnvironment: { name: "ssr" } }),
-      // Generated workspace outputs can contain incomplete package-local configs.
+      cloudflare({
+        viteEnvironment: { name: "ssr" },
+        ...(process.env.WEBSITE_E2E_PERSIST_PATH
+          ? { persistState: { path: process.env.WEBSITE_E2E_PERSIST_PATH } }
+          : {}),
+      }),
       tsConfigPaths({ projects: [path.join(__dirname, "tsconfig.json")] }),
       tanstackStart({
         router: {
