@@ -385,6 +385,34 @@ files.push(
   "../src/control/environments.fixture.mjs",
   "../src/control/environments.test.mjs",
 );
+// For you: the first screen. One card contract, a file store, an adapter for decisions and held messages, and the client.
+files.push(
+  "shared/for-you/card.mjs",
+  "shared/for-you/card.d.mts",
+  "shared/for-you/card.test.mjs",
+  "shared/for-you/rpc.ts",
+  "server/for-you/store.mjs",
+  "server/for-you/store.d.mts",
+  "server/for-you/service.ts",
+  "server/for-you/for-you.test.mjs",
+  "client/for-you/index.tsx",
+  "client/for-you/card-view.tsx",
+  "client/for-you/media.tsx",
+  "client/for-you/picture.tsx",
+  "client/for-you/finished.tsx",
+  "client/for-you/finished-model.mjs",
+  "client/for-you/finished-model.d.mts",
+  "client/for-you/outbox.mjs",
+  "client/for-you/outbox.d.mts",
+  "client/for-you/outbox.test.mjs",
+  "client/for-you/seams.ts",
+  "screens/for-you/bundle.mjs",
+  "screens/for-you/entry.jsx",
+  "screens/for-you/fixtures.mjs",
+  "screens/for-you/plugin-client.mjs",
+  "screens/for-you/plugin-ui.mjs",
+  "verify-for-you-screens.mjs",
+);
 // This standalone plugin repository does not own the separately released controller.
 for (let i = files.length - 1; i >= 0; i--) if (files[i].startsWith("../src/")) files.splice(i, 1);
 const source = () => Object.fromEntries(files.map((name) => [name, hash(path.join(root, name))]));
@@ -571,6 +599,9 @@ try {
       "runtime/session-steps.test.mjs",
       "runtime/session-defaults.test.mjs",
       "server/environments.test.mjs",
+      "shared/for-you/card.test.mjs",
+      "client/for-you/outbox.test.mjs",
+      "server/for-you/for-you.test.mjs",
       "../src/control/environments.test.mjs",
     ],
     { cwd: root, stdio: ["ignore", output, output], timeout: 300000 },

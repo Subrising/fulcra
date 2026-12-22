@@ -33,10 +33,9 @@ import {
 } from "./tabs";
 import { ChangesSurface } from "./changes";
 import { AccountsSurface } from "./accounts";
-import { InboxSurface } from "./inbox";
 import { DevicesSurface } from "./devices";
 import { ChannelsSurface } from "./channels";
-import { TodaySurface } from "./today";
+import { ForYouSurface } from "./for-you";
 import { WorkButton } from "./work-button";
 import { TeamTreeSection } from "./team-tree-view";
 
@@ -95,15 +94,13 @@ export function OrganizationSurface(
   // Settings holds Devices and Channels. J4's Integrations is a host settings screen (index.client.tsx), also
   // reachable from the Trackers tab. The recovery banner sits above every tab: it reports on the whole
   // installation, not on one tab.
-  const [pillar, setPillar] = useState<PillarKey>(props.initialPillar ?? "today"),
-    [focus, setFocus] = useState<string | null>(null);
+  const [pillar, setPillar] = useState<PillarKey>(props.initialPillar ?? "today");
   const [view, setView] = useState<OrganisationView>(props.initialView ?? "workmap"),
     [settings, setSettings] = useState<SettingsView>("accounts");
   const [moreOpen, setMoreOpen] = useState(
     () => !PRIMARY_PILLAR_KEYS.includes(props.initialPillar ?? "today"),
   );
   // J0-8: the sheet remembers the pillar it was opened from, so Back returns there (Sessions, not Organisation).
-  const [deployPlan, setDeployPlan] = useState<string | null>(null);
   const [sheetFrom, setSheetFrom] = useState<PillarKey | null>(null),
     sheet = sheetFrom !== null;
   const c = props.theme.colors;
@@ -153,33 +150,9 @@ export function OrganizationSurface(
       </View>
     </Pressable>
   );
-  const go = {
-    inbox: () => {
-      setPillar("inbox");
-      setMoreOpen(true);
-      setSheetFrom(null);
-    },
-    recovery: () => {
-      setPillar("sessions");
-      setMoreOpen(true);
-      setSheetFrom(null);
-    },
-    project: (id: string) => {
-      setFocus(id);
-      setView("workmap");
-      setSheetFrom(null);
-      setPillar("organisation");
-    },
-    deploy: (planId: string) => {
-      setDeployPlan(planId);
-      setPillar("environments");
-      setMoreOpen(true);
-      setSheetFrom(null);
-    },
-  };
   const body =
     pillar === "today" ? (
-      <TodaySurface {...props} go={go} />
+      <ForYouSurface {...props} />
     ) : pillar === "team" ? (
       <TeamSurface {...props} onTask={onTask} />
     ) : pillar === "sessions" ? (
@@ -188,8 +161,6 @@ export function OrganizationSurface(
       <TrackingSurface theme={props.theme} layout={props.layout} host={props.host} />
     ) : pillar === "changes" ? (
       <ChangesSurface {...props} />
-    ) : pillar === "inbox" ? (
-      <InboxSurface theme={props.theme} layout={props.layout} host={props.host} />
     ) : pillar === "environments" ? (
       <EnvironmentsSurface
         theme={props.theme}
@@ -197,7 +168,6 @@ export function OrganizationSurface(
         host={props.host}
         radiusScratchOwner={props.radiusScratchOwner}
         navigation={props.navigation}
-        openPlanId={deployPlan}
       />
     ) : pillar === "settings" ? (
       settings === "accounts" ? (
@@ -216,7 +186,7 @@ export function OrganizationSurface(
     ) : view === "portfolio" ? (
       <PortfolioSurface {...props} onTask={onTask} />
     ) : (
-      <OrganisationSurface key={focus ?? "all"} {...props} initialProject={focus} onTask={onTask} />
+      <OrganisationSurface {...props} onTask={onTask} />
     );
   const subStrip = {
     flexDirection: "row" as const,
@@ -231,7 +201,7 @@ export function OrganizationSurface(
     <View style={{ flex: 1, backgroundColor: c.surface0, alignItems: "center" }}>
       {/* FU-396: every tab shares one centred column, so wide screens keep one left edge and no stretched rows. */}
       <View style={{ flex: 1, width: "100%", maxWidth: 1360 }}>
-        {/* Today says the same thing in plain words ("the computer restarted …") and links here. */}
+        {/* For you shows one question and nothing else; a restart is reported on every other tab. */}
         {pillar !== "today" && (
           <View style={{ paddingHorizontal: 24 }}>
             <RecoveryBanner

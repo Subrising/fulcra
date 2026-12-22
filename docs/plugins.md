@@ -721,6 +721,11 @@ card, so an answer from a plugin page is the chat's answer. Tool approvals are l
 they need the chat's detail. Older apps don't export it, so read it from the module and check it is a
 function before rendering.
 
+The same patch adds two parts for a screen that takes answers (seam `for-you`). `DictationButton({ serverId, onText })`
+is the chat's dictation as one button; it is off without a connection to the host. `deviceStorage` keeps small
+texts on the device under the plugin's own prefix. A write that fails throws, so tell the person that the text is not
+saved. Check for both before use, as above.
+
 A plugin subprocess can also append a canonical plugin row from a server handler:
 
 ```ts

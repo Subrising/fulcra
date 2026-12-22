@@ -3,7 +3,7 @@
 // Start screens/deploy-live/bridge.mjs first (on the Mac that runs Docker; tunnel its port here). The UI is the real
 // OrganizationSurface; deploy RPCs reach the real engine through the bridge, every other read uses the fictional
 // fixtures. It connects a local k3d environment, deploys the sample app's main branch, deploys the add-cache branch,
-// shows a plan a session prepared on Home, then rolls back, taking desktop and phone screenshots at each step.
+// shows a plan a session prepared under Environments, then rolls back, taking desktop and phone screenshots at each step.
 // It presses only Fulcra's own buttons; whatever it deploys goes to the local test cluster.
 import fs from "node:fs";
 import path from "node:path";
@@ -180,20 +180,20 @@ try {
       "curl -s -m 5 http://shop.localhost:8081/ | grep -o '<title>.*</title>' || echo 'app not answering'",
     ).trim(),
   );
-  // 4. A session prepares a plan; it waits on Home.
+  // 4. A session prepares a plan; it waits under Environments.
   log("a session prepares a plan");
   console.log(
     ssh(
       "cd ~/fulcra-ci/radius-e2e && ORCA_HOME=$HOME/fulcra-ci/radius-e2e/home PASEO_AGENT_ID=demo-session PATH=/opt/homebrew/bin:/usr/local/bin:$PATH node pkg/server/deploy/cli.mjs --environment Test --project shop --ref branch:main --as 'Release helper'",
     ),
   );
-  const home = await open("desktop", "today");
-  await text(home, "prepared by Release helper", 60_000);
-  await shot(home, "11-home-needs-you-desktop");
-  const homePhone = await open("phone", "today");
-  await text(homePhone, "prepared by Release helper", 60_000);
-  await shot(homePhone, "11-home-needs-you-phone");
-  await button(home, "Review and deploy").click();
+  const home = await open("desktop", "environments");
+  await text(home, "Release helper prepared a deploy", 60_000);
+  await shot(home, "11-plan-waits-desktop");
+  const homePhone = await open("phone", "environments");
+  await text(homePhone, "Release helper prepared a deploy", 60_000);
+  await shot(homePhone, "11-plan-waits-phone");
+  await button(home.getByTestId("deploy-waiting"), "Review").click();
   await text(home, "To confirm, type", 60_000);
   await shot(home, "12-session-plan-review-desktop");
   await button(home, "Discard this plan").click();

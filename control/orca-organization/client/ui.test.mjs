@@ -1127,6 +1127,7 @@ test("fleet defaults to both hosts, filters Book and opens receipt evidence with
     calls.every((c) =>
       [
         "organization.recovery",
+        "organization.for-you.list",
         // Home counts deploy plans a session prepared under Needs you.
         "organization.deploy-overview",
         "organization.inbox",
@@ -5315,28 +5316,21 @@ test("empty workspace intake retains ownership without spending a main assistant
   );
 });
 
-test("task-first Home keeps primary tasks clear, Inbox direct and extra history routes available", async () => {
+test("For you is the first screen, Inbox has no tab, and every extra route is still there", async () => {
   setFleetHandler((name) =>
-    name === "organization.inbox"
+    name === "organization.for-you.list"
       ? {
-          version: 1,
           observedAt: time(),
-          partial: false,
-          stale: false,
-          error: null,
-          items: [],
-          counts: {
-            now: 0,
-            today: 0,
-            fyi: 0,
-            decisions: 0,
-            approvals: 0,
-            held: 0,
-            digests: 0,
-            total: 0,
-          },
+          cards: [],
+          more: 0,
+          needDevice: 0,
+          waiting: 0,
+          unclear: 0,
+          gap: null,
         }
-      : Promise.reject(new Error("Fixture source unavailable")),
+      : name === "organization.for-you.finished"
+        ? { items: [], gap: null }
+        : Promise.reject(new Error("Fixture source unavailable")),
   );
   mount(
     h(HomeSurface, {
@@ -5345,23 +5339,22 @@ test("task-first Home keeps primary tasks clear, Inbox direct and extra history 
       host: { id: "task-first", label: "Fixture host" },
     }),
   );
-  for (const label of ["Home", "Projects", "Team", "Changes & impact", "Settings"])
+  await screen.findByText("That's everything.");
+  await screen.findByText("Nothing finished yet.");
+  for (const label of ["For you", "Projects", "Team", "Changes & impact", "Settings"])
     assert(screen.getByRole("button", { name: label }));
-  assert.equal(screen.queryByTestId("organization-tab-sessions"), null);
-  fireEvent.click(screen.getByRole("button", { name: "Open Inbox" }));
-  await screen.findByTestId("inbox-list");
-  assert(screen.getByTestId("organization-tab-inbox"));
-  assert(screen.getByRole("button", { name: /^All activity and history/ }));
+  for (const label of ["Home", "Inbox", "Open Inbox"])
+    assert(!screen.queryByRole("button", { name: label }));
+  // The old Inbox id is kept for old links; it opens For you.
+  assert.match(screen.getByTestId("organization-tab-inbox").textContent, /^For you/);
+  assert(!screen.queryByTestId("organization-tab-sessions"));
+  fireEvent.click(screen.getByRole("button", { name: "More views" }));
   for (const key of ["sessions", "environments", "trackers"])
     assert(screen.getByTestId(`organization-tab-${key}`));
-  assert(
-    calls.every(
-      (call) =>
-        !call.name.includes("choose") &&
-        !call.name.includes("send") &&
-        !call.name.includes("release"),
-    ),
-    "navigation grants no write authority",
+  assert.deepEqual(
+    [...new Set(calls.map((call) => call.name))].filter((name) => /for-you/.test(name)).sort(),
+    ["organization.for-you.finished", "organization.for-you.list"],
+    "opening the screen only reads",
   );
 });
 

@@ -430,7 +430,7 @@ test("map view draws the same rows as accessible buttons with bounded zoom", asy
 test("the Organisation tab opens on the Organisation view, with the Fulcra work map one tap away", async () => {
   serve();
   mount(h(HomeSurface, { ...props, layout: { compact: false, platform: "web" } }));
-  await screen.findByTestId("today");
+  await screen.findByTestId("for-you");
   fireEvent.click(screen.getByTestId("organization-tab-organisation"));
   await screen.findByTestId("org-tree");
   assert(screen.getByRole("button", { name: "Leadership", exact: true }));
@@ -448,11 +448,11 @@ test("the home shows only ready tabs, and earlier tab ids still select their vie
     fireEvent.click(await screen.findByTestId("org-view-map"));
     await screen.findByText("Fulcra work map");
   };
-  // Today is the front door: the Command Centre opens on it, and Organisation is one tap away.
+  // For you is the first screen: the Command Centre opens on it, and Organisation is one tap away.
   assert.equal(
     (await screen.findByTestId("organization-tab-today")).getAttribute("aria-selected"),
     "true",
-    "Today opens first",
+    "For you opens first",
   );
   fireEvent.click(screen.getByTestId("organization-tab-organisation"));
   await openMap();
@@ -460,8 +460,10 @@ test("the home shows only ready tabs, and earlier tab ids still select their vie
     e.getAttribute("data-testid"),
   );
   // Task-first navigation: five primary tabs, every other ready view behind "More views".
-  assert.deepEqual(top.slice(0, 5), [
+  assert.deepEqual(top.slice(0, 6), [
     "organization-tab-today",
+    // The old Inbox id, inside the For you tab.
+    "organization-tab-inbox",
     "organization-tab-organisation",
     "organization-tab-team",
     "organization-tab-changes",
