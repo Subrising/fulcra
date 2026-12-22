@@ -183,6 +183,7 @@ import {
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
+import { EXISTING_DEVICE_PROTOCOL } from "./websocket/secure-relay-ingress.js";
 import {
   WebSocketRuntimeMetricsWindow,
   type WebSocketRuntimeCounters,
@@ -226,6 +227,7 @@ export interface ExternalSocketMetadata {
 }
 
 export type SessionAuthMethod =
+  | "existing_device"
   | "local_credential"
   | "password"
   | "unprotected"
@@ -272,6 +274,7 @@ interface WebSocketConnectionIdentity {
 }
 
 interface WebSocketServerConfig {
+  existingDirectLogin?: (ws: WebSocket) => Promise<void>;
   allowedOrigins?: Set<string>;
   hostnames?: HostnamesConfig;
   getAllowedOrigins?: () => Set<string>;
@@ -1254,7 +1257,9 @@ export class VoiceAssistantWebSocketServer {
       path: "/ws",
       maxPayload: MAX_WEBSOCKET_MESSAGE_BYTES,
       handleProtocols: (protocols) =>
-        selectWebSocketProtocol(protocols, this.passwordStore.getPasswordHash()),
+        protocols.has(EXISTING_DEVICE_PROTOCOL)
+          ? EXISTING_DEVICE_PROTOCOL
+          : selectWebSocketProtocol(protocols, this.passwordStore.getPasswordHash()),
       verifyClient: ({ req }, callback) => {
         this.verifyWsUpgrade(
           req,
@@ -1265,6 +1270,11 @@ export class VoiceAssistantWebSocketServer {
       },
     });
     wss.on("connection", (ws, request) => {
+      if (ws.protocol === EXISTING_DEVICE_PROTOCOL) {
+        if (!wsConfig.existingDirectLogin) ws.close(4403, "Device refused");
+        else void wsConfig.existingDirectLogin(ws).catch(() => ws.terminate());
+        return;
+      }
       const socket = Object.assign(ws, { maxFrameBytes: DIRECT_WEBSOCKET_FRAME_BYTES });
       void this.attachAuthenticatedSocket(socket, request);
     });

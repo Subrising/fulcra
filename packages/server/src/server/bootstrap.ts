@@ -210,7 +210,8 @@ import { withTerminalCreateHook } from "../terminal/terminal-create-hook.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
 import { daemonKeyFingerprint, loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
-import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
+import { admitSecuredRelaySocket, existingDirectLogin } from "./websocket/secure-relay-ingress.js";
+import { existingDeviceSettings } from "./websocket/existing-device.js";
 import type { PushNotifications, PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
@@ -2312,6 +2313,36 @@ async function assemblePaseoDaemon({
               agentManager.setAppendSystemPrompt(typeof value === "string" ? value : "");
             });
             const relayEnabled = config.relayEnabled ?? true;
+            const existingDevices = existingDeviceSettings(
+              config.paseoHome,
+              serverId,
+              config.fulcra?.existingDevices,
+            );
+            const directLogin = existingDirectLogin(
+              {
+                existingDevices,
+                daemonKeyPair: daemonKeyPair.keyPair,
+                logger,
+              },
+              async (secured) => {
+                if (!wsServer) throw new Error("WebSocket server is not ready");
+                await wsServer.attachExternalSocket(
+                  secured.socket,
+                  {
+                    transport: "relay",
+                    securityMode: secured.securityMode,
+                  },
+                  secured.admission,
+                );
+              },
+            );
+            const applyDeviceMode = (on: boolean) =>
+              directLogin.setEnabled(
+                on &&
+                  (process.env.PASEO_DIRECT_DEVICE_LOGIN === undefined ||
+                    /^(1|true)$/i.test(process.env.PASEO_DIRECT_DEVICE_LOGIN)),
+              );
+            applyDeviceMode(relayEnabled);
             const relayEndpoint = config.relayEndpoint ?? "relay.paseo.sh:443";
             const relayPublicEndpoint = config.relayPublicEndpoint ?? relayEndpoint;
             const relayUseTls = config.relayUseTls ?? relayEndpoint === "relay.paseo.sh:443";
@@ -2356,6 +2387,7 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                existingDirectLogin: directLogin.connect,
                 workspaceFileObserver,
                 projectConfigStore,
               },
@@ -2499,13 +2531,7 @@ async function assemblePaseoDaemon({
                   {
                     daemonKeyPair: daemonKeyPair.keyPair,
                     logger: relaySecurityLogger,
-                    existingDevices: (
-                      process.env.FULCRA_EXISTING_DEVICES === undefined
-                        ? config.fulcra?.existingDevices === true
-                        : process.env.FULCRA_EXISTING_DEVICES === "1"
-                    )
-                      ? { home: config.paseoHome, serverId }
-                      : undefined,
+                    existingDevices,
                     requireProtectedMode: () =>
                       daemonConfigStore.get().relay?.requireProtectedSecurity !== false,
                   },
@@ -2525,6 +2551,7 @@ async function assemblePaseoDaemon({
               serverId,
             });
             daemonConfigStore.onFieldChange("relay.enabled", (value) => {
+              applyDeviceMode(value === true);
               relayRuntime?.setEnabled(value === true);
             });
             await hubRelationships.start();

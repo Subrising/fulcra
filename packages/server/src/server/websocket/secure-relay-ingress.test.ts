@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
+import { existingDeviceSettings } from "./existing-device.js";
 import { join } from "node:path";
 import { createClientChannel as connectExisting } from "@getpaseo/relay/existing-devices";
 import pino from "pino";
@@ -11,7 +12,11 @@ import {
   openClientSecureChannel,
 } from "@getpaseo/relay/e2ee";
 import type { Transport } from "@getpaseo/relay/e2ee";
-import { admitSecuredRelaySocket, type SecuredRelaySocket } from "./secure-relay-ingress.js";
+import {
+  admitSecuredRelaySocket,
+  existingDirectLogin,
+  type SecuredRelaySocket,
+} from "./secure-relay-ingress.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -66,80 +71,166 @@ class FakeIngressSocket {
 const logger = pino({ level: "silent" });
 const allowLegacy = { requireProtectedMode: () => false };
 
-test.each(["existing", "removed", "unknown", "claim", "duplicate", "corrupt", "read-only"])(
-  "existing device compatibility with a copied registry (%s)",
-  async (mode) => {
-    const home = mkdtempSync(join(tmpdir(), "device-copy-"));
-    try {
-      const file = join(home, "paired-devices.json");
-      const deviceKeyPair = generateKeyPair();
-      const daemonKeyPair = generateKeyPair();
-      const device = {
-        deviceId: "dev_0123456789abcdef",
-        publicKeyB64: exportPublicKey(
-          (mode === "unknown" ? generateKeyPair() : deviceKeyPair).publicKey,
-        ),
-        name: "fixture",
-        createdAt: new Date().toISOString(),
-        lastSeenAt: null,
-        permissions: ["workspace.read", "workspace.write", "access.manage", "accounts.manage"],
-        readOnly: mode === "read-only",
-      };
-      const devices = mode === "removed" ? [] : mode === "duplicate" ? [device, device] : [device];
-      const original = join(home, "original");
-      writeFileSync(original, mode === "corrupt" ? "{" : JSON.stringify({ v: 1, devices }), {
-        mode: 0o600,
+test("existing device compatibility defaults off and respects explicit disable", () => {
+  vi.stubEnv("FULCRA_EXISTING_DEVICES", undefined);
+  try {
+    expect(existingDeviceSettings("fixture", "id")).toBeUndefined();
+    expect(existingDeviceSettings("fixture", "id", true)).toEqual({
+      home: "fixture",
+      serverId: "id",
+    });
+    expect(existingDeviceSettings("fixture", "id", true, "0")).toBeUndefined();
+    expect(existingDeviceSettings("fixture", "id", true, "unknown")).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each([
+  "existing",
+  "removed",
+  "unknown",
+  "claim",
+  "duplicate",
+  "corrupt",
+  "oversize",
+  "read-only",
+  "direct",
+  "direct-claim",
+  "direct-removed",
+  "direct-disable",
+])("existing device compatibility with a copied registry (%s)", async (mode) => {
+  const home = createTempDirSync("device-copy-");
+  try {
+    const file = join(home, "paired-devices.json");
+    const deviceKeyPair = generateKeyPair();
+    const daemonKeyPair = generateKeyPair();
+    const device = {
+      deviceId: "dev_0123456789abcdef",
+      publicKeyB64: exportPublicKey(
+        (mode === "unknown" ? generateKeyPair() : deviceKeyPair).publicKey,
+      ),
+      name: "fixture",
+      createdAt: new Date().toISOString(),
+      lastSeenAt: null,
+      permissions: [
+        "workspace.read",
+        "workspace.write",
+        "access.manage",
+        "accounts.manage",
+        "daemon.manage",
+      ],
+      readOnly: mode === "read-only",
+    };
+    const present = mode === "duplicate" ? [device, device] : [device];
+    const devices = mode.endsWith("removed") ? [] : present;
+    const original = join(home, "original");
+    const prefix = mode === "oversize" ? " ".repeat(256 * 1024) : "";
+    writeFileSync(original, mode === "corrupt" ? "{" : prefix + JSON.stringify({ v: 1, devices }), {
+      mode: 0o600,
+    });
+    copyFileSync(original, file);
+    const socket = new FakeIngressSocket();
+    const admissions: SecuredRelaySocket[] = [];
+    const options = {
+      daemonKeyPair,
+      logger,
+      requireProtectedMode: () => true,
+      existingDevices: { home, serverId: "fixture" },
+    };
+    const attach = async (secured: SecuredRelaySocket) => {
+      admissions.push(secured);
+    };
+    const direct = existingDirectLogin(options, attach);
+    direct.setEnabled(true);
+    const admitted = mode.startsWith("direct")
+      ? direct.connect(socket)
+      : admitSecuredRelaySocket(socket, options, attach);
+    const client: Transport = {
+      send: (data) => socket.message(data),
+      close: () => {},
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+    };
+    socket.onSend = (data) =>
+      client.onmessage?.({
+        data: data instanceof Uint8Array ? data.slice().buffer : data,
+        isBinary: typeof data !== "string",
       });
-      copyFileSync(original, file);
-      const socket = new FakeIngressSocket();
-      const admissions: SecuredRelaySocket[] = [];
-      const admitted = admitSecuredRelaySocket(
-        socket,
-        {
-          daemonKeyPair,
-          logger,
-          requireProtectedMode: () => true,
-          existingDevices: { home, serverId: "fixture" },
-        },
-        async (secured) => {
-          admissions.push(secured);
-        },
-      );
-      const client: Transport = {
-        send: (data) => socket.message(data),
-        close: () => {},
-        onmessage: null,
-        onclose: null,
-        onerror: null,
-      };
-      socket.onSend = (data) =>
-        client.onmessage?.({
-          data: data instanceof Uint8Array ? data.slice().buffer : data,
-          isBinary: typeof data !== "string",
-        });
-      const channel = await connectExisting(
-        client,
-        exportPublicKey(daemonKeyPair.publicKey),
-        {},
-        { deviceKeyPair, serverId: "fixture" },
-      );
-      await channel.send(JSON.stringify({ type: mode === "claim" ? "pairing.claim" : "hello" }));
-      await admitted;
-      expect(readFileSync(original).equals(readFileSync(file))).toBe(true);
-      if (mode === "existing" || mode === "read-only") {
-        expect(admissions.length).toBe(1);
-        expect(admissions[0].admission?.permissions).toEqual(
-          mode === "read-only" ? ["workspace.read"] : ["workspace.read", "workspace.write"],
-        );
-      } else {
-        expect(admissions.length).toBe(0);
-        expect(socket.closes[0]?.code).toBe(4403);
+    const channel = await connectExisting(
+      client,
+      exportPublicKey(daemonKeyPair.publicKey),
+      {},
+      { deviceKeyPair, serverId: "fixture" },
+    );
+    await channel.send(
+      JSON.stringify({ type: mode.endsWith("claim") ? "pairing.claim" : "hello" }),
+    );
+    if (mode === "direct-disable") direct.setEnabled(false);
+    await admitted;
+    expect(readFileSync(original).equals(readFileSync(file))).toBe(true);
+    if (mode === "existing" || mode === "read-only" || mode === "direct") {
+      expect(admissions.length).toBe(1);
+      expect(admissions[0].admission?.authMethod).toBe("existing_device");
+      if (mode === "direct") {
+        direct.setEnabled(false);
+        expect(socket.terminateCalls).toBe(1);
       }
-    } finally {
-      rmSync(home, { recursive: true, force: true });
+      expect(admissions[0].admission?.permissions).toEqual(
+        mode === "read-only" ? ["workspace.read"] : ["workspace.read", "workspace.write"],
+      );
+    } else {
+      expect(admissions.length).toBe(0);
+      if (mode === "direct-disable") expect(socket.terminateCalls).toBe(1);
+      else expect(socket.closes[0]?.code).toBe(4403);
     }
-  },
-);
+  } finally {
+    removeTempDirSync(home);
+  }
+});
+
+test("direct legacy protocol has no upstream fallback and requires explicit opt in", async () => {
+  const attach = vi.fn();
+  const direct = existingDirectLogin(
+    {
+      logger,
+      daemonKeyPair: generateKeyPair(),
+      existingDevices: { home: "unused", serverId: "fixture" },
+    },
+    attach,
+  );
+  const off = new FakeIngressSocket();
+  await direct.connect(off);
+  expect(off.closes[0]?.code).toBe(4403);
+  direct.setEnabled(true);
+  const wrong = new FakeIngressSocket();
+  const pending = direct.connect(wrong);
+  wrong.message(JSON.stringify({ type: "hello" }));
+  await pending;
+  expect(wrong.closes[0]?.code).toBe(4403);
+  expect(attach).not.toHaveBeenCalled();
+});
+
+test("direct legacy login limits concurrent handshakes and closes all on disable", async () => {
+  const attach = vi.fn();
+  const direct = existingDirectLogin(
+    {
+      logger,
+      daemonKeyPair: generateKeyPair(),
+      existingDevices: { home: "unused", serverId: "fixture" },
+    },
+    attach,
+  );
+  direct.setEnabled(true);
+  const pending = Array.from({ length: 32 }, () => direct.connect(new FakeIngressSocket()));
+  const excess = new FakeIngressSocket();
+  await direct.connect(excess);
+  expect(excess.closes[0]?.code).toBe(1013);
+  direct.setEnabled(false);
+  await Promise.all(pending);
+  expect(attach).not.toHaveBeenCalled();
+});
 
 test("protected relay stays protected with existing device support on", async () => {
   const socket = new FakeIngressSocket();
