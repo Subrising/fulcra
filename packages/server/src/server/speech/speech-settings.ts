@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { rejectionKey } from "../dictation/names.js";
 import type { SpeechSettings, SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 
 import {
@@ -183,8 +185,20 @@ export function mergeSpeechSettingsPatch(
 ): PersistedConfig {
   const features = { ...persisted.features };
   if (patch.dictation) {
-    const { stt, ...rest } = patch.dictation;
+    const { stt, rejectName, ...rest } = patch.dictation;
     const next = mergeFields(features.dictation, rest);
+    // Append inside the store's serialized patch. Two clients can undo at once.
+    if (rejectName !== undefined) {
+      const word = z
+        .string()
+        .min(1)
+        .max(64)
+        .regex(/^[a-z ]+$/i);
+      const { original, name } = z.object({ original: word, name: word }).parse(rejectName);
+      next.rejectedNamePairs = Array.from(
+        new Set([...(features.dictation?.rejectedNamePairs ?? []), rejectionKey(original, name)]),
+      );
+    }
     if (stt) next.stt = mergeSite(features.dictation?.stt, stt, "stt");
     features.dictation = PersistedConfigSchema.shape.features.unwrap().shape.dictation.parse(next);
   }

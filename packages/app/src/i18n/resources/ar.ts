@@ -484,6 +484,7 @@ export const ar: TranslationResources = {
       details: "تفاصيل",
     },
     dictation: {
+      restoreName: "استعادة {{original}} بدلاً من {{name}}",
       insecureContext: "افتح Paseo عبر HTTPS أو localhost لاستخدام الميكروفون.",
       unsupported: "الإملاء غير متاح في هذا المتصفح.",
       noMicrophone: "صِل ميكروفونًا وحاول مرة أخرى.",

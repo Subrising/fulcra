@@ -1,3 +1,4 @@
+import { updateSender } from "@getpaseo/protocol/agent-message";
 import { continuesProjectedTrigger, isTurnBoundary, isTurnTrigger } from "../turn-membership";
 import {
   getStreamItemMessageId,
@@ -165,6 +166,14 @@ function collectCallIds(
  * turn is not folded; it reports the calls inside it so the view can leave it as it ran when
  * the reader had one open.
  */
+function keepUpdateVisible(host?: StreamItem) {
+  return (
+    host?.kind === "user_message" &&
+    (!host.update || host.update.kind === "news") &&
+    Boolean(updateSender(host))
+  );
+}
+
 export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
   const { tail } = input;
   const output: StreamItem[] = [];
@@ -186,7 +195,13 @@ export function collapseTurns(input: CollapseTurnsInput): TurnCollapse {
       };
     }
     const replyIndex = findLastReplyIndex(tail, runStart, runEnd);
-    if (!hasHost || !isClosed || replyIndex <= runStart || input.unfoldedHostIds.has(host.id)) {
+    if (
+      !hasHost ||
+      keepUpdateVisible(host) ||
+      !isClosed ||
+      replyIndex <= runStart ||
+      input.unfoldedHostIds.has(host.id)
+    ) {
       output.push(...tail.slice(runStart, runEnd));
       return;
     }

@@ -1,3 +1,5 @@
+import type { UpdateRow } from "@/agent-stream/quiet";
+import type { PromptOrigin } from "@getpaseo/protocol/agent-message";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
   AgentMetric,
@@ -153,6 +155,8 @@ export function toDaemonUploadedImageAttachments(
 }
 
 export interface UserMessageItem {
+  update?: UpdateRow;
+  promptOrigin?: PromptOrigin;
   /** Attribution added by presentation for received agent messages. */
   sender?: AgentMessage["sender"];
   kind: "user_message";
@@ -168,6 +172,7 @@ export interface UserMessageItem {
 }
 
 export interface UserMessageInput {
+  promptOrigin?: PromptOrigin;
   id?: string;
   clientMessageId?: string;
   messageId?: string;
@@ -187,6 +192,7 @@ export function createUserMessage(input: UserMessageInput): UserMessageItem {
   return {
     kind: "user_message",
     id,
+    ...(input.promptOrigin ? { promptOrigin: input.promptOrigin } : {}),
     ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
     ...(input.messageId ? { messageId: input.messageId } : {}),
     ...(input.turnId ? { turnId: input.turnId } : {}),
@@ -308,6 +314,7 @@ interface UserMessageProductionResult {
 function areUserMessagesEqual(existing: UserMessageItem, merged: UserMessageItem): boolean {
   return (
     existing.id === merged.id &&
+    existing.promptOrigin === merged.promptOrigin &&
     existing.clientMessageId === merged.clientMessageId &&
     existing.messageId === merged.messageId &&
     existing.turnId === merged.turnId &&
@@ -349,6 +356,7 @@ function produceUserMessage(
   const fallback = presentationPolicy === "incoming" ? existing : incoming;
   const merged = createUserMessage({
     ...presentation,
+    promptOrigin: incoming.promptOrigin ?? existing.promptOrigin,
     images: presentation.images ?? fallback.images,
     clientMessageId: incoming.clientMessageId ?? existing.clientMessageId,
     messageId: incoming.messageId ?? existing.messageId,
@@ -1140,6 +1148,7 @@ function appendUserMessage(
   timelineCursor?: TimelinePosition,
   turnId?: string,
   images?: UserMessageImageAttachment[],
+  promptOrigin?: PromptOrigin,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   const hasImages = Boolean(images && images.length > 0);
@@ -1155,6 +1164,7 @@ function appendUserMessage(
     timelineCursor,
     turnId,
     text: chunk,
+    promptOrigin,
     images,
     timestamp,
   });
@@ -1889,6 +1899,7 @@ function reduceTimelineEvent(
         timelineCursor,
         event.turnId,
         toDaemonUploadedImageAttachments(item.images),
+        item.promptOrigin,
       );
     case "assistant_message":
       return appendAssistantMessage(
@@ -2248,6 +2259,7 @@ function buildCanonicalUserMessage(params: {
     turnId,
     timelineCursor,
     text: normalized.chunk,
+    promptOrigin: item.promptOrigin,
     images,
     timestamp,
   });

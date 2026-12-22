@@ -248,6 +248,7 @@ import {
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
 import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
+import { loadDictationNames, suggestNames } from "./dictation/names.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
 import { createWorkspaceGitObserverService } from "./session/workspace-git-observer/workspace-git-observer-service.js";
@@ -1050,6 +1051,8 @@ export class Session {
   private readonly workspaceObservation: WorkspaceObservationCoordinator;
   private readonly workspaceDirectory: WorkspaceDirectory;
   private readonly voiceSessions: VoiceSessions;
+  private namesGeneration = 0;
+  private dictationNames?: Awaited<ReturnType<typeof loadDictationNames>>;
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
@@ -1713,7 +1716,22 @@ export class Session {
     this.voiceSessions = new VoiceSessions(
       {
         host: {
-          emit: (msg) => this.emit(msg),
+          emit: (msg) => {
+            if (
+              msg.type === "dictation_stream_final" &&
+              this.dictationNames &&
+              this.authorization.allowsPermission("workspace.read")
+            ) {
+              const nameEdits = suggestNames(
+                msg.payload.text.trim(),
+                this.dictationNames,
+                this.daemonConfigStore.rejectedDictationNames(),
+              );
+              if (nameEdits.length)
+                return this.emit({ ...msg, payload: { ...msg.payload, nameEdits } });
+            }
+            this.emit(msg);
+          },
           loadAgent: (agentId) =>
             ensureAgentLoaded(agentId, {
               agentManager: this.agentManager,
@@ -3823,11 +3841,23 @@ export class Session {
 
   private dispatchVoiceAndControlMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "dictation_stream_start":
+        // Prepare the local index during recording. Never delay audio or final delivery.
+        if (this.authorization.allowsPermission("workspace.read")) {
+          const generation = ++this.namesGeneration;
+          this.dictationNames = undefined;
+          void loadDictationNames(this.projectRegistry, this.workspaceRegistry, this.agentStorage)
+            .then((names) => {
+              if (generation === this.namesGeneration) this.dictationNames = names;
+              return names;
+            })
+            .catch(() => this.sessionLogger.warn("Could not prepare dictation names"));
+        }
+        return this.voiceSessions.handleMessage(msg);
       case "voice_audio_chunk":
       case "abort_request":
       case "audio_played":
       case "set_voice_mode":
-      case "dictation_stream_start":
       case "dictation_stream_chunk":
       case "dictation_stream_finish":
       case "dictation_stream_cancel":
@@ -11417,6 +11447,42 @@ export class Session {
     });
   }
 
+  private async resolveMessageSender(
+    lines: ReturnType<typeof lineStoreOf>,
+    agentId: string,
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+  ) {
+    if (msg.sender && msg.sourceAgentId && msg.sender.agentId !== msg.sourceAgentId) {
+      throw new Error("Conflicting sender identities");
+    }
+    const sender =
+      msg.sender ??
+      (msg.sourceAgentId
+        ? { agentId: msg.sourceAgentId, serverId: msg.sourceAgentServerId }
+        : undefined);
+    if (sender) {
+      const decision = await decideSend(lines, sender, agentId, this.lineServerId ?? null);
+      if (decision && !decision.allowed) throw new Error(decision.reason);
+      if (
+        decision?.why === "child" &&
+        msg.notifyOnFinish !== false &&
+        (!sender.serverId || sender.serverId === this.lineServerId)
+      ) {
+        const subscriptions = this.agentManager.getWorkerSubscriptions?.();
+        const edge = { subscriberAgentId: sender.agentId, targetAgentId: agentId };
+        if (subscriptions && !subscriptions.isSubscribed(edge)) {
+          await subscriptions.subscribe({
+            ...edge,
+            awaitingInitialRun: true,
+            initiallyActive: true,
+          });
+        }
+      }
+      msg = { ...msg, sourceAgentId: sender.agentId, sourceAgentServerId: sender.serverId };
+    }
+    return msg;
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -11439,34 +11505,7 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
-      if (msg.sender && msg.sourceAgentId && msg.sender.agentId !== msg.sourceAgentId) {
-        throw new Error("Conflicting sender identities");
-      }
-      const sender =
-        msg.sender ??
-        (msg.sourceAgentId
-          ? { agentId: msg.sourceAgentId, serverId: msg.sourceAgentServerId }
-          : undefined);
-      if (sender) {
-        const decision = await decideSend(lines, sender, agentId, this.lineServerId ?? null);
-        if (decision && !decision.allowed) throw new Error(decision.reason);
-        if (
-          decision?.why === "child" &&
-          msg.notifyOnFinish !== false &&
-          (!sender.serverId || sender.serverId === this.lineServerId)
-        ) {
-          const subscriptions = this.agentManager.getWorkerSubscriptions?.();
-          const edge = { subscriberAgentId: sender.agentId, targetAgentId: agentId };
-          if (subscriptions && !subscriptions.isSubscribed(edge)) {
-            await subscriptions.subscribe({
-              ...edge,
-              awaitingInitialRun: true,
-              initiallyActive: true,
-            });
-          }
-        }
-        msg = { ...msg, sourceAgentId: sender.agentId, sourceAgentServerId: sender.serverId };
-      }
+      msg = await this.resolveMessageSender(lines, agentId, msg);
       if (msg.queue) msg = { ...msg, activeTurnBehavior: "queue" };
 
       const { prompt, uploadedImages, clientUploadedImages, attachments } =

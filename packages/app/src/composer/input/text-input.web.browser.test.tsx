@@ -1,3 +1,6 @@
+import { page } from "vitest/browser";
+import { i18n } from "@/i18n/i18next";
+import { NameMarks, applyNameEdits } from "./name-marks";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -369,5 +372,88 @@ describe("ComposerTextInput web IME composition", () => {
     });
 
     expect(mounted.textarea.value).toBe("");
+  });
+});
+
+const inputStyle = { minHeight: 48, fontSize: 16, width: "100%" as const };
+
+describe("final dictation in the composer", () => {
+  it("ignores overlapping edits, invalid offsets and a different source", () => {
+    const edit = { start: 0, original: "Nova Forge", name: "NovaForge" };
+    expect(
+      applyNameEdits("Nova Forge", [
+        { ...edit, start: -1 },
+        { ...edit, start: 0.5 },
+        { ...edit, original: "Forge" },
+        edit,
+        { start: 5, original: "Forge", name: "Forge2" },
+      ]),
+    ).toEqual({ text: "NovaForge", edits: [edit] });
+  });
+  it.each([
+    [375, 812],
+    [812, 375],
+    [768, 1024],
+    [1440, 900],
+  ])("restores individual names at %i px", async (width, height) => {
+    await page.viewport(width, height);
+    await i18n.changeLanguage("en");
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const original = "Open Nova Forge and ask Pixel Nast.";
+    function Draft() {
+      const [draft, setDraft] = React.useState(() =>
+        applyNameEdits(original, [
+          { start: 5, original: "Nova Forge", name: "NovaForge" },
+          { start: 24, original: "Pixel Nast", name: "PixelNest" },
+        ]),
+      );
+      const input = React.useRef<ComposerTextInputHandle>(null);
+      const restore = React.useCallback((next: typeof draft) => {
+        input.current?.replaceText(next.text);
+        setDraft(next);
+      }, []);
+      return (
+        <>
+          <NameMarks draft={draft} onUndo={restore} />
+          <ComposerTextInput
+            ref={input}
+            initialValue={draft.text}
+            style={inputStyle}
+            multiline
+            onChangeText={ignoreTextChange}
+          />
+        </>
+      );
+    }
+    try {
+      act(() => root.render(<Draft />));
+      const textarea = container.querySelector("textarea")!;
+      expect(textarea.value).toBe("Open NovaForge and ask PixelNest.");
+      const buttons = () => Array.from(container.querySelectorAll<HTMLElement>('[role="button"]'));
+      expect(buttons()).toHaveLength(2);
+      for (const button of buttons()) {
+        const rect = button.getBoundingClientRect();
+        expect(rect.width).toBeGreaterThanOrEqual(48);
+        expect(rect.height).toBeGreaterThanOrEqual(48);
+        expect(rect.right).toBeLessThanOrEqual(width);
+        expect(rect.bottom).toBeLessThanOrEqual(textarea.getBoundingClientRect().top);
+        expect(button.scrollWidth).toBeLessThanOrEqual(button.clientWidth);
+      }
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+      await page.screenshot({
+        element: container,
+        path: `../../../.vitest-screenshots/names-${width}.png`,
+      });
+      await page.getByRole("button", { name: "Restore Nova Forge instead of NovaForge" }).click();
+      expect(textarea.value).toBe("Open Nova Forge and ask PixelNest.");
+      await page.getByRole("button", { name: "Restore Pixel Nast instead of PixelNest" }).click();
+      expect(textarea.value).toBe(original);
+      expect(buttons()).toHaveLength(0);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 });

@@ -21,10 +21,7 @@ export interface DictationStreamClient {
   readonly isConnected: boolean;
   startDictationStream(dictationId: string, format: string): Promise<void>;
   sendDictationStreamChunk(dictationId: string, seq: number, audio: string, format: string): void;
-  finishDictationStream(
-    dictationId: string,
-    finalSeq: number,
-  ): Promise<{ dictationId: string; text: string }>;
+  finishDictationStream(dictationId: string, finalSeq: number): Promise<DictationFinishResult>;
   cancelDictationStream(dictationId: string): void;
   subscribeRawMessages(handler: (message: SessionOutboundMessage) => void): () => void;
 }
@@ -35,10 +32,10 @@ export interface DictationStreamSenderParams {
   createDictationId?: () => string;
 }
 
-interface DictationFinishResult {
-  dictationId: string;
-  text: string;
-}
+export type DictationFinishResult = Extract<
+  SessionOutboundMessage,
+  { type: "dictation_stream_final" }
+>["payload"];
 
 /**
  * Small, non-React state machine for dictation streaming.

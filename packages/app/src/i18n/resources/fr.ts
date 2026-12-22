@@ -482,6 +482,7 @@ export const fr: TranslationResources = {
       details: "Détails",
     },
     dictation: {
+      restoreName: "Rétablir {{original}} à la place de {{name}}",
       insecureContext: "Ouvrez Paseo via HTTPS ou sur localhost pour utiliser le microphone.",
       unsupported: "La dictée est indisponible dans ce navigateur.",
       noMicrophone: "Connectez un microphone, puis réessayez.",

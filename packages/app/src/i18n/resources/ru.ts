@@ -484,6 +484,7 @@ export const ru: TranslationResources = {
       details: "Подробности",
     },
     dictation: {
+      restoreName: "Вернуть {{original}} вместо {{name}}",
       insecureContext: "Чтобы использовать микрофон, откройте Paseo по HTTPS или на localhost.",
       unsupported: "Диктовка недоступна в этом браузере.",
       noMicrophone: "Подключите микрофон и попробуйте снова.",

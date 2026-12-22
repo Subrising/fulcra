@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
-import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import {
+  DictationStreamSender,
+  type DictationFinishResult,
+} from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
 import { generateMessageId } from "@/types/stream";
@@ -153,10 +156,13 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     await senderRef.current?.restartStream(reason);
   }, []);
 
-  const ensureFinalTranscript = useCallback(async (finalSeq: number): Promise<string> => {
-    const result = await senderRef.current!.finish(finalSeq);
-    return result.text;
-  }, []);
+  const ensureFinalTranscript = useCallback(
+    async (finalSeq: number): Promise<DictationFinishResult> => {
+      const result = await senderRef.current!.finish(finalSeq);
+      return { ...result, text: result.text.trim() };
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!client) {
@@ -198,7 +204,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   }, [client]);
 
   const handleStreamingTranscriptionSuccess = useCallback(
-    (text: string, requestId: string) => {
+    ({ text, nameEdits }: Pick<DictationFinishResult, "text" | "nameEdits">, requestId: string) => {
       setIsProcessing(false);
       isProcessingRef.current = false;
       const result = completeDictation({
@@ -213,7 +219,10 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       setDuration(0);
       setStatus({ kind: "idle" });
       clearTranscriptState();
-      onTranscriptRef.current?.(result.text, { requestId });
+      onTranscriptRef.current?.(result.text, {
+        requestId,
+        nameEdits: text ? nameEdits : undefined,
+      });
     },
     [clearTranscriptState],
   );
@@ -390,7 +399,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
       const finalSeq = senderRef.current?.getFinalSeq() ?? -1;
       if (finalSeq < 0) {
-        handleStreamingTranscriptionSuccess("", generateMessageId());
+        handleStreamingTranscriptionSuccess({ text: "" }, generateMessageId());
         return;
       }
 

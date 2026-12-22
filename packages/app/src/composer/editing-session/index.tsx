@@ -8,6 +8,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { MarkedDraft } from "../input/name-marks";
 import type { ComposerInputMode } from "@/composer/input-mode";
 
 export interface ComposerSelection {
@@ -18,6 +19,7 @@ export interface ComposerSelection {
 /** What an unmounting editor leaves for the next mount of the same session. */
 export interface ComposerRetainedEditor {
   selection: ComposerSelection;
+  marked?: MarkedDraft | null;
   /** The editor was focused, or meant to regain focus once its pane became active. */
   focused: boolean;
 }

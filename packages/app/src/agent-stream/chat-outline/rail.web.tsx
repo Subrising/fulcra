@@ -37,6 +37,7 @@ import {
   isTouchOutlinePress,
   promptTickMagnification,
   resolveActiveChatOutlineTick,
+  resolveActivePromptSeq,
   resolveChatOutlineTickRange,
   resolveOutlineListCenterIndex,
   resolveTickRepresentativePromptIndex,
@@ -61,20 +62,33 @@ const PREVIEW_GAP = CHAT_OUTLINE_POPOVER_GAP;
 const LIST_CLOSE_GRACE_MS = 160;
 
 export const ChatOutlineRail = memo(function ChatOutlineRail({
-  prompts,
+  prompts: allPrompts,
   activePrompt,
   onJumpToPrompt,
 }: ChatOutlineRailProps) {
+  const [showAll, setShowAll] = useState(false);
+  const own = useMemo(() => allPrompts.filter((prompt) => !prompt.update), [allPrompts]);
+  const prompts = showAll ? allPrompts : own;
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   const [isListOpen, setIsListOpen] = useState(false);
+  const toggleFilter = useCallback(() => {
+    setHoveredIndex(null);
+    setFocusedIndex(null);
+    setIsListOpen(false);
+    setShowAll((value) => !value);
+  }, []);
   const [isFollowing, setIsFollowing] = useState(true);
   const [hoveredTickIndex, setHoveredTickIndex] = useState<number | null>(null);
   const [focusedTickIndex, setFocusedTickIndex] = useState<number | null>(null);
   const [scrubRevision, setScrubRevision] = useState(0);
   const [measuredListHeight, setMeasuredListHeight] = useState(CHAT_OUTLINE_LIST_HEIGHT);
 
-  const activeSeq = useSyncExternalStore(activePrompt.subscribe, activePrompt.getActiveSeq);
+  const currentSeq = useSyncExternalStore(activePrompt.subscribe, activePrompt.getActiveSeq);
+  const activeSeq = useMemo(
+    () => resolveActivePromptSeq(prompts, currentSeq),
+    [prompts, currentSeq],
+  );
   const prefersReducedMotion = useReducedMotion();
   const panelActive = useRetainedPanelActive();
   const isLong = isLongChatOutline(prompts.length);
@@ -410,6 +424,16 @@ export const ChatOutlineRail = memo(function ChatOutlineRail({
 
   return (
     <>
+      {own.length !== allPrompts.length && (
+        <Pressable
+          accessibilityRole="button"
+          style={styles.filter}
+          accessibilityLabel={showAll ? "Show only my prompts" : "Show all prompts"}
+          onPress={toggleFilter}
+        >
+          <Text style={styles.filterText}>{showAll ? "Mine" : "All"}</Text>
+        </Pressable>
+      )}
       <View
         ref={railRef}
         style={isLong ? styles.railCapped : styles.rail}
@@ -569,6 +593,17 @@ const ChatOutlineSlot = memo(function ChatOutlineSlot({
 });
 
 const styles = StyleSheet.create((theme) => ({
+  filter: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    zIndex: 3,
+    minWidth: 48,
+    minHeight: 48,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  filterText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   rail: {
     position: "absolute",
     left: RAIL_LEFT,

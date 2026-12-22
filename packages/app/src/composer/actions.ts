@@ -257,7 +257,7 @@ export async function dispatchComposerAgentMessage(
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
-  const clientMessageId = generateMessageId();
+  const clientMessageId = `fulcra-composer:${generateMessageId()}`;
   const timestamp = new Date();
   const sent = separateUploadedImages(wirePayload.attachments);
   const userMessage = createUserMessage({

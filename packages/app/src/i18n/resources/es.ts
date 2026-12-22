@@ -482,6 +482,7 @@ export const es: TranslationResources = {
       details: "Detalles",
     },
     dictation: {
+      restoreName: "Restaurar {{original}} en lugar de {{name}}",
       insecureContext: "Abre Paseo por HTTPS o en localhost para usar el micrófono.",
       unsupported: "El dictado no está disponible en este navegador.",
       noMicrophone: "Conecta un micrófono e inténtalo de nuevo.",

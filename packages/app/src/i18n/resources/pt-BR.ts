@@ -481,6 +481,7 @@ export const ptBR: TranslationResources = {
       details: "Detalhes",
     },
     dictation: {
+      restoreName: "Restaurar {{original}} no lugar de {{name}}",
       insecureContext: "Abra o Paseo por HTTPS ou em localhost para usar o microfone.",
       unsupported: "O ditado não está disponível neste navegador.",
       noMicrophone: "Conecte um microfone e tente novamente.",

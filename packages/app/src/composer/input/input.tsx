@@ -1,3 +1,4 @@
+import { NameMarks, applyNameEdits, type MarkedDraft, type NameEdit } from "./name-marks";
 import {
   supportsConfigurableComposerSendKeys,
   useHardwareKeyboardPresent,
@@ -134,6 +135,16 @@ import {
 
 const DEFAULT_SEND_KEYS: ShortcutKey[][] = [["Enter"]];
 const MOD_ENTER_SEND_KEYS: ShortcutKey[][] = [["mod", "Enter"]];
+
+function visibleNames(
+  draft: MarkedDraft | null,
+  value: string,
+  readOnly?: boolean,
+  disabled?: boolean,
+  overlay?: boolean,
+) {
+  return draft && draft.text === value && !readOnly && !disabled && !overlay ? draft : null;
+}
 
 function resolveSendKeys(sendShortcut: SendShortcut): ShortcutKey[][] {
   return sendShortcut === "mod-enter" ? MOD_ENTER_SEND_KEYS : DEFAULT_SEND_KEYS;
@@ -1456,9 +1467,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // owner may still hold an unpublished edit while the new editor mounts, so the
     // caret is placed now against the text on screen and again when the owner's
     // hydrated text arrives.
+    const [marked, setMarked] = useState<MarkedDraft | null>(null);
+    const markedRef = useRef(marked);
+    markedRef.current = marked;
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
     useLayoutEffect(() => {
       const retained = editingSession.takeEditor();
+      setMarked(retained?.marked ?? null);
       if (retained) {
         const text = textInputRef.current?.getText() ?? valueRef.current;
         const selection = resolveRetainedSelection(retained.selection, text.length);
@@ -1472,6 +1487,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       }
       return () => {
         editingSession.retainEditor({
+          marked: markedRef.current,
           selection: getComposerInputSnapshot(
             textInputRef.current,
             valueRef.current,
@@ -1513,6 +1529,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         selection?: { start: number; end: number },
         options?: ReplaceTextOptions,
       ) => {
+        setMarked(null);
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
@@ -1596,6 +1613,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       if (appliedTextReplacementKeyRef.current === textReplacement.key) return;
       appliedTextReplacementKeyRef.current = textReplacement.key;
       updateComposerHeightForText?.(valueRef.current, textReplacement.text);
+      setMarked((current) => (current?.text === textReplacement.text ? current : null));
       valueRef.current = textReplacement.text;
       updateLiveTextPresence(textReplacement.text);
       const retainedSelection =
@@ -1619,10 +1637,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [onFocusChange]);
 
     const handleDictationTranscript = useCallback(
-      (text: string, _meta: { requestId: string }) => {
+      (text: string, { nameEdits }: { requestId: string; nameEdits?: NameEdit[] }) => {
         const autoSend = sendAfterTranscriptRef.current;
         sendAfterTranscriptRef.current = false;
-        applyDictationTranscript(text, {
+        const draft = applyNameEdits(text, nameEdits ?? []);
+        applyDictationTranscript(draft.text, {
           isSubmitDisabled,
           value: valueRef.current,
           defaultSendBehavior,
@@ -1634,6 +1653,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           cwd,
           autoSend,
         });
+        if (!autoSend && draft.edits.length) {
+          const full = valueRef.current;
+          setMarked({
+            text: full,
+            edits: draft.edits.map((edit) => ({
+              name: edit.name,
+              original: edit.original,
+              start: edit.start + full.length - draft.text.length,
+            })),
+          });
+        }
       },
       [
         replaceText,
@@ -1645,6 +1675,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         defaultSendBehavior,
         isSubmitDisabled,
       ],
+    );
+
+    const restoreName = useCallback(
+      (next: MarkedDraft, { original, name }: NameEdit) => {
+        if (valueRef.current !== marked?.text) return;
+        replaceText(next.text);
+        if (next.edits.length) setMarked(next);
+        void client
+          ?.patchDaemonConfig({ features: { dictation: { rejectName: { original, name } } } })
+          .catch(() => toast.error(t("settings.voice.saveError")));
+      },
+      [client, marked, replaceText, t, toast],
     );
 
     const handleDictationError = useCallback(
@@ -2073,6 +2115,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const handleInputChange = useCallback(
       (nextValue: string) => {
         updateComposerHeightForText?.(valueRef.current, nextValue);
+        setMarked((current) => (current?.text === nextValue ? current : null));
         valueRef.current = nextValue;
         updateLiveTextPresence(nextValue);
         onChangeText(nextValue);
@@ -2502,6 +2545,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           enabled={autoFocus}
           autoFocusKey={autoFocusKey}
           textInputRef={textInputRef}
+        />
+        <NameMarks
+          draft={visibleNames(marked, valueRef.current, readOnly, disabled, showOverlay)}
+          onUndo={restoreName}
         />
         <ComposerInputPresentation
           fullscreen={isFullscreen}

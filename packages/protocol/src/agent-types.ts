@@ -455,6 +455,7 @@ export interface UploadedImage {
 export type AgentTimelineItem =
   | {
       type: "user_message";
+      promptOrigin?: "owner" | "agent" | "script";
       text: string;
       messageId?: string;
       clientMessageId?: string;

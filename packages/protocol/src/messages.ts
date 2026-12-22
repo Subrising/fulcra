@@ -898,6 +898,7 @@ export const UploadedImageSchema = z.object({
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
   z.object({
     type: z.literal("user_message"),
+    promptOrigin: z.enum(["owner", "agent", "script"]).optional(),
     text: z.string(),
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
@@ -4451,6 +4452,15 @@ export const DictationStreamFinalMessageSchema = z.object({
   payload: z.object({
     dictationId: z.string(),
     text: z.string(),
+    nameEdits: z
+      .array(
+        z.object({
+          start: z.number().int().nonnegative(),
+          original: z.string().min(1),
+          name: z.string().min(1),
+        }),
+      )
+      .optional(),
     debugRecordingPath: z.string().optional(),
   }),
 });
@@ -5910,6 +5920,7 @@ export const AgentTimelineListPromptsResponseMessageSchema = z.object({
         seq: z.number().int().nonnegative(),
         timestamp: z.string(),
         preview: z.string(),
+        update: z.boolean().optional(),
       }),
     ),
     error: z.string().nullable(),

@@ -154,6 +154,7 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
 
 const FeatureDictationSchema = z
   .object({
+    rejectedNamePairs: z.array(z.string().regex(/^[a-f0-9]{64}$/)).optional(),
     enabled: z.boolean().optional(),
     stt: SpeechSttConfigSchema.optional(),
   })

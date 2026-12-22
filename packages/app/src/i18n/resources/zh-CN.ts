@@ -476,6 +476,7 @@ export const zhCN: TranslationResources = {
       details: "详情",
     },
     dictation: {
+      restoreName: "将 {{name}} 还原为 {{original}}",
       insecureContext: "请通过 HTTPS 或 localhost 打开 Paseo，以使用麦克风。",
       unsupported: "此浏览器无法使用听写。",
       noMicrophone: "请连接麦克风，然后重试。",

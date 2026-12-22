@@ -482,6 +482,7 @@ export const ja: TranslationResources = {
       details: "詳細",
     },
     dictation: {
+      restoreName: "{{name}} を {{original}} に戻す",
       insecureContext: "マイクを使用するには、HTTPS または localhost で Paseo を開いてください。",
       unsupported: "このブラウザーでは音声入力を利用できません。",
       noMicrophone: "マイクを接続して、もう一度お試しください。",

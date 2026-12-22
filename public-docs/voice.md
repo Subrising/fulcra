@@ -27,6 +27,22 @@ Local speech defaults to `parakeet-tdt-0.6b-v2-int8` for speech-to-text and `kok
 
 Missing models for enabled features download automatically at daemon startup into `$PASEO_HOME/models/local-speech`. Only missing files are downloaded. Open **Settings → Host → Voice** to inspect each local model's size and language coverage, or to download and delete models manually.
 
+### Names in dictation
+
+The host uses active project, workspace and session titles, lead roles, providers and models to check names. It checks the final transcript locally. Keyboard dictation bypasses this step.
+
+Set `FULCRA_DICTATION_NAMES` in the daemon environment to add English names. Separate names with commas. Use `=` to add spellings that the recognizer often returns.
+
+```sh
+FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pixel neist"
+```
+
+Unusual spellings can match anywhere in a sentence. The host skips common words and keeps ordinary phrases unless a cue such as “open” confirms a split name.
+
+Tap an underlined name above the draft to restore the original words before editing or sending. The host remembers the rejected pair across sessions. This requires permission to change host settings. The host saves a fingerprint of the pair in `features.dictation.rejectedNamePairs`. Remove that field to reset the list.
+
+**Insert and send** sends the corrected text immediately.
+
 ### Local STT models and language support
 
 | Model ID                    | Languages                                  |

@@ -475,6 +475,7 @@ export const en = {
       details: "Details",
     },
     dictation: {
+      restoreName: "Restore {{original}} instead of {{name}}",
       insecureContext: "Open Paseo over HTTPS or localhost to use the microphone.",
       unsupported: "Dictation is unavailable in this browser.",
       noMicrophone: "Connect a microphone and try again.",

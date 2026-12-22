@@ -2037,6 +2037,23 @@ describe("DaemonConfigStore speech settings", () => {
     return { paseoHome, store, applied, persisted };
   }
 
+  test("persists rejected dictation pairs only on this host without reconfiguring speech", async () => {
+    const { store, paseoHome, applied } = createSpeechStore();
+    const reject = (original: string) =>
+      store.patch({ features: { dictation: { rejectName: { original, name: "NovaForge" } } } });
+    await Promise.all([reject("Nova Forge"), reject("nova forge"), reject("Novaforg")]);
+    expect(store.rejectedDictationNames()).toHaveLength(2);
+    const saved = loadPersistedConfig(paseoHome);
+    expect(saved.features?.dictation?.rejectedNamePairs).toEqual(store.rejectedDictationNames());
+    expect(JSON.stringify(saved)).not.toContain("Nova");
+    expect(createSpeechStore(saved).store.rejectedDictationNames()).toEqual(
+      store.rejectedDictationNames(),
+    );
+    expect(createSpeechStore().store.rejectedDictationNames()).toEqual([]);
+    expect(applied).toEqual([]);
+    await expect(reject("../file")).rejects.toThrow();
+  });
+
   test("reads, patches, and clears local STT language without losing it on other saves", async () => {
     const { paseoHome, store } = createSpeechStore({
       features: { dictation: { stt: { language: "fr" } } },
