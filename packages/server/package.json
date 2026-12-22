@@ -23,9 +23,15 @@
     ".env.example"
   ],
   "type": "module",
-  "imports": { "#fulcra-recovery/*": "./fulcra-recovery/*" },
   "types": "./dist/server/server/exports.d.ts",
+  "imports": {
+    "#fulcra-recovery/*": "./fulcra-recovery/*"
+  },
   "exports": {
+    "./fulcra-pool-summary": {
+      "types": "./fulcra-accounts/summary.d.mts",
+      "default": "./fulcra-accounts/summary.mjs"
+    },
     "./fulcra-accounts": {
       "types": "./fulcra-accounts/accounts.d.mts",
       "default": "./fulcra-accounts/accounts.mjs"

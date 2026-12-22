@@ -308,7 +308,11 @@ function runtimeSpecifierError(
   )
     kind = "Unknown SDK";
   else if (target !== "server" && isNodeSpecifier(specifier)) kind = "Node";
-  else if (target !== "server" && isPluginServerOnlySdkSpecifier(specifier)) kind = "server-only";
+  else if (
+    target !== "server" &&
+    (isPluginServerOnlySdkSpecifier(specifier) || specifier.startsWith("@getpaseo/server/fulcra-"))
+  )
+    kind = "server-only";
   else if (
     target !== "client" &&
     (isPluginClientOnlySdkSpecifier(specifier) ||

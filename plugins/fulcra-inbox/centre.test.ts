@@ -1,14 +1,18 @@
 import { it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
+import { createTempDirSync } from "../../packages/server/src/test-utils/temp-dir.js";
 import path from "node:path";
-import { compileDirectoryPlugin } from "../../packages/server/src/server/plugins/compiler-build.js";
+import {
+  compileDirectoryPlugin,
+  compilePlugin,
+} from "../../packages/server/src/server/plugins/compiler-build.js";
 import { evaluateBundle } from "../../packages/server/src/server/plugins/bundle-evaluator.js";
 import { poolSummary, sessionSummary } from "./server/centre.js";
 import { centreRpc } from "./shared/centre.js";
 
 function fixture() {
-  const root = mkdtempSync(path.join(tmpdir(), "centre-"));
+  const root = createTempDirSync("centre-");
   mkdirSync(path.join(root, "accounts"));
   return {
     root: () => root,
@@ -83,6 +87,26 @@ it("recognizes Main and shows only the reporting relation", () => {
 
 it("loads the centre through the built-in plugin compiler", async () => {
   const result = await compileDirectoryPlugin(import.meta.dirname, "0.22.2", "fulcra-inbox");
+  expect(typeof evaluateBundle(result.serverBundle!)).toBe("function");
+  expect(result.clientBundle?.includes("command-centre")).toBe(true);
+}, 30000);
+
+it.each(["fulcra-pool-summary", "fulcra-accounts"])(
+  "never bundles %s for the client",
+  async (name) => {
+    const file = path.join(createTempDirSync("plugin-client-"), "index.client.ts");
+    writeFileSync(file, `import "@getpaseo/server/${name}";export default function client() {}`);
+    await expect(compilePlugin({ client: file, server: null })).rejects.toThrow("server-only");
+  },
+);
+
+it("loads the separate desktop resources without a workspace node_modules", async () => {
+  const dir = createTempDirSync("isolated-plugin-");
+  await cp(import.meta.dirname, dir, {
+    recursive: true,
+    filter: (file) => !file.endsWith(".test.ts") && !file.endsWith("node_modules"),
+  });
+  const result = await compileDirectoryPlugin(dir, "0.22.2", "fulcra-inbox");
   expect(typeof evaluateBundle(result.serverBundle!)).toBe("function");
   expect(result.clientBundle?.includes("command-centre")).toBe(true);
 }, 30000);
