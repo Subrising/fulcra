@@ -430,6 +430,47 @@ export class AgentStorage {
     return this.cache.get(agentId) ?? null;
   }
 
+  async recordWorkerDelivery(
+    id: string,
+    parentId: string,
+    messageId: string,
+    endedAt: number,
+    turnId: string,
+  ) {
+    await this.load();
+    await this.queueRecordMutation(id, (record) => {
+      if (
+        !record ||
+        record.archivedAt ||
+        record.internal ||
+        record.lastSettledTurnId !== turnId ||
+        (record.lastUserMessageAt && Date.parse(record.lastUserMessageAt) > endedAt)
+      )
+        return null;
+      const old = record.finishNotice;
+      if (
+        old &&
+        (old.parentId !== parentId ||
+          (old.endedAt ?? 0) > endedAt ||
+          !["delivered", "cancelled"].includes(old.status))
+      )
+        return null;
+      if (!z.uuid().safeParse(parentId).success) return null;
+      return {
+        ...record,
+        finishNotice: {
+          parentId,
+          messageId,
+          endedAt,
+          turnId,
+          owner: "native",
+          status: "delivered",
+          reason: "finished",
+        },
+      };
+    });
+  }
+
   async listByProviderSession(
     provider: string | readonly string[],
     providerHandleId: string,

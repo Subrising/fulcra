@@ -49,6 +49,14 @@ export function createSubscriptionObservation(input: {
   holdPermissionNotices?: () => boolean;
 }): SubscriptionObservation {
   const { agentManager, agentStorage } = input;
+  async function readAnswer(agentId: string) {
+    try {
+      return await agentManager.getLastAssistantMessage(agentId);
+    } catch {
+      input.logger.warn({ agentId }, "Could not read the worker answer");
+      return "RISK The daemon could not read the worker answer.";
+    }
+  }
   const resolver = createHostObservationResolver({
     serverId: input.serverId,
     hosts: input.hosts,
@@ -66,14 +74,14 @@ export function createSubscriptionObservation(input: {
                   agentManager.effectiveOptionsFor(provider, own),
                 )
               : null,
-            lastMessage: await agentManager.getLastAssistantMessage(agentId),
+            lastMessage: await readAnswer(agentId),
             error: stored?.lastError ?? null,
           };
         }
         return {
           status: resolveLiveWaitStatus(live),
           final: toAgentPayload(live),
-          lastMessage: await agentManager.getLastAssistantMessage(agentId),
+          lastMessage: await readAnswer(agentId),
           error: live.lastError ?? null,
         };
       },
@@ -83,9 +91,7 @@ export function createSubscriptionObservation(input: {
         let updates = Promise.resolve();
         const publish = (snapshot: AgentSnapshotPayload | null, event?: AgentStreamEvent) => {
           updates = updates
-            .then(async () =>
-              handler(snapshot, event, await agentManager.getLastAssistantMessage(agentId)),
-            )
+            .then(async () => handler(snapshot, event, await readAnswer(agentId)))
             .catch(onError);
         };
         const snapshotWithWaiting = (
@@ -201,7 +207,7 @@ export function createSubscriptionObservation(input: {
           agentManager.getAgentBackgroundWorkSummary(agentId),
           waitingOn,
         );
-    const lastMessage = await agentManager.getLastAssistantMessage(agentId);
+    const lastMessage = await readAnswer(agentId);
     if (live && live.pendingPermissions.size > 0) {
       return { kind: "permission", snapshot, lastMessage };
     }

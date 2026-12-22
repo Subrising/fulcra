@@ -57,6 +57,7 @@ export interface PaseoToolCatalog {
 }
 
 export interface PaseoToolRuntimeContext {
+  workActor?: import("../work-actions.js").WorkActor;
   callerAgentId?: string;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
   enableVoiceTools?: boolean;

@@ -1,6 +1,7 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Logger } from "pino";
 import { finishNoticeWanted } from "../../finish-notice-filter.js";
+import { parseWorkerResult } from "../../ledger-routing/result.js";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 
@@ -130,6 +131,13 @@ export interface QueuedMessageDroppedInput {
 export interface AgentSubscriptionsDependencies extends SubscriptionObservation {
   isLead?: (id: string) => Promise<boolean>;
   storedCost?: (id: string) => Promise<string | undefined>;
+  recordDelivery?: (
+    id: string,
+    parentId: string,
+    messageId: string,
+    endedAt: number,
+    turnId: string,
+  ) => Promise<void>;
   store: AgentSubscriptionStore;
   messages(): SubscriptionMessages;
   callerIsActive(agentId: string): Promise<boolean>;
@@ -534,6 +542,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     messageId?: string;
     undeliveredMessageId?: string;
     signal?: AbortSignal;
+    settledTurnId?: string;
     /** Default true. Set false when only durable enqueue into SQLite should be awaited. */
     awaitDispatch?: boolean;
   }): Promise<void> {
@@ -577,6 +586,30 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         activeTurnBehavior: "steer",
         unarchive: false,
       });
+      const turnId = input.settledTurnId;
+      const endedAt = Date.now();
+      if (
+        serverId === deps.serverId &&
+        input.reason === "finished" &&
+        turnId &&
+        input.messageId &&
+        deps.recordDelivery &&
+        parseWorkerResult(input.lastAssistantMessage)?.state === "DONE"
+      ) {
+        void receipt.dispatched
+          .then(
+            () =>
+              deps.recordDelivery!(
+                input.targetAgentId,
+                input.subscriberAgentId,
+                input.messageId!,
+                endedAt,
+                turnId,
+              ),
+            () => undefined,
+          )
+          .catch(() => deps.logger.warn("Could not record worker delivery"));
+      }
       const acknowledged = receipt.dispatched.catch((error) => {
         if (!(error instanceof DOMException) || error.name !== "AbortError") throw error;
       });
@@ -836,6 +869,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         targetServerId: watch.record.targetServerId,
         title,
         reason: "finished",
+        settledTurnId: input.turnId,
         lastAssistantMessage: lastMessage,
         messageId: `${watch.record.id}:idle:${deliveryToken}`,
         signal,

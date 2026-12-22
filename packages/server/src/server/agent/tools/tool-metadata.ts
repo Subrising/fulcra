@@ -25,6 +25,11 @@ export function isToolAllowedInScope(
 }
 
 export const BUILTIN_TOOL_METADATA = {
+  work_assign: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  work_review: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  work_cancel: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  work_raise_limit: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  work_submit: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   // Voice (internal session-attached)
   speak: { group: "voice", scope: "agent", permission: "workspace.write" },
 

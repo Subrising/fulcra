@@ -19,6 +19,7 @@ export interface LifecycleAgentManager {
     options?: { actorAgentId?: string },
   ): Promise<{ archivedAt: string }>;
   closeAgent(agentId: string): Promise<void>;
+  assertWorkCloseAllowed?(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
   detachAgent(agentId: string): Promise<{
     record: StoredAgentRecord;
@@ -122,6 +123,7 @@ export async function closeAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   agentId: string,
 ): Promise<void> {
+  await dependencies.agentManager.assertWorkCloseAllowed?.(agentId);
   await dependencies.agentManager.closeAgent(agentId);
 }
 

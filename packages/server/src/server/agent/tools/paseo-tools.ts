@@ -61,6 +61,7 @@ import {
 } from "../discovery-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
+import { executeWorkAction, workInputs, type WorkAction, type WorkActor } from "../work-actions.js";
 import {
   AgentNotFoundError,
   ensureUnarchivedAgentLoaded,
@@ -157,6 +158,7 @@ import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
+  workActor?: WorkActor;
   resolveTargetUsageReports?: (
     targets: { provider: string; model?: string }[],
   ) => Promise<TargetUsageReport[][]>;
@@ -1642,6 +1644,37 @@ function createToolCatalog(
       callerAgentId,
       resolveCallerAgent,
     });
+  }
+
+  const workDescriptions: Record<WorkAction, string> = {
+    work_assign: "Assign one item to a worker that reports to you.",
+    work_submit: "Submit a result and checks for your assigned item.",
+    work_review: "Approve the exact result and evidence or return findings to the worker.",
+    work_cancel: "Cancel your assignment with a reason.",
+    work_raise_limit: "Raise the turn limit for your assignment with a reason.",
+  };
+  for (const action of Object.keys(workInputs) as WorkAction[]) {
+    registerTool(
+      action,
+      {
+        description: workDescriptions[action],
+        inputSchema: workInputs[action],
+        outputSchema: { result: z.record(z.string(), z.unknown()) },
+      },
+      async (input) => {
+        const store = agentManager.workAcceptance;
+        if (!store) throw new Error("Assignment store unavailable.");
+        const actor = options.workActor;
+        if (actor?.kind === "agent" ? actor.id !== callerAgentId : !!callerAgentId)
+          throw new Error("Work requires a matching authenticated session.");
+        const result = await executeWorkAction(
+          { actor, storage: agentStorage, store, serverId: options.serverId },
+          action,
+          input,
+        );
+        return { content: [], structuredContent: ensureValidJson({ result }) };
+      },
+    );
   }
 
   registerTool(

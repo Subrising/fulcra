@@ -17,6 +17,7 @@ import {
 import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import { fingerprintLimitResumeBinding } from "../limit-resume/binding.js";
+import type { WorkAcceptanceStore } from "./work-acceptance.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
@@ -651,6 +652,7 @@ interface CreateAgentRegistrationOptions {
 }
 
 export interface AgentManagerOptions {
+  workAcceptance?: WorkAcceptanceStore;
   accountLaunch?: (
     id: string,
     provider: string,
@@ -1377,6 +1379,7 @@ const PROVIDER_AVAILABILITY_ERROR_TTL_MS = 10_000;
 
 export class AgentManager {
   private readonly accountLaunch?: AgentManagerOptions["accountLaunch"];
+  readonly workAcceptance?: WorkAcceptanceStore;
   private readonly startAdmission?: () => Promise<void>;
   private readonly pluginLifecycle: PluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
@@ -1540,6 +1543,7 @@ export class AgentManager {
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.startAdmission = options.startAdmission;
     this.accountLaunch = options.accountLaunch;
+    this.workAcceptance = options.workAcceptance;
     this.rescueTimeouts = {
       reloadSessionCloseMs:
         options.rescueTimeouts?.reloadSessionCloseMs ?? RELOAD_SESSION_CLOSE_TIMEOUT_MS,
@@ -4147,6 +4151,62 @@ export class AgentManager {
     };
   }
 
+  async assertWorkCloseAllowed(id: string): Promise<void> {
+    await this.workAcceptance?.assertCanClose(id);
+  }
+
+  async archiveIdleWorker(
+    id: string,
+    lastUser: string | null,
+    recheck: () => Promise<boolean>,
+  ): Promise<"archived" | "skipped"> {
+    return this.runLifecycleMutation<"archived" | "skipped">(id, async () => {
+      if (!this.workAcceptance) return "skipped";
+      await this.assertWorkCloseAllowed(id);
+      if (!(await recheck())) return "skipped";
+      const stored = await this.registry?.get(id);
+      const live = this.getAgent(id);
+      if (
+        !stored ||
+        stored.archivedAt ||
+        (stored.lastUserMessageAt ?? null) !== lastUser ||
+        (live &&
+          ((live.lifecycle !== "idle" && live.lifecycle !== "closed") ||
+            (live.lastUserMessageAt?.toISOString() ?? null) !== lastUser)) ||
+        this.capturePreClosureActiveState(id).wasActive ||
+        this.backgroundWork.list(id).length ||
+        this.foregroundMutationTails.has(id) ||
+        this.sessionEventTails.has(id)
+      )
+        return "skipped";
+      this.idleArchiveChecks.set(id, recheck);
+      try {
+        await this.archiveAgentUnlocked(id);
+      } finally {
+        this.idleArchiveChecks.delete(id);
+      }
+      return "archived";
+    });
+  }
+
+  private readonly idleArchiveChecks = new Map<string, () => Promise<boolean>>();
+
+  async preflightArchiveDescendants(id: string): Promise<void> {
+    if (!this.workAcceptance) return;
+    const records = (await this.registry?.listActive()) ?? [];
+    const pending = [id];
+    const visited = new Set<string>();
+    for (const current of pending) {
+      if (visited.has(current)) continue;
+      visited.add(current);
+      await this.assertWorkCloseAllowed(current);
+      for (const child of records) {
+        if (!child.archivedAt && child.labels[PARENT_AGENT_ID_LABEL] === current)
+          pending.push(child.id);
+      }
+    }
+  }
+
   async archiveAgent(
     agentId: string,
     archivedAt?: string,
@@ -4162,6 +4222,7 @@ export class AgentManager {
     options?: { actorAgentId?: string },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
+      await this.preflightArchiveDescendants(agentId);
       const preClosure = this.capturePreClosureActiveState(agentId);
       const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
       try {
@@ -4205,6 +4266,7 @@ export class AgentManager {
       };
     },
   ): Promise<{ archivedAt: string }> {
+    await this.preflightArchiveDescendants(agentId);
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
@@ -4274,7 +4336,7 @@ export class AgentManager {
     // The history and provider children stay: an archived chat reads them without its provider.
     this.paseoToolPolicies.delete(agentId);
 
-    await this.cascadeArchiveChildren(archivedRecord);
+    if (!this.idleArchiveChecks.has(agentId)) await this.cascadeArchiveChildren(archivedRecord);
     this.runs.discardAgentHistory(agentId);
 
     return { archivedAt };
@@ -4380,11 +4442,26 @@ export class AgentManager {
     options: { archivedAt: string; updatedAt: string },
   ): Promise<ArchivedStoredAgentRecord> {
     const pendingIds = this.archivedQueueBoundary?.pendingIds(record.id);
+    const closing = (await this.workAcceptance?.assertCanClose(record.id)) ?? [];
+    const recheck = this.idleArchiveChecks.get(record.id);
+    if (
+      recheck &&
+      (!(await recheck()) ||
+        (await this.registry?.get(record.id)) !== record ||
+        this.capturePreClosureActiveState(record.id).wasActive ||
+        this.backgroundWork.list(record.id).length ||
+        this.foregroundMutationTails.has(record.id) ||
+        this.sessionEventTails.has(record.id))
+    ) {
+      throw new Error("Worker state changed before archive.");
+    }
+    for (const assignment of closing) await this.workAcceptance!.beginClose(assignment.item);
     const archivedRecord = buildArchivedAgentRecord(record, {
       ...options,
       ...(pendingIds?.length ? { archivedQueueIds: pendingIds } : {}),
     });
     await this.requireRegistry().upsert(archivedRecord);
+    for (const assignment of closing) await this.workAcceptance!.finishClose(assignment.item);
     if (!record.archivedAt && !record.internal) {
       this.pluginLifecycle?.emit("agent.archive.after", {
         agent: describeHookAgent(archivedRecord),
@@ -5012,6 +5089,7 @@ export class AgentManager {
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
+    await this.preflightArchiveDescendants(agentId);
     if (this.agents.has(agentId)) {
       await this.archiveAgentUnlocked(agentId, archivedAt, options);
       const archivedRecord = await registry.get(agentId);
@@ -5044,7 +5122,7 @@ export class AgentManager {
       wasActive: preClosure.wasActive,
       hasQueuedMessageFrom: preClosure.hasQueuedMessageFrom,
     });
-    await this.cascadeArchiveChildren(nextRecord);
+    if (!this.idleArchiveChecks.has(agentId)) await this.cascadeArchiveChildren(nextRecord);
 
     return nextRecord;
   }
@@ -5493,6 +5571,7 @@ export class AgentManager {
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
+      this.workAcceptance?.assertTurnAllowed(agentId);
       options?.beforeResumeHandoff?.();
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
@@ -5672,6 +5751,7 @@ export class AgentManager {
   ): AsyncGenerator<AgentStreamEvent> {
     if (this.collectingRuntimes.has(agentId) || (!this.agents.has(agentId) && this.registry))
       return this.streamAfterRuntimeCollection(agentId, prompt, options, promptStart);
+    this.workAcceptance?.assertTurnAllowed(agentId);
     const existingAgent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(existingAgent.session))
       return this.streamAfterHistoryLoad(agentId, prompt, options, promptStart);
@@ -6983,6 +7063,7 @@ export class AgentManager {
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
+    await this.assertWorkCloseAllowed(agentId);
     await this.discardRetainedAgentState(agentId);
   }
 
@@ -8456,6 +8537,11 @@ export class AgentManager {
         });
         return undefined;
       case "turn_started":
+        if (this.workAcceptance?.recordTurn(agent.id)) {
+          void this.cancelAgentRun(agent.id).catch(() =>
+            this.logger.warn("Failed to cancel unapproved turn"),
+          );
+        }
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":
@@ -9693,6 +9779,7 @@ export class AgentManager {
       // Building the catalog checks the plugin tools against Paseo's own names.
       const catalog = await this.paseoToolCatalogFactory({
         callerAgentId: agentId,
+        workActor: { kind: "agent", id: agentId },
         paseoToolPolicy,
         ...(useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
       });

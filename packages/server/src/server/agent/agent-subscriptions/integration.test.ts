@@ -3,7 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { AgentTimeline, timelineSchema } from "../timeline/index.js";
+import { SqliteTimelineBackend } from "../timeline/internal/sqlite-backend.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentManager } from "../agent-manager.js";
@@ -203,6 +205,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     options: {
       canSteer?: boolean;
       manualTimers?: boolean;
+      testWorkerNotices?: boolean;
       waitForResume?: (agentId: string) => Promise<void>;
       onTurnStart?: (
         agentId: string,
@@ -214,7 +217,11 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     const logger = createTestLogger();
     const database = openDaemonDatabase({
       path: join(home, "paseo.db"),
-      modules: [agentMessageQueueSchema, agentSubscriptionsSchema],
+      modules: [
+        agentMessageQueueSchema,
+        agentSubscriptionsSchema,
+        ...(options.testWorkerNotices ? [timelineSchema] : []),
+      ],
       logger,
     });
     const storage = new AgentStorage(join(home, "agents"), logger);
@@ -268,7 +275,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       },
     };
 
+    const backend = options.testWorkerNotices ? new SqliteTimelineBackend(database) : undefined;
     const manager = new AgentManager({
+      timeline: backend ? new AgentTimeline(backend) : undefined,
       clients: { codex: client },
       registry: storage,
       logger,
@@ -328,7 +337,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       serverId: "origin",
       logger,
     });
+    const recordDelivery = vi.fn(async () => {});
     const subscriptions = createAgentSubscriptions({
+      ...(options.testWorkerNotices ? { isLead: async () => true, recordDelivery } : {}),
       store,
       messages: () => delivery,
       callerIsActive: async (agentId) => !(await storage.get(agentId))?.archivedAt,
@@ -459,6 +470,8 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     }
 
     return {
+      backend,
+      recordDelivery,
       manager,
       storage,
       delivery,
@@ -476,6 +489,76 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       close,
     };
   }
+
+  function nextNotice(daemon: Awaited<ReturnType<typeof openIntegratedDaemon>>, parentId: string) {
+    const saved = deferred<void>();
+    const off = daemon.delivery.onEnqueued((event) => {
+      if (event.recipientId === parentId && event.source?.kind === "agent-notification") {
+        off();
+        saved.resolve();
+      }
+    });
+    return saved.promise;
+  }
+
+  test("live tail review: a finished worker reports an unreadable answer", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-unreadable-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { testWorkerNotices: true });
+    try {
+      const parent = await daemon.createAgent("Lead");
+      const child = await daemon.createAgent("Worker");
+      await daemon.subscribeAndPrompt(parent.id, child.id, "task");
+      await until(() => child.session.turns.length === 1);
+      const backend = daemon.backend!;
+      const read = backend.lastAssistantMessage.bind(backend);
+      const fault = vi.spyOn(backend, "lastAssistantMessage").mockImplementation((scope, id) => {
+        if (scope.agentId === child.id) throw new Error("SQLite answer read failed");
+        return read(scope, id);
+      });
+      const saved = nextNotice(daemon, parent.id);
+      child.session.completeTurn("DONE");
+      await saved;
+      expect(fault).toHaveBeenCalled();
+      const queue = await daemon.delivery.list(parent.id);
+      expect(queue.held).toBe(true);
+      expect(queue.items).toHaveLength(1);
+      expect(queue.items[0]?.text).toContain("could not read");
+      expect(parent.session.turns).toHaveLength(0);
+      expect(daemon.recordDelivery).not.toHaveBeenCalled();
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("a delivered DONE notice records the settled worker turn once", async () => {
+    const home = await mkdtemp(join(tmpdir(), "subs-finished-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { testWorkerNotices: true });
+    try {
+      const parent = await daemon.createAgent("Lead");
+      const child = await daemon.createAgent("Worker");
+      await daemon.subscribeAndPrompt(parent.id, child.id, "task");
+      await until(() => child.session.turns.length === 1);
+      const saved = nextNotice(daemon, parent.id);
+      child.session.completeTurn("DONE");
+      await saved;
+      expect((await daemon.delivery.list(parent.id)).held).toBe(true);
+      expect(daemon.recordDelivery).not.toHaveBeenCalled();
+      await daemon.sendHumanPrompt(parent.id, "check work");
+      await until(() => daemon.recordDelivery.mock.calls.length === 1);
+      expect(parent.session.turns.some((turn) => turn.prompt.includes("DONE"))).toBe(true);
+      expect(daemon.recordDelivery).toHaveBeenCalledWith(
+        child.id,
+        parent.id,
+        expect.any(String),
+        expect.any(Number),
+        child.session.turns[0]!.turnId,
+      );
+    } finally {
+      await daemon.close();
+    }
+  });
 
   test("suppresses human finish alert while awaiting a child (#13128) but NOT for provider background work or PR watches", async () => {
     const home = await mkdtemp(join(tmpdir(), "subs-alert-suppression-"));

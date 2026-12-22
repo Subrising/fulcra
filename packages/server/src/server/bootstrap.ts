@@ -9,6 +9,9 @@ import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { startLimitResume } from "./limit-resume/start.js";
 import { storedCostLabel } from "./agent/fulcra-state.js";
+import { WorkAcceptanceStore, liveCandidateId } from "./agent/work-acceptance.js";
+import { watchFinishedWorkers, archiveHours } from "./auto-archive-idle.js";
+import { authenticatedWorkActor, type WorkActor } from "./agent/work-actions.js";
 import { createAccountLaunch } from "./agent/account-launch.js";
 import { isArchiveLead } from "./agent/archive-policy.js";
 import { createLegacyImporter } from "./agent/timeline/legacy-journal.js";
@@ -861,6 +864,7 @@ async function assemblePaseoDaemon({
     appBaseUrl = typeof value === "string" ? value : "https://app.paseo.sh";
   });
   let wsServer: VoiceAssistantWebSocketServer | null = null;
+  let stopArchive: (() => void) | undefined;
   let scriptHealthMonitor!: ScriptHealthMonitor;
   const emitScriptStatus = createScriptStatusEmitter({
     sessions: () =>
@@ -1170,6 +1174,10 @@ async function assemblePaseoDaemon({
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    workAcceptance: new WorkAcceptanceStore({
+      file: path.join(config.paseoHome, "work-acceptance", "assignments.json"),
+      resolveCandidate: liveCandidateId,
+    }),
     accountLaunch: createAccountLaunch(config.paseoHome),
     startAdmission: createAgentStartMemoryGuard({
       logger,
@@ -1250,6 +1258,9 @@ async function assemblePaseoDaemon({
     agentStorage,
   );
   await agentStorage.initialize();
+  await agentManager.workAcceptance?.recover(async (id) =>
+    Boolean((await agentStorage.get(id))?.archivedAt),
+  );
   const imported = await createLegacyImporter(config.paseoHome, timeline).importOpen(
     await agentStorage.listAll(),
   );
@@ -1722,6 +1733,7 @@ async function assemblePaseoDaemon({
   });
 
   const agentSubscriptions = createAgentSubscriptions({
+    recordDelivery: (...args) => agentStorage.recordWorkerDelivery(...args),
     storedCost: async (id) => storedCostLabel(await agentStorage.get(id)),
     isLead: async (id) => {
       const agent = agentManager.getAgent(id) ?? (await agentStorage.get(id));
@@ -1965,6 +1977,7 @@ async function assemblePaseoDaemon({
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
     callerAgentId: runtime.callerAgentId,
+    workActor: runtime.workActor,
     enableVoiceTools: runtime.enableVoiceTools,
     voiceOnly: runtime.voiceOnly,
     resolveSpeakHandler: (agentId) => wsServer?.resolveVoiceSpeakHandler(agentId) ?? null,
@@ -2023,7 +2036,7 @@ async function assemblePaseoDaemon({
     // `sessionIdGenerator: undefined` transport.
     const createAgentMcpSession = async (
       callerAgentId?: string,
-      options?: { voiceOnly?: boolean },
+      options?: { voiceOnly?: boolean; workActor?: WorkActor },
     ) => {
       if (callerAgentId && !options?.voiceOnly) {
         await agentManager.refreshPluginTools(callerAgentId);
@@ -2031,6 +2044,7 @@ async function assemblePaseoDaemon({
       const agentMcpServer = await createAgentMcpServer(
         createAgentToolHostDependencies({
           callerAgentId,
+          workActor: options?.workActor,
           paseoToolPolicy: callerAgentId
             ? agentManager.getPaseoToolPolicy(callerAgentId)
             : undefined,
@@ -2128,7 +2142,12 @@ async function assemblePaseoDaemon({
         const generalPaseoToolsEnabled =
           mcpEnabled && agentManager.isPaseoToolsEnabled() && isPaseoToolPolicyEnabled(policy);
         const voiceOnly = voiceActive && !generalPaseoToolsEnabled;
-        const { handler } = await createAgentMcpSession(callerAgentId, { voiceOnly });
+        const workActor = authenticatedWorkActor(
+          caller,
+          isOwnerSocket(req.socket),
+          Object.keys(req.query).length > 0,
+        );
+        const { handler } = await createAgentMcpSession(callerAgentId, { voiceOnly, workActor });
         try {
           // express.json() already consumed the stream, so hand the parsed body over.
           await toNodeHandler(handler)(
@@ -2382,6 +2401,27 @@ async function assemblePaseoDaemon({
             await pluginRuntime.start();
             // Scheduled runs open agents, so dispatch waits until plugins have started.
             await scheduleService.start();
+            const hours = archiveHours(config.fulcra);
+            if (hours && process.env.FULCRA_AUTO_ARCHIVE !== "off") {
+              stopArchive = watchFinishedWorkers({
+                logger,
+                manager: agentManager,
+                storage: agentStorage,
+                hours,
+                protectedIds: async () => {
+                  const ids = new Set<string>();
+                  for (const row of await agentMessageQueueStore.listAll()) {
+                    ids.add(row.recipientId);
+                    if (row.source && "agentId" in row.source && row.source.agentId)
+                      ids.add(row.source.agentId);
+                  }
+                  for (const schedule of await scheduleService.list()) {
+                    if (schedule.target.type === "agent") ids.add(schedule.target.agentId);
+                  }
+                  return ids;
+                },
+              });
+            }
             providerSnapshotManager.settlePluginProviders();
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue, (agentId) =>
               wsServer?.evictAgentNotificationState(agentId),
@@ -2525,6 +2565,7 @@ async function assemblePaseoDaemon({
       await idleRuntimeCleanup.close();
       // Freeze both ingress and registration before taking the agent closure snapshot.
       wsServer?.prepareForShutdown();
+      stopArchive?.();
       limitResume.stop();
       await changeRequestWatches.close();
       await agentSubscriptions.close();

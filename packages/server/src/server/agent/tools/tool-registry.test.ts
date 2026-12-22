@@ -72,6 +72,18 @@ function createMinimalDeps(
 }
 
 describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
+  test("work tools refuse unbound catalog identity and client supplied identity", async () => {
+    const deps = createMinimalDeps({ callerAgentId: "agent-1" });
+    Object.defineProperty(deps.agentManager, "workAcceptance", { value: {} });
+    const catalog = createPaseoToolCatalog(deps);
+    const input = { item: "task", reason: "stop" };
+    await expect(catalog.executeTool("work_cancel", input)).rejects.toThrow(
+      /authenticated session/,
+    );
+    await expect(
+      catalog.executeTool("work_cancel", { ...input, callerAgentId: "agent-1" }),
+    ).rejects.toThrow();
+  });
   test("every registered tool declares a valid group, scope, and semantic permission", () => {
     const validPermissions = new Set<string>(DAEMON_PERMISSIONS);
     const catalog = createPaseoToolCatalog(
