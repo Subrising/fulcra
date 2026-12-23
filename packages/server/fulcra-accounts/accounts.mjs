@@ -695,6 +695,7 @@ function assignInStore(s, sessionId, provider, now, except = [], usage = {}) {
       session: sessionId,
       provider,
       from: held.id,
+      ...(provider === "claude" ? { moveNotice: randomUUID() } : {}),
       fromName: held.name,
       to: a.id,
       toName: a.name,
@@ -886,6 +887,9 @@ export async function rotate(
       session: sessionId,
       provider,
       from: from.id,
+      ...(provider === "claude" && move && to && from.id !== to.id
+        ? { moveNotice: randomUUID() }
+        : {}),
       fromName: from.name,
       to: to?.id ?? null,
       toName: to?.name ?? null,
@@ -983,6 +987,9 @@ export async function switchSession(
       session: sessionId,
       provider,
       from: x.from?.id ?? null,
+      ...(provider === "claude" && x.from && x.from.id !== x.to.id
+        ? { moveNotice: randomUUID() }
+        : {}),
       fromName: x.from?.name ?? null,
       to: x.to.id,
       toName: x.to.name,
@@ -1408,6 +1415,16 @@ export function launchEnv(provider, account, { token, root, session = null, env 
   return {};
 }
 // FULCRA_ACCOUNT_NAME (the account's display label, not a secret): the host labels a pooled session's usage with it.
+function claimMoveNotice(s, sessionId, provider, account, onMove) {
+  if (!onMove || provider !== "claude") return;
+  const change = s.rotations.findLast(
+    (x) => x.session === sessionId && x.provider === provider && x.to === account.id,
+  );
+  const pending = change?.moveNotice;
+  if (pending) delete change.moveNotice;
+  return pending;
+}
+
 export function sessionOpenHook({
   root,
   keychain = createKeychain(),
@@ -1415,6 +1432,7 @@ export function sessionOpenHook({
   env = process.env,
   onAllLimited = () => {},
   onRisk = () => {},
+  onMove,
 }) {
   return async ({ request }) => {
     if (request.purpose === "history" || !PROVIDERS.includes(request.provider)) return request;
@@ -1499,7 +1517,8 @@ export function sessionOpenHook({
             onAllLimited({ provider, session: sessionId, earliestReset: r.earliestReset });
           } catch {}
         }
-        let risk = null;
+        let risk = null,
+          moveNotice;
         const out = await update(storeRoot, (s) => {
           risk = null;
           if (JSON.stringify(s.assignments[sessionId]) !== expected) throw refused();
@@ -1517,6 +1536,8 @@ export function sessionOpenHook({
           }
           if (provider === "claude") account.credentialKind = credentialKind(token);
           risk = paidWhileFree(s, provider, account, now(), usage);
+          // Claim only after the final eligibility and credential checks.
+          moveNotice = claimMoveNotice(s, sessionId, provider, account, onMove);
           // The current assignment/one-use intent and account eligibility are checked together,
           // immediately before publishing this launch's environment. Labels are never admission evidence.
           return {
@@ -1537,6 +1558,7 @@ export function sessionOpenHook({
           };
         });
         if (out) {
+          if (moveNotice) onMove({ session: sessionId, eventId: moveNotice });
           if (risk)
             try {
               onRisk({ ...risk, session: sessionId });

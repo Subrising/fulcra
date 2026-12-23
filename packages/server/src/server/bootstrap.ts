@@ -8,7 +8,8 @@ import {
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { startLimitResume } from "./limit-resume/start.js";
-import { networkReporter, type StopSource } from "./limit-resume/network.js";
+import { networkReporter, writeMoveNotice, type StopSource } from "./limit-resume/network.js";
+import { INTERRUPTED_RESUME_PROMPT } from "./limit-resume/service.js";
 import { startLedgerDispatch } from "./ledger-routing/start.js";
 import { workerRecovery } from "./idle-turn-recovery.js";
 import { storedCostLabel } from "./agent/fulcra-state.js";
@@ -649,8 +650,8 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
-    resumeOnStartup: config.resumeOnStartup === true,
-    resumePrompt: config.resumePrompt ?? "Resume working.",
+    resumeOnStartup: config.resumeOnStartup !== false,
+    resumePrompt: config.resumePrompt ?? INTERRUPTED_RESUME_PROMPT,
     appendSystemPrompt: config.appendSystemPrompt ?? "",
     pluginsEnabled: config.pluginsEnabled ?? false,
     plugins: config.plugins ?? {},
@@ -1220,7 +1221,13 @@ async function assemblePaseoDaemon({
       file: path.join(config.paseoHome, "work-acceptance", "assignments.json"),
       resolveCandidate: liveCandidateId,
     }),
-    accountLaunch: createAccountLaunch(config.paseoHome),
+    accountLaunch: createAccountLaunch(config.paseoHome, ({ session, eventId }) => {
+      // Do not await a lifecycle mutation inside the launch that holds its lock.
+      void writeMoveNotice(agentManager, session).catch(() =>
+        logger.warn("Could not save the account change notice"),
+      );
+      onNetworkStop(session, eventId, "account");
+    }),
     startAdmission: createAgentStartMemoryGuard({
       logger,
       settings: () => {
@@ -1320,8 +1327,8 @@ async function assemblePaseoDaemon({
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
     settings: () => ({
-      enabled: daemonConfigStore.get().resumeOnStartup === true,
-      prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",
+      enabled: daemonConfigStore.get().resumeOnStartup !== false,
+      prompt: daemonConfigStore.get().resumePrompt ?? INTERRUPTED_RESUME_PROMPT,
     }),
     eligible: async (record) =>
       !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
@@ -1853,6 +1860,7 @@ async function assemblePaseoDaemon({
 
   agentManager.setAwaitedAgents(agentSubscriptions, agentSubscriptions);
   const reportNetwork = networkReporter({
+    lastReply: (id) => agentManager.getLastAssistantMessage(id),
     storage: agentStorage,
     serverId,
     logger,
@@ -1863,13 +1871,15 @@ async function assemblePaseoDaemon({
       return wsServer.agentMessages;
     },
   });
-  let earlyStops: Array<[string, string, StopSource]> | null = [];
-  const onNetworkStop = (id: string, key: string, kind: StopSource) => {
+  let earlyStops: Array<[string, string, StopSource, string?]> | null = [];
+  const onNetworkStop = (id: string, key: string, kind: StopSource, reason?: string) => {
     if (earlyStops) {
-      earlyStops.push([id, key, kind]);
+      earlyStops.push([id, key, kind, reason]);
       return;
     }
-    void reportNetwork(id, key, kind).catch(() => logger.warn("Network stop notice is uncertain"));
+    void reportNetwork(id, key, kind, reason).catch(() =>
+      logger.warn("Fulcra notice delivery is uncertain"),
+    );
   };
   async function recoverWorkerNotices(inbox: AgentMessageDelivery) {
     const workStore = agentManager.workAcceptance;

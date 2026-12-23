@@ -1,5 +1,5 @@
 // FU-483: a worker's finished turn wakes its lead only when the final message has a result line at the start of a line.
-// Any other turn end is held and stays visible in the notice list. Errors, permission requests and limits never reach this check.
+// Plain finishes are not sent. Errors, permission requests and limits never reach this check.
 
 const RESULT_LINE = /^[ \t]*(?:\*\*|__|`)?(?:DONE|BLOCKED|DECISION|QUESTION|RISK)\b/m;
 

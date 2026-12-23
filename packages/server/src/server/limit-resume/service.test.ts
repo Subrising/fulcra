@@ -69,6 +69,7 @@ describe("LimitResumeService", () => {
     removeTempDirSync(home);
   });
 
+  const skip = vi.fn();
   const make = (
     usageOnly = false,
     onNetworkStop?: (id: string, key: string, kind: "legacy" | "failed" | "finished") => void,
@@ -76,6 +77,7 @@ describe("LimitResumeService", () => {
     new LimitResumeService({
       usageOnly,
       onNetworkStop,
+      onSkip: skip,
       paseoHome: home,
       isEnabled: () => enabled,
       captureBinding: (id) => agents.get(id)?.binding ?? null,
@@ -387,6 +389,62 @@ describe("LimitResumeService", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.prompt).not.toMatch(/has reset/i);
     expect(sent[0]?.prompt).toMatch(/retry/i);
+  });
+  it.each(["fast_mode", "ultracode", "plan_mode"])(
+    "C2 resume %s only for the identical pooled session",
+    async (key) => {
+      const { fingerprintLimitResumeBinding } = await import("./binding.js");
+      const provider = key === "plan_mode" ? "codex" : "claude";
+      const bind = (account: string) =>
+        fingerprintLimitResumeBinding(
+          { provider, cwd: ".", providerOptions: { [key]: true } },
+          {
+            provider,
+            cwd: ".",
+            account,
+            sessionId: "session",
+            lastUserMessageAt: null,
+            appendSystemPrompt: "",
+          },
+        );
+      const svc = make(true);
+      agents.set("a", { ...idle(), binding: bind("pool-a") });
+      svc.start();
+      await svc.onAgentEvent(failed("a", "usage limit reached", "first"));
+      await vi.advanceTimersByTimeAsync(svc.pendingResumeAt("a")! - Date.now() + 1);
+      expect(sent).toHaveLength(1);
+      await svc.onAgentEvent(failed("a", "usage limit reached", "next"));
+      agents.set("a", { ...idle(), binding: bind("pool-b") });
+      await vi.advanceTimersByTimeAsync(svc.pendingResumeAt("a")! - Date.now() + 1);
+      expect(sent).toHaveLength(1);
+      svc.stop();
+    },
+  );
+  it("C6 exhausted restarts signal one identified refusal", async () => {
+    skip.mockClear();
+    agents.set("a", idle());
+    const svc = make(true);
+    svc.start();
+    for (let i = 0; i <= MAX_CHAIN; i++) {
+      await svc.onAgentEvent(failed("a", "usage limit reached", "t" + i));
+      const due = svc.pendingResumeAt("a");
+      if (due) await vi.advanceTimersByTimeAsync(due - Date.now() + 1);
+    }
+    expect(sent).toHaveLength(MAX_CHAIN);
+    expect(skip).toHaveBeenCalledWith("a", expect.stringMatching(/exhausted/), "a:t4");
+    svc.stop();
+  });
+  it("C6 a refused usage resume supplies its receipt to the lead path", async () => {
+    skip.mockClear();
+    agents.set("a", idle());
+    const svc = make(true);
+    svc.start();
+    await svc.onAgentEvent(failed("a", "usage limit reached", "stop"));
+    agents.set("a", { ...idle(), binding: "v1:" + "b".repeat(64) });
+    await vi.advanceTimersByTimeAsync(svc.pendingResumeAt("a")! - Date.now() + 1);
+    expect(sent).toHaveLength(0);
+    expect(skip).toHaveBeenCalledWith("a", expect.stringMatching(/binding/), "a:stop");
+    svc.stop();
   });
   it("falls back to 15, 30, 60 minute backoff and gives up after MAX_CHAIN limit events", async () => {
     agents.set("a", idle());

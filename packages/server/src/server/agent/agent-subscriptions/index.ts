@@ -534,6 +534,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
   }
 
   interface NoticeInput {
+    fulcraStop?: string;
     watch?: Watch;
     subscriberAgentId: string;
     targetAgentId: string;
@@ -595,7 +596,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     return (
       input.reason === "finished" &&
       !(
-        wakesOwningLead(input.lastAssistantMessage) &&
+        wakesOwningLead(input.fulcraStop ?? input.lastAssistantMessage) &&
         serverId === deps.serverId &&
         (await deps.ownsWorker?.(input.subscriberAgentId, input.targetAgentId))
       )
@@ -605,13 +606,18 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
     const serverId = input.targetServerId ?? deps.serverId;
     const remote = remoteLead(input.subscriberAgentId);
     const lead = remote !== null || (await deps.isLead?.(input.subscriberAgentId));
-    if (lead && input.reason === "finished" && !finishNoticeWanted(input.lastAssistantMessage))
+    if (
+      lead &&
+      input.reason === "finished" &&
+      !finishNoticeWanted(input.fulcraStop ?? input.lastAssistantMessage)
+    )
       return;
     const holdForIdle = lead === true && (await holdIdleResult(input, serverId));
     const costLine = await noticeCost(input, serverId);
     if (input.watch) input.watch.activeDeliveries += 1;
     try {
       const text =
+        (input.fulcraStop ? "Fulcra notice. " + input.fulcraStop + "\n" : "") +
         formatSubscriptionNotificationBody({
           targetAgentId: input.targetAgentId,
           serverId,
@@ -621,7 +627,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           error: input.error,
           permissionRequest: input.permissionRequest,
           undeliveredMessageId: input.undeliveredMessageId,
-        }) + (costLine ? "\nCost " + costLine : "");
+        }) +
+        (costLine ? "\nCost " + costLine : "");
       if (remote) {
         if (serverId !== deps.serverId || !deps.forwardNotice || !input.messageId)
           throw new Error("No cross-host notice path.");
@@ -880,9 +887,13 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
           signal,
         );
         if (recovery === "continued" || recovery === "duplicate") return undefined;
-        if (recovery) lastMessage = recovery.blocked;
+        if (recovery)
+          return {
+            fulcraStop: recovery.blocked,
+            lastAssistantMessage: lastMessage?.trim().split("\n").at(-1) ?? null,
+          };
       }
-      return lastMessage;
+      return { lastAssistantMessage: lastMessage };
     }
 
     async function handleSettledIdle(input: {
@@ -924,11 +935,8 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         input.snapshot?.title ?? watch.latestSnapshot?.title,
         input.localInfo,
       );
-      const lastMessage = await recoverBeforeNotice(
-        input,
-        input.lastMessage ?? watch.latestMessage,
-      );
-      if (lastMessage === undefined) return;
+      const notice = await recoverBeforeNotice(input, input.lastMessage ?? watch.latestMessage);
+      if (notice === undefined) return;
       const deliveryToken = token ?? `settled:${Date.now()}`;
       await deliverNotification({
         watch,
@@ -938,7 +946,7 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         title,
         reason: "finished",
         settledTurnId: input.turnId,
-        lastAssistantMessage: lastMessage,
+        ...notice,
         messageId: `${watch.record.id}:idle:${deliveryToken}`,
         signal,
       });

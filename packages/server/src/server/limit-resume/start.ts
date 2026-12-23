@@ -15,7 +15,12 @@ export function startLimitResume(input: {
   logger: Logger;
   paseoHome: string;
   enabled?: boolean;
-  onNetworkStop?: (id: string, key: string, kind: import("./network.js").StopSource) => void;
+  onNetworkStop?: (
+    id: string,
+    key: string,
+    kind: import("./network.js").StopSource,
+    reason?: string,
+  ) => void;
 }) {
   const { agentManager: manager, agentStorage: storage, logger } = input;
   const enabled = () => input.enabled !== false && process.env.FULCRA_LIMIT_RESUME !== "off";
@@ -98,7 +103,10 @@ export function startLimitResume(input: {
       });
     },
     onError: () => logger.warn("Usage recovery step failed"),
-    onSkip: (_id, reason) => logger.info({ reason }, "Usage recovery skipped"),
+    onSkip: (id, reason, key) => {
+      logger.info({ reason }, "Usage recovery skipped");
+      input.onNetworkStop?.(id, key, "refusal", reason);
+    },
   });
   if (process.env.FULCRA_LIMIT_RESUME === "off") return service;
   // Network stops still need a lead notice when automatic usage recovery is disabled.

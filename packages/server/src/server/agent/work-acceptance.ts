@@ -749,12 +749,13 @@ export class WorkAcceptanceStore {
       this.requireReviewer(a, by);
       if (expectedWorker && expectedWorker !== a.workerId)
         throw new Error("The assigned worker changed.");
-      if (a.state === "WAITING")
+      if (a.state === "WAITING" && a.waitingFor?.jobId !== "unknown")
         throw new WorkAcceptanceError("waiting", "A wait needs its completion receipt.");
       if (a.state === "CLOSING")
         throw new WorkAcceptanceError("wrong-state", "The assignment is closing.");
       const previous = a.rejections.at(-1);
       if (
+        a.state !== "WAITING" &&
         !a.verification &&
         previous?.findings === findings &&
         previous.candidateId === (a.candidate?.id ?? "")
@@ -766,6 +767,7 @@ export class WorkAcceptanceStore {
       const assignment = await this.commit(item, (d) => {
         d.pendingJob = undefined;
         d.noToolRepeats = 0;
+        d.waitingFor = undefined;
         d.rejections.push({
           findings,
           by,

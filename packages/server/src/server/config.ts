@@ -1,3 +1,4 @@
+import { INTERRUPTED_RESUME_PROMPT } from "./limit-resume/service.js";
 import { configurationEnvironment } from "./config-environment.js";
 import { DEFAULT_DAEMON_PORT } from "./daemon-config-layout.js";
 import { existsSync } from "node:fs";
@@ -919,7 +920,7 @@ function resolveSpeechOverrideControlledPaths(
 
 function resolveRestartRecoveryConfig(agents: PersistedConfig["agents"]) {
   return {
-    resumeOnStartup: agents?.resumeOnStartup ?? false,
-    resumePrompt: agents?.resumePrompt ?? "Resume working.",
+    resumeOnStartup: agents?.resumeOnStartup ?? true,
+    resumePrompt: agents?.resumePrompt ?? INTERRUPTED_RESUME_PROMPT,
   };
 }

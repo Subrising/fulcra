@@ -31,7 +31,7 @@ interface Harness {
 }
 
 /** A Claude query that stays open and answers every prompt, like a running Claude Code process. */
-function createHarness(): Harness {
+function createHarness(runtimeModel = "opus"): Harness {
   const harness = {
     launches: [] as Launch[],
     userMessageIds: [] as string[],
@@ -72,7 +72,7 @@ function createHarness(): Harness {
           subtype: "init",
           session_id: sessionId,
           permissionMode: "default",
-          model: "opus",
+          model: runtimeModel,
         });
         enqueue({
           type: "user",
@@ -338,6 +338,48 @@ describe("Claude prompt snapshot on resume", () => {
     },
   );
 
+  test.each(["fast_mode", "ultracode"])(
+    "C1 C2 a pooled first-turn %s change keeps the Opus minor and binds recovery",
+    async (key) => {
+      const { AgentManager } = await import("../../agent-manager.js");
+      const model = "claude-opus-5-6";
+      const h = createHarness(model);
+      const manager = new AgentManager({
+        clients: { claude: h.client },
+        logger: createTestLogger(),
+        accountLaunch: async () => ({ FULCRA_ACCOUNT_ID: "fixture" }),
+      });
+      const agent = await manager.createAgent(
+        { provider: "claude", model, cwd: process.cwd() },
+        undefined,
+        { workspaceId: undefined },
+      );
+      try {
+        await manager.runAgent(agent.id, "test");
+        await manager.setAgentOptions(agent.id, { [key]: true });
+        expect(manager.getAgent(agent.id)?.config.model).toBe(model);
+        const bound = manager.getLimitResumeBinding(agent.id);
+        expect(bound).not.toBeNull();
+        await manager.setAgentOptions(agent.id, { [key]: false });
+        expect(manager.getLimitResumeBinding(agent.id)).not.toBe(bound);
+      } finally {
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
+  test("C3 legacy resume detaches even with identical instructions", async () => {
+    const h = createHarness();
+    const first = await createAndRun(h, { daemon: "Same rule" });
+    const legacy = { ...first, metadata: { ...first.metadata } };
+    delete legacy.metadata.claudePromptSnapshot;
+    const next = await resumeAndRun(h, legacy, { daemon: "Same rule" });
+    await resumeAndRun(h, next, { daemon: "Same rule" });
+    expect(launchPrompts(h)).toEqual([
+      kept("Same rule"),
+      rerendered("Same rule"),
+      rerendered("Same rule"),
+    ]);
+  });
   test("a handle without a receipt does not trust Claude Code's record", async () => {
     const harness = createHarness();
     // Sessions saved before the receipt existed, and imported Claude conversations.

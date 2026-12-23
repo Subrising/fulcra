@@ -7,13 +7,41 @@ import type { AgentMessageDelivery } from "../agent/agent-messages/index.js";
 import { remoteLead, type ForwardNotice } from "../compat-finish.js";
 import { reportsTo, soleHolder } from "../reporting-lines.js";
 
-export type StopSource = "failed" | "finished" | "legacy";
+export const ACCOUNT_MOVE_NOTICE =
+  "Fulcra notice. This chat changed Claude accounts. It lost its earlier thinking.";
+export type StopSource = "failed" | "finished" | "legacy" | "refusal" | "account";
+export function writeMoveNotice(
+  manager: Pick<import("../agent/agent-manager.js").AgentManager, "appendTimelineItem">,
+  id: string,
+) {
+  return manager.appendTimelineItem(id, {
+    type: "notification",
+    level: "warning",
+    message: ACCOUNT_MOVE_NOTICE,
+  });
+}
+
+function noticeDetails(kind: StopSource, reason?: string) {
+  if (kind === "account") return { prefix: "move-", notice: ACCOUNT_MOVE_NOTICE };
+  if (kind === "refusal")
+    return {
+      prefix: "limit-",
+      notice:
+        "BLOCKED Fulcra could not resume this worker after a usage limit. Reason: " +
+        (reason ?? "refused"),
+    };
+  return {
+    prefix: "network-",
+    notice: "BLOCKED Fulcra detected a network error. Automatic network retry is off.",
+  };
+}
 export function networkReporter(input: {
   storage: AgentStorage;
   serverId: string;
   logger: Logger;
   subscriptions: Pick<AgentSubscriptions, "isSubscribed">;
   delivery: () => AgentMessageDelivery;
+  lastReply?: (id: string) => Promise<string | null>;
   forwardNotice?: (notice: ForwardNotice) => Promise<void>;
 }) {
   async function resolveLead(workerId: string) {
@@ -34,7 +62,7 @@ export function networkReporter(input: {
     if (!recipientId || recipientId === workerId) return;
     return { remote, recipientId };
   }
-  return async (workerId: string, key: string, kind: StopSource) => {
+  return async (workerId: string, key: string, kind: StopSource, reason?: string) => {
     const leadRoute = await resolveLead(workerId);
     if (!leadRoute) return;
     const { remote, recipientId } = leadRoute;
@@ -44,13 +72,16 @@ export function networkReporter(input: {
       input.subscriptions.isSubscribed({ subscriberAgentId: recipientId, targetAgentId: workerId })
     )
       return;
+    const { prefix, notice } = noticeDetails(kind, reason);
     const messageId =
-      "network-" +
+      prefix +
       createHash("sha256")
         .update(JSON.stringify([workerId, key]))
         .digest("hex");
-    const text =
-      "BLOCKED The worker stopped because of a network error. Automatic network retry is off.";
+    const line = await input.lastReply?.(workerId).catch(() => null);
+    const last = line?.trim().split("\n").at(-1)?.slice(0, 1000);
+
+    const text = notice + (last ? "\nLast worker line (quoted): " + JSON.stringify(last) : "");
     if (remote) {
       if (!input.forwardNotice) throw new Error("No remote notice path.");
       return input.forwardNotice({

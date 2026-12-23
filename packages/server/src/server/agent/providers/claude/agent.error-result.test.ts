@@ -13,6 +13,7 @@ interface ScriptedTurn {
   before?: string;
   after?: string;
   isError: boolean;
+  stopReason?: string;
   subtype?:
     | "error_max_turns"
     | "error_during_execution"
@@ -27,6 +28,9 @@ interface ScriptedTurn {
 }
 
 // A query dependency that speaks Claude Code's stream interface, one scripted turn per prompt.
+function resultText(turn: ScriptedTurn) {
+  return turn.isError ? (turn.errorReply ?? "") : (turn.after ?? turn.errorReply ?? "");
+}
 function scriptedQuery(turns: ScriptedTurn[]): ClaudeQueryFactory {
   return ({ prompt }) => {
     let index = 0;
@@ -69,8 +73,8 @@ function scriptedQuery(turns: ScriptedTurn[]): ClaudeQueryFactory {
           is_error: turn.isError,
           ...(turn.subtype ? { errors: ["Reached maximum number of turns (1)"] } : {}),
           num_turns: 1,
-          result: turn.isError ? (turn.errorReply ?? "") : (turn.after ?? turn.errorReply ?? ""),
-          stop_reason: "stop_sequence",
+          result: resultText(turn),
+          stop_reason: turn.stopReason ?? "stop_sequence",
           total_cost_usd: turn.usage?.totalCostUsd ?? 0,
           usage: {
             input_tokens: turn.usage?.inputTokens ?? 0,
@@ -132,6 +136,27 @@ function terminal(events: Awaited<ReturnType<typeof runTurns>>[number]) {
   );
 }
 
+test.each(["refusal", "end_turn", "stop_sequence"])(
+  "C16 a successful SDK result can signal a stop (%s)",
+  async (reason) => {
+    const [events] = await runTurns([
+      { isError: false, stopReason: reason, after: reason === "refusal" ? "Declined" : undefined },
+    ]);
+    expect(terminal(events)?.type).toBe("turn_failed");
+  },
+);
+test("C16 whitespace alone does not make a reply", async () => {
+  const [events] = await runTurns([{ isError: false, after: "   ", stopReason: "end_turn" }]);
+  expect(terminal(events)?.type).toBe("turn_failed");
+});
+test("C16 streamed output and tool stops are not empty replies", async () => {
+  const [a, b] = await runTurns([
+    { isError: false, before: "done", stopReason: "end_turn" },
+    { isError: false, stopReason: "tool_use" },
+  ]);
+  expect(terminal(a)?.type).toBe("turn_completed");
+  expect(terminal(b)?.type).toBe("turn_completed");
+});
 test("a turn Claude Code ends on an API error fails with the error, shown once", async () => {
   const [limited, overloaded, next] = await runTurns([
     { errorReply: LIMIT, isError: true },

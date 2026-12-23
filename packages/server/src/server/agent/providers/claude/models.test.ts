@@ -86,6 +86,8 @@ describe("getClaudeModels", () => {
   it("returns all claude models", () => {
     const models = getClaudeModels();
     expect(models.map((m) => m.id)).toEqual([
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-opus-5-5",
       "claude-opus-5",
       "claude-mythos-5-2",
@@ -124,6 +126,8 @@ describe("getClaudeModels", () => {
 
     expect(contextWindows).toEqual(
       new Map([
+        ["claude-opus-5-6", undefined],
+        ["claude-sonnet-5-6", undefined],
         ["claude-opus-5-5", 1_000_000],
         ["claude-opus-5", 1_000_000],
         ["claude-mythos-5-2", 1_000_000],
@@ -172,6 +176,8 @@ describe("getClaudeModels", () => {
       .filter((model) => model.isSelectable !== false && model.legacy !== true)
       .map((model) => model.id);
     expect(current).toEqual([
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-opus-5-5",
       "claude-mythos-5-2",
       "claude-fable-5-2",

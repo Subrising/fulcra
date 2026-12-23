@@ -2,10 +2,14 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { createWindowsKeychain, sessionOpenHook } from "@getpaseo/server/fulcra-accounts";
 
-export function createAccountLaunch(home: string) {
+export function createAccountLaunch(
+  home: string,
+  onMove?: (x: { session: string; eventId: string }) => void,
+) {
   const root = path.join(home, "command-centre");
   const hook = sessionOpenHook({
     root: () => root,
+    onMove,
     env: { ...process.env, PASEO_HOME: home, ORCA_HOME: root },
     ...(process.platform === "win32"
       ? { keychain: createWindowsKeychain({ dir: path.join(root, "accounts", "secrets") }) }

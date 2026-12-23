@@ -264,7 +264,7 @@ interface ProviderSummary {
 
 // MCP clients time out a silent tool call after 60 s, so progress goes out well inside that.
 const RESULT_GUIDANCE =
-  "For a lead, a normal finish needs a line starting with DONE, BLOCKED, DECISION, QUESTION or RISK. A direct report can replace the notice. DONE, BLOCKED and DECISION wake the idle lead who owns the work. Other finishes can wait in the inbox. Errors, permission requests and closure still qualify.";
+  "For a lead, a normal finish needs a line starting with DONE, BLOCKED, DECISION, QUESTION or RISK. A direct report can replace the notice. DONE, BLOCKED and DECISION wake the idle lead who owns the work. QUESTION and RISK can wait in the inbox. Plain finishes are not sent. Errors, permission requests and closure still qualify.";
 
 const SPEAK_PROGRESS_INTERVAL_MS = 10_000;
 
@@ -4269,14 +4269,14 @@ function createToolCatalog(
     {
       title: "Get agent activity",
       description:
-        "Summarize timeline activity. An omitted or zero limit returns all projected entries. Use a small positive limit. For state only, use get_agent_status.",
+        "Summarize timeline activity. The default is 20 entries. An explicit zero returns all projected entries. For state only, use get_agent_status.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
           .describe(
-            "A positive limit selects the latest activities. Zero or no limit selects all.",
+            "A positive limit selects the latest activities. Omit the limit for 20 entries. Zero selects all.",
           ),
       },
       outputSchema: {
@@ -4347,7 +4347,7 @@ function createToolCatalog(
     {
       title: "List pending permissions",
       description:
-        "Return all pending permission requests across all agents with the normalized payloads.",
+        "List pending permission requests with normalized payloads. Agent callers see only their descendants.",
       inputSchema: {},
       outputSchema: {
         permissions: z.array(

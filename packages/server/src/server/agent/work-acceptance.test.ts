@@ -511,6 +511,20 @@ test("a failed write leaves memory and disk unchanged", async () => {
 
 const STOP = { stopHook: true, toolAction: false };
 
+test("C11 bind a final WAITING line after an update", async () => {
+  const { manager, spawn, store } = await fixture();
+  const worker = await spawn();
+  await openFor(store, worker.id);
+  const scope = { agentId: worker.id };
+  const read = vi.spyOn(manager["timeline"], "lastAssistantMessage");
+  read.mockResolvedValue("Update\nWAITING job-72\n");
+  await manager.runAgent(worker.id, "check");
+  expect(store.forWorker(worker.id)?.pendingJob).toBe("job-72");
+  read.mockResolvedValue("WAITING wrong\nStill working");
+  await manager.runAgent(scope.agentId, "check again");
+  expect(store.forWorker(worker.id)?.pendingJob).toBe("job-72");
+  read.mockRestore();
+});
 test("audit 05 bind the worker WAITING line to its own repeat guard", async () => {
   const { manager, spawn, store } = await fixture();
   const worker = await spawn();

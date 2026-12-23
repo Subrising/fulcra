@@ -251,6 +251,7 @@ export class LimitResumeService {
     const agent = await this.admissionAgent(agentId, limitId, epoch);
     if (!agent) return;
     if (!eligibleBinding(agent, binding)) {
+      this.deps.onSkip?.(agentId, "session binding unavailable or changed", limitId);
       await this.clearStaleMarker(agentId, agent);
       return;
     }
@@ -258,7 +259,10 @@ export class LimitResumeService {
     const recent = this.queue.recent[agentId];
     const network = stop.kind === "network";
     const attempt = this.nextAttempt(recent, network, now);
-    if (attempt >= (network ? NETWORK_BACKOFF_MS.length : MAX_CHAIN)) return;
+    if (attempt >= (network ? NETWORK_BACKOFF_MS.length : MAX_CHAIN)) {
+      if (!network) this.deps.onSkip?.(agentId, "usage restart attempts exhausted", limitId);
+      return;
+    }
     const schedule = this.schedule(stop, attempt, now);
     const entry = {
       agentId,
@@ -286,7 +290,18 @@ export class LimitResumeService {
       !this.queue.entries.some((entry) => entry.agentId === agentId) &&
       this.queue.recent[agentId]?.limitId !== limitId;
     if (!stillCurrent()) return null;
-    const agent = await this.deps.getAgent(agentId);
+    const agent = await this.deps.getAgent(agentId).catch((error) => {
+      if (stillCurrent()) this.deps.onSkip?.(agentId, "lookup failed", limitId);
+      this.deps.onError(error);
+      return null;
+    });
+    if (
+      stillCurrent() &&
+      agent &&
+      !agent.archived &&
+      agent.labels[LIMIT_RESUME_OPT_OUT_LABEL] === "off"
+    )
+      this.deps.onSkip?.(agentId, "opted out", limitId);
     if (
       !stillCurrent() ||
       !agent ||
@@ -359,7 +374,7 @@ export class LimitResumeService {
     // so those checks wait for the due time, when fire() loads the session and refuses (fail closed).
     const refusal = agent.stored ? null : refusalOf(agent, binding);
     if (refusal) {
-      this.deps.onSkip?.(agentId, refusal);
+      this.deps.onSkip?.(agentId, refusal, limitId);
       await this.clearStaleMarker(agentId, agent);
       return;
     }
@@ -447,14 +462,14 @@ export class LimitResumeService {
   async onLookupFailure(entry, error) {
     const permanent = permanentLookupRefusal(error);
     if (permanent) {
-      this.deps.onSkip?.(entry.agentId, permanent);
+      this.deps.onSkip?.(entry.agentId, permanent, entry.limitId);
       await this.cancel(entry.agentId);
       return;
     }
     this.deps.onError(error);
     const failures = (entry.lookupFailures ?? 0) + 1;
     if (failures > LOOKUP_RETRY_MS.length) {
-      this.deps.onSkip?.(entry.agentId, "lookup failed repeatedly");
+      this.deps.onSkip?.(entry.agentId, "lookup failed repeatedly", entry.limitId);
       await this.cancel(entry.agentId);
       return;
     }
@@ -477,7 +492,7 @@ export class LimitResumeService {
       !unchanged() ||
       this.now() - entry.resumeAt > STALE_AFTER_MS
     ) {
-      this.deps.onSkip?.(entry.agentId, "entry no longer valid");
+      this.deps.onSkip?.(entry.agentId, "entry no longer valid", entry.limitId);
       await this.cancel(entry.agentId);
       return;
     }
@@ -492,7 +507,7 @@ export class LimitResumeService {
     if (this.stopped) return;
     const refusal = refusalOf(agent, entry.binding);
     if (refusal) {
-      this.deps.onSkip?.(entry.agentId, refusal);
+      this.deps.onSkip?.(entry.agentId, refusal, entry.limitId);
       await this.cancel(entry.agentId);
       return;
     }
@@ -532,7 +547,7 @@ export class LimitResumeService {
       await this.deps.setMarker(entry.agentId, null).catch(this.deps.onError);
     } else if (!this.stopped) {
       // A final loading/admission guard refused. Do not spin an already-due timer.
-      this.deps.onSkip?.(entry.agentId, "refused at the final send check");
+      this.deps.onSkip?.(entry.agentId, "refused at the final send check", entry.limitId);
       await this.cancel(entry.agentId);
     }
   }

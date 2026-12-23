@@ -56,7 +56,7 @@ export interface LimitResumeDeps {
   ) => Promise<void>;
   onError: (error: unknown) => void;
   /** Says why a due resume was dropped without a turn (operators read this in the daemon log). */
-  onSkip?: (agentId: string, reason: string) => void;
+  onSkip?: (agentId: string, reason: string, receipt: string) => void;
   now?: () => number;
   random?: () => number;
 }

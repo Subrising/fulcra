@@ -3718,6 +3718,36 @@ describe("create_agent MCP tool", () => {
     { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
   ];
 
+  it("C9 plain finishes have no notice according to tool help", async () => {
+    const server = await createSubscribedCallerServer(true);
+    const result = await registeredTool(server, "create_agent").handler({
+      ...subagentCurrentWorkspace(),
+      title: "Worker",
+      provider: "codex/gpt-5.4",
+      initialPrompt: "task",
+    });
+    expect((result.structuredContent as { guidance: string }).guidance).toMatch(
+      /not sent|no notice/i,
+    );
+  });
+  it("C10 permission scope is limited to descendants", async () => {
+    const server = await createSubscribedCallerServer(true);
+    expect(Reflect.get(registeredTool(server, "list_pending_permissions"), "description")).toMatch(
+      /descendant|below you/i,
+    );
+  });
+  it("C17 measure enabled tools before any provider deferral", async () => {
+    const server = await createSubscribedCallerServer(true);
+    const tools = Reflect.get(server, "_registeredTools");
+    const names = Object.keys(tools);
+    const bytes = Buffer.byteLength(JSON.stringify(names.map((n) => [n, tools[n].description])));
+    process.stdout.write(
+      "MEASURE enabled tool names and descriptions " + names.length + " " + bytes + "\n",
+    );
+    expect(names).toContain("work_review");
+    expect(names).toContain("list_agents");
+    expect(bytes).toBeGreaterThan(0);
+  });
   it("audit 03 creation guidance explains filtered notices and idle holds", async () => {
     const server = await createSubscribedCallerServer(true);
     const response = await registeredTool(server, "create_agent").handler({
@@ -3780,11 +3810,11 @@ describe("create_agent MCP tool", () => {
     expect(description).toContain("send findings once");
     expect(description).toContain("uncertain");
   });
-  it("audit 12 activity help discloses the unlimited default", async () => {
+  it("C15 activity help discloses a bounded default", async () => {
     const server = await createSubscribedCallerServer(true);
     const description = Reflect.get(registeredTool(server, "get_agent_activity"), "description");
     expect(description).toMatch(/all projected/i);
-    expect(description).toMatch(/positive limit/i);
+    expect(description).toMatch(/20/);
   });
 
   it.each(subscribedCallerCases)(

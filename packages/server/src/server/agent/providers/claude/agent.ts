@@ -5519,7 +5519,12 @@ class ClaudeAgentSession implements AgentSession {
       return;
     }
     if (
-      events.some((event) => event.type === "timeline" && event.item.type === "assistant_message")
+      events.some(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "assistant_message" &&
+          event.item.text.trim().length > 0,
+      )
     ) {
       this.activeTurnHasAssistantText = true;
     }
@@ -6263,12 +6268,7 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  private appendTurnOutcomeEvents(
-    message: Extract<SDKMessage, { type: "result" }>,
-    turnMetrics: AgentMetric[],
-    events: AgentStreamEvent[],
-  ): void {
-    const usage = this.convertUsage(message);
+  private incompleteResult(message: SDKResultMessage): string | null {
     // Claude Code reports a turn that stopped on an API error (a usage limit, an overloaded or
     // rejected request) as `success` with `is_error`, carrying the error text in `result`.
     if (message.subtype === "success" && message.is_error) {
@@ -6279,9 +6279,27 @@ class ClaudeAgentSession implements AgentSession {
         .map((item) => (item.type === "assistant_message" ? item.text : ""))
         .join("\n")
         .trim();
+      return resultText || withheldText || "Claude run failed";
+    }
+    if (message.subtype !== "success") return null;
+    if (message.stop_reason === "refusal") return "Claude refused this request.";
+    if (!["end_turn", "stop_sequence"].includes(message.stop_reason ?? "")) return null;
+    if (message.result?.trim() || this.activeTurnHasAssistantText || this.withheldErrorReply.length)
+      return null;
+    return "Claude ended the turn without a reply.";
+  }
+
+  private appendTurnOutcomeEvents(
+    message: Extract<SDKMessage, { type: "result" }>,
+    turnMetrics: AgentMetric[],
+    events: AgentStreamEvent[],
+  ): void {
+    const usage = this.convertUsage(message);
+    const incomplete = this.incompleteResult(message);
+    if (incomplete) {
       if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
       events.push(...this.sidechainTracker.finishAll("failed"));
-      events.push(this.buildTurnFailedEvent(resultText || withheldText || "Claude run failed"));
+      events.push(this.buildTurnFailedEvent(incomplete));
       return;
     }
     const releasedErrorReply = this.withheldErrorReply.length > 0;

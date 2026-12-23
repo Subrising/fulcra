@@ -39,9 +39,26 @@ export const CLAUDE_ULTRACODE_THINKING_OPTION_ID = "ultracode";
 
 export const CLAUDE_MODEL_MANIFEST = [
   {
+    id: "claude-opus-5-6",
+    label: "Opus 5.6",
+    description: "Opus 5.6",
+    requiresDiscovery: true,
+    defaultThinkingOptionId: "medium",
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+    supportsFastMode: true,
+  },
+  {
+    id: "claude-sonnet-5-6",
+    label: "Sonnet 5.6",
+    description: "Sonnet 5.6",
+    requiresDiscovery: true,
+    defaultThinkingOptionId: "medium",
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+  },
+  {
     id: "claude-opus-5-5",
     label: "Opus 5.5",
-    description: "Opus 5.5 · Latest release",
+    description: "Opus 5.5",
     defaultPriority: 3,
     minimumClaudeCodeVersion: "2.1.280",
     defaultThinkingOptionId: "medium",
@@ -497,15 +514,14 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
     /claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)[-.](\d+)(\[1m\])?/i,
   );
   if (runtimeMatch) {
-    const normalizedModelId = normalizeMajorMinorClaudeModelId(
-      runtimeMatch[1],
-      runtimeMatch[2],
-      runtimeMatch[3],
-      trimmed.toLowerCase().includes("[1m]"),
-    );
-    if (normalizedModelId) {
-      return normalizedModelId;
-    }
+    // A date belongs to a major-only model. An unknown minor must never select the major.
+    if (!/-\d{8}$/.test(runtimeMatch[0]))
+      return normalizeMajorMinorClaudeModelId(
+        runtimeMatch[1],
+        runtimeMatch[2],
+        runtimeMatch[3],
+        trimmed.toLowerCase().includes("[1m]"),
+      );
   }
 
   const singleSegmentMatch = trimmed.match(

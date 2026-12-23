@@ -133,6 +133,30 @@ test("a new session stays off an account at 90% of its weekly limit while anothe
   assert.deepEqual(readUsage(root, T0), { [work.id]: 40 });
   assert.equal((await assign(root, S(7), "claude", T0)).account.id, personal.id); // default, back under the cap
 });
+test("C5 one account move event on a verified pooled launch", async () => {
+  const root = scratch(),
+    notices = [];
+  const a = await addAccount(root, { provider: "claude", name: "One" }, T0);
+  const b = await addAccount(root, { provider: "claude", name: "Two" }, T0 + 1);
+  await setAccount(root, a.id, { priority: 1 });
+  await setAccount(root, b.id, { priority: 2 });
+  const launch = sessionOpenHook({
+    root: () => root,
+    keychain: { get: async () => ["sk", "ant", "oat01", "x".repeat(40)].join("-") },
+    now: () => T0,
+    onMove: (e) => notices.push(e),
+  });
+  const run = () =>
+    launch({ request: { agentId: S(1), provider: "claude", purpose: "interactive", env: {} } });
+  await run();
+  assert.equal(notices.length, 0);
+  writeUsage(root, { [a.id]: week(90), [b.id]: week(5) });
+  await run();
+  await run();
+  assert.equal(notices.length, 1);
+  assert.deepEqual(Object.keys(notices[0]).sort(), ["eventId", "session"]);
+  assert.equal(notices[0].session, S(1));
+});
 test("FU-585: a held account over the weekly cap moves to a free one with room; it stays when none has room", async () => {
   const root = scratch();
   const work = await addAccount(root, { provider: "claude", name: "Work" }, T0),

@@ -213,6 +213,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       manualTimers?: boolean;
       testWorkerNotices?: boolean;
       ownsWorker?: boolean;
+      recoveryBlocked?: boolean;
       waitForResume?: (agentId: string) => Promise<void>;
       onTurnStart?: (
         agentId: string,
@@ -348,6 +349,9 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     const subscriptions = createAgentSubscriptions({
       ...(options.testWorkerNotices ? { isLead: async () => true, recordDelivery } : {}),
       ownsWorker: async () => options.ownsWorker === true,
+      recoverIdle: options.recoveryBlocked
+        ? async () => ({ blocked: "BLOCKED Cannot continue." })
+        : undefined,
       store,
       messages: () => delivery,
       callerIsActive: async (agentId) => !(await storage.get(agentId))?.archivedAt,
@@ -567,6 +571,87 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     }
   });
 
+  test.each(["account", "refusal"])(
+    "C5 C6 attributed %s notice reaches the lead once",
+    async (kind) => {
+      const home = await mkdtemp(join(tmpdir(), "fallback-notice-"));
+      homes.push(home);
+      const daemon = await openIntegratedDaemon(home, { testWorkerNotices: true });
+      try {
+        const lead = await daemon.createAgent("Lead");
+        const worker = await daemon.createAgent("Worker");
+        await daemon.manager.updateAgentMetadata(worker.id, {
+          labels: { "fulcra.reports-to": lead.id },
+        });
+        const { networkReporter, writeMoveNotice } = await import("../../limit-resume/network.js");
+        const report = networkReporter({
+          storage: daemon.storage,
+          subscriptions: daemon.subscriptions,
+          serverId: "origin",
+          delivery: () => daemon.delivery,
+          lastReply: async () => "progress\nFinal worker line",
+          logger: createTestLogger(),
+        });
+        if (kind === "account") await writeMoveNotice(daemon.manager, worker.id);
+        await report(
+          worker.id,
+          "stop-1",
+          kind === "account" ? "account" : "refusal",
+          "binding changed",
+        );
+        await until(() => lead.session.turns.length === 1);
+        await report(
+          worker.id,
+          "stop-1",
+          kind === "account" ? "account" : "refusal",
+          "binding changed",
+        );
+        expect(lead.session.turns[0]!.prompt).toContain("Fulcra");
+        expect(lead.session.turns[0]!.prompt).toContain(
+          kind === "account" ? "earlier thinking" : "binding changed",
+        );
+        expect(daemon.notificationsReceived(lead.session)).toBe(1);
+        expect(lead.session.turns[0]!.prompt).toContain("Final worker line");
+        if (kind === "account") {
+          const rows = await daemon.manager.getTimeline(worker.id);
+          expect(
+            rows.filter(
+              (item) => item.type === "notification" && item.message.includes("earlier thinking"),
+            ),
+          ).toHaveLength(1);
+        }
+        expect(worker.session.turns).toHaveLength(0);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+
+  test("C7 separate Fulcra stop from worker last line", async () => {
+    const home = await mkdtemp(join(tmpdir(), "notice-"));
+    homes.push(home);
+    const d = await openIntegratedDaemon(home, {
+      testWorkerNotices: true,
+      ownsWorker: true,
+      recoveryBlocked: true,
+    });
+    try {
+      const lead = await d.createAgent("Lead"),
+        worker = await d.createAgent("Worker");
+      await d.subscribeAndPrompt(lead.id, worker.id, "task");
+      await until(() => worker.session.turns.length === 1);
+      const queued = nextNotice(d, lead.id);
+      worker.session.completeTurn("progress\nReal final line");
+      await queued;
+      await until(() => lead.session.turns.length === 1);
+      const prompt = lead.session.turns[0]!.prompt;
+      expect(prompt).toContain("Fulcra");
+      expect(prompt).toContain("<agent-response>\nReal final line\n</agent-response>");
+      expect(prompt).not.toContain("<agent-response>\nBLOCKED");
+    } finally {
+      await d.close();
+    }
+  });
   test.each(["DONE", "BLOCKED", "DECISION", "network"])(
     "audit 02 and 06 an idle owning lead wakes once for %s",
     async (status) => {

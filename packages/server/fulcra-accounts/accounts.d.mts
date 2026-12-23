@@ -184,6 +184,7 @@ export function sessionOpenHook(o: {
   env?: NodeJS.ProcessEnv;
   onAllLimited?: (x: { provider: string; session: string; earliestReset?: string | null }) => void;
   onRisk?: (x: { session: string }) => void;
+  onMove?: (x: { session: string; eventId: string }) => void;
 }): (input: {
   request: { agentId: string; provider: string; purpose: string; env: Record<string, string> };
 }) => Promise<{ env: Record<string, string> }>;

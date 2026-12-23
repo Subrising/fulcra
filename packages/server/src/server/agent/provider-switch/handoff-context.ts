@@ -101,12 +101,19 @@ function originalGoal(
   first: ProjectedTimelineRow | undefined,
   tail: readonly ProjectedTimelineRow[],
 ): string {
-  // Keep a bounded copy of the original human objective, never a tool input or agent envelope.
-  return first?.item.type === "user_message" &&
-    first.seq < (tail[0]?.seq ?? 0) &&
-    !parseAgentMessages(first.item.text)
-    ? first.item.text.trim()
-    : "";
+  if (first?.item.type !== "user_message" || first.seq >= (tail[0]?.seq ?? 0)) return "";
+  const messages = parseAgentMessages(first.item.text);
+  if (!messages) return first.item.text.trim() ? "[User] " + first.item.text.trim() : "";
+  // Carry only an attributed assignment. Never turn notifications into instructions.
+  const brief = messages.find((m) => m.source?.kind === "agent-message");
+  if (!brief || brief.source?.kind !== "agent-message") return "";
+  const sender = brief.source.agentId.replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
+  return (
+    "[Agent " +
+    sender +
+    ", quoted history] " +
+    JSON.stringify(brief.text.trim()).replaceAll("<", "\\u003c")
+  );
 }
 
 export function buildProviderSwitchHandoff(input: {
@@ -160,9 +167,7 @@ export function buildProviderSwitchHandoff(input: {
   const available = Math.min(2000, Math.floor(bodyBudget / 3));
   const original =
     goal && available >= 32
-      ? "[User] " +
-        (goal.length <= available ? goal : goal.slice(0, available - 12) + " [truncated]") +
-        "\n"
+      ? (goal.length <= available ? goal : goal.slice(0, available - 12) + " [truncated]") + "\n"
       : "";
 
   const fitted =

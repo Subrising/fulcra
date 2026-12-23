@@ -8616,7 +8616,8 @@ export class AgentManager {
       .lastAssistantMessage({ agentId: agent.id }, eventTurnId)
       .catch(() => null);
     const job =
-      reply && /^WAITING[ \t]+([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})$/.exec(reply.trim())?.[1];
+      reply &&
+      /(?:^|\n)[ \t]*WAITING[ \t]+([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})$/.exec(reply.trim())?.[1];
     if (job && this.workAcceptance.forWorker(agent.id)?.state === "RUNNING")
       this.workAcceptance.declareJob(agent.id, job);
     if (this.workAcceptance.recordStopRepeat(agent.id, turn))

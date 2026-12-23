@@ -238,11 +238,11 @@ export function curateAgentActivity(
     : "No activity to display.";
 }
 
-export function summarizeAgentActivity(timeline: AgentTimelineItem[], limit?: number) {
+export function summarizeAgentActivity(timeline: AgentTimelineItem[], limit = 20) {
   const selection = selectItemsByProjectedLimit({
     items: timeline,
     direction: "tail",
-    limit: limit ?? 0,
+    limit,
   });
   const { totalProjected, shownProjected } = selection;
   const noun = totalProjected === 1 ? "activity" : "activities";

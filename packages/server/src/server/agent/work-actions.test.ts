@@ -159,6 +159,21 @@ test("audit 01 a missing dispatch receipt warns the lead without retrying", asyn
   }
 });
 
+test("C12 reject an unknown wait once without approval or a new worker", async () => {
+  const { store, run, deliver } = fixture();
+  await run("lead", "work_assign", assign);
+  for (let i = 0; i < 3; i++)
+    store.recordStopRepeat("worker", { stopHook: true, toolAction: false });
+  await run("lead", "work_assign", assign);
+  const rejection = { item: "one", approve: false, findings: "Recover the receipt" };
+  await expect(run("other", "work_review", rejection)).rejects.toThrow();
+  await run("lead", "work_review", rejection);
+  await run("lead", "work_review", rejection);
+  expect(store.forWorker("worker")?.state).toBe("RUNNING");
+  expect(store.forWorker("worker")?.waitingFor).toBeUndefined();
+  expect(deliver).toHaveBeenCalledTimes(1);
+  await expect(store.assertCanClose("worker")).rejects.toThrow();
+});
 test("audit 05 only the bound lead or local owner may release an exact durable wait", async () => {
   const { run, store, dir } = fixture();
   await run("lead", "work_assign", assign);

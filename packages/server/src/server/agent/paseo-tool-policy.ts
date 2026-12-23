@@ -1,6 +1,6 @@
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 
-// Preserve the old explicit allowlist. New and plugin tools are never granted by a preset.
+// Only these named tools enter the preset. Work actions also check ownership on every call.
 const LEAD_PASEO_TOOLS = [
   "create_agent",
   "send_agent_prompt",
@@ -12,8 +12,8 @@ const LEAD_PASEO_TOOLS = [
   "cancel_agent",
   "list_pending_permissions",
   "respond_to_permission",
-  "supervisor_inbox",
-  "supervisor_acknowledge",
+  "work_review",
+  "work_release_wait",
 ] as const;
 
 const PASEO_TOOL_GROUPS = {

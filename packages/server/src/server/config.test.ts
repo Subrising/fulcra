@@ -16,6 +16,11 @@ import { loadPersistedConfig } from "./persisted-config.js";
 const roots: string[] = [];
 
 describe("server config", () => {
+  test("C4 startup explains the interruption and requires receipt checks", () => {
+    const cfg = resolveReloadableConfig({ version: 1 }, { env: {} });
+    expect(cfg.resumePrompt).toMatch(/restart/i);
+    expect(cfg.resumePrompt).toMatch(/receipt/i);
+  });
   test("audit 07 load the old injection restrictions on startup", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "label-config-"));
     roots.push(root);
@@ -52,7 +57,7 @@ describe("server config", () => {
   });
 
   test.each([undefined, false, true])(
-    "restart recovery requires explicit opt-in (%s)",
+    "C4 restart recovery defaults on with explicit override (%s)",
     async (enabled) => {
       const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-recovery-"));
       roots.push(paseoHome);
@@ -64,7 +69,7 @@ describe("server config", () => {
         }),
       );
       const config = loadConfig(paseoHome, { env: {} });
-      expect(config.resumeOnStartup).toBe(enabled === true);
+      expect(config.resumeOnStartup).toBe(enabled !== false);
       expect(config.resumePrompt).toBe("Continue exactly.\n");
     },
   );

@@ -9,12 +9,12 @@ import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { AgentTimeline } from "./timeline/index.js";
 
-it("audit 12 omitting the limit returns all projected activity", () => {
+it("an explicit zero returns all projected activity", () => {
   const items = Array.from(
     { length: 101 },
     (_, i): AgentTimelineItem => ({ type: "user_message", text: "entry-" + i }),
   );
-  const full = summarizeAgentActivity(items);
+  const full = summarizeAgentActivity(items, 0);
   expect(full.content).toContain("Showing all 101");
   expect(full.content).toContain("entry-0");
   const tail = summarizeAgentActivity(items, 1);

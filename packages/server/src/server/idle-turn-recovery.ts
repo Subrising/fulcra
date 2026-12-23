@@ -11,7 +11,9 @@ import { isArchiveLead } from "./agent/archive-policy.js";
 import { LIMIT_RESUME_AT_LABEL, LIMIT_RESUME_OPT_OUT_LABEL } from "./limit-resume/service.js";
 import { finishNoticeWanted } from "./finish-notice-filter.js";
 
-export const IDLE_TURN_PROMPT = "check your background job output now and finish in the foreground";
+const PREVIOUS_NUDGE = "check your background job output now and finish in the foreground";
+export const IDLE_TURN_PROMPT =
+  "Fulcra notice. Your turn ended without a result. Check your last tool output. Check job output only if you started a background job. Finish the work in the foreground.";
 
 const WAITING_LINE = /^[ \t]*(?:\*\*|__|`)?WAITING\b/m;
 
@@ -52,7 +54,7 @@ export function unfinishedIdleTurn(
     );
   if (last?.type !== "tool_call" && !waiting) return null;
   const user = items[start];
-  return { retried: promptTextOf(user)?.trim() === IDLE_TURN_PROMPT };
+  return { retried: [IDLE_TURN_PROMPT, PREVIOUS_NUDGE].includes(promptTextOf(user)?.trim() ?? "") };
 }
 
 type Reader = Pick<
