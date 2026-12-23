@@ -8,15 +8,25 @@ import {
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { startLimitResume } from "./limit-resume/start.js";
+import { networkReporter, type StopSource } from "./limit-resume/network.js";
 import { startLedgerDispatch } from "./ledger-routing/start.js";
 import { workerRecovery } from "./idle-turn-recovery.js";
 import { storedCostLabel } from "./agent/fulcra-state.js";
 import { recordPoolUsage } from "./agent/pool-usage.js";
 import { WorkAcceptanceStore, liveCandidateId } from "./agent/work-acceptance.js";
 import { watchFinishedWorkers, archiveHours } from "./auto-archive-idle.js";
-import { authenticatedWorkActor, type WorkActor } from "./agent/work-actions.js";
+import {
+  authenticatedWorkActor,
+  warnUncertainReviews,
+  type WorkActor,
+} from "./agent/work-actions.js";
 import { createAccountLaunch } from "./agent/account-launch.js";
-import { isArchiveLead } from "./agent/archive-policy.js";
+import { isArchiveLead, reportsToArchiveParent } from "./agent/archive-policy.js";
+import {
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+  REPORTS_TO_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import { createLegacyImporter } from "./agent/timeline/legacy-journal.js";
 import { sendPromptToAgent, unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
@@ -429,6 +439,7 @@ export interface PaseoDaemonConfig {
   tools?: ResolvedDaemonToolsConfig;
   mcpEnabled?: boolean;
   mcpInjectIntoAgents?: boolean;
+  mcpInjectLabels?: Record<string, string>;
   usageEnabled?: boolean;
   browserToolsEnabled?: boolean;
   git?: {
@@ -1204,6 +1215,7 @@ async function assemblePaseoDaemon({
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
+    mcpInjectLabels: config.mcpInjectLabels,
     workAcceptance: new WorkAcceptanceStore({
       file: path.join(config.paseoHome, "work-acceptance", "assignments.json"),
       resolveCandidate: liveCandidateId,
@@ -1313,9 +1325,10 @@ async function assemblePaseoDaemon({
     }),
     eligible: async (record) =>
       !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
-    dispatch: (agentId, prompt) => {
+    dispatch: async (agentId, prompt, attempt) => {
       if (!wsServer) throw new Error("Daemon is not accepting agent messages");
-      return sendPromptToAgent({
+      const delivery = await sendPromptToAgent({
+        messageId: attempt,
         agentMessages: wsServer.agentMessages,
         agentId,
         prompt,
@@ -1325,6 +1338,14 @@ async function assemblePaseoDaemon({
         unarchive: false,
         resumesTurn: true,
       });
+      if (delivery.disposition === "queued") {
+        // The inbox can itself be waiting for this startup slot to settle.
+        void delivery.receipt.dispatched
+          .then(() => agentStorage.recordRestartDelivered(agentId, attempt))
+          .catch(() => logger.warn({ agentId }, "Queued restart delivery is uncertain"));
+        return "queued";
+      }
+      if (delivery.disposition === "turn_started") await delivery.started;
     },
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
   });
@@ -1772,9 +1793,28 @@ async function assemblePaseoDaemon({
     },
   });
 
+  const noticeOptions = workerNoticeOptions(config, serverId, agentStorage, agentManager, logger);
   const agentSubscriptions = createAgentSubscriptions({
-    ...workerNoticeOptions(config, serverId, agentStorage, agentManager, logger),
+    ...noticeOptions,
     recordDelivery: (...args) => agentStorage.recordWorkerDelivery(...args),
+    ownsWorker: async (lead, worker) => {
+      const parent = await agentStorage.get(lead);
+      const child = await agentStorage.get(worker);
+      if (
+        !parent ||
+        !child ||
+        parent.archivedAt ||
+        child.archivedAt ||
+        lead === worker ||
+        child.internal ||
+        child.owner ||
+        isArchiveLead(child)
+      )
+        return false;
+      if (child.labels[REPORTS_TO_LABEL]) return reportsToArchiveParent(parent, child, serverId);
+      const host = child.labels[PARENT_SERVER_ID_LABEL];
+      return (!host || host === serverId) && child.labels[PARENT_AGENT_ID_LABEL] === lead;
+    },
     storedCost: async (id) => storedCostLabel(await agentStorage.get(id)),
     isLead: async (id) => {
       const agent = agentManager.getAgent(id) ?? (await agentStorage.get(id));
@@ -1812,7 +1852,44 @@ async function assemblePaseoDaemon({
   });
 
   agentManager.setAwaitedAgents(agentSubscriptions, agentSubscriptions);
+  const reportNetwork = networkReporter({
+    storage: agentStorage,
+    serverId,
+    logger,
+    subscriptions: agentSubscriptions,
+    forwardNotice: noticeOptions.forwardNotice,
+    delivery: () => {
+      if (!wsServer) throw new Error("No message delivery");
+      return wsServer.agentMessages;
+    },
+  });
+  let earlyStops: Array<[string, string, StopSource]> | null = [];
+  const onNetworkStop = (id: string, key: string, kind: StopSource) => {
+    if (earlyStops) {
+      earlyStops.push([id, key, kind]);
+      return;
+    }
+    void reportNetwork(id, key, kind).catch(() => logger.warn("Network stop notice is uncertain"));
+  };
+  async function recoverWorkerNotices(inbox: AgentMessageDelivery) {
+    const workStore = agentManager.workAcceptance;
+    if (workStore)
+      await warnUncertainReviews(workStore, async (recipientId, text, messageId) => {
+        const receipt = await inbox.enqueue({
+          recipientId,
+          text,
+          messageId,
+          unarchive: false,
+          activeTurnBehavior: "steer",
+        });
+        void receipt.dispatched.catch(() => logger.warn("Review warning dispatch uncertain"));
+      }).catch(() => logger.warn("Review warning recovery incomplete"));
+    const pendingStops = earlyStops;
+    earlyStops = null;
+    for (const stop of pendingStops ?? []) onNetworkStop(...stop);
+  }
   const limitResume = startLimitResume({
+    onNetworkStop,
     agentManager,
     agentStorage,
     logger,
@@ -2503,6 +2580,7 @@ async function assemblePaseoDaemon({
             // Restore PR watches before subscriptions evaluate whether targets have settled.
             await changeRequestWatches.start();
             await agentSubscriptions.start();
+            await recoverWorkerNotices(wsServer.agentMessages);
             try {
               stopLedger = startLedgerDispatch({
                 daemonHome: config.paseoHome,

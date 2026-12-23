@@ -61,7 +61,13 @@ import {
 } from "../discovery-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
-import { executeWorkAction, workInputs, type WorkAction, type WorkActor } from "../work-actions.js";
+import {
+  executeWorkAction,
+  workInputs,
+  visibleWorkWaits,
+  type WorkAction,
+  type WorkActor,
+} from "../work-actions.js";
 import {
   AgentNotFoundError,
   ensureUnarchivedAgentLoaded,
@@ -257,6 +263,9 @@ interface ProviderSummary {
 }
 
 // MCP clients time out a silent tool call after 60 s, so progress goes out well inside that.
+const RESULT_GUIDANCE =
+  "For a lead, a normal finish needs a line starting with DONE, BLOCKED, DECISION, QUESTION or RISK. A direct report can replace the notice. DONE, BLOCKED and DECISION wake the idle lead who owns the work. Other finishes can wait in the inbox. Errors, permission requests and closure still qualify.";
+
 const SPEAK_PROGRESS_INTERVAL_MS = 10_000;
 
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -858,7 +867,7 @@ function createToolCatalog(
   }
 
   const subscribedCreateGuidance = (callerCanSteer: boolean) =>
-    `You have a durable subscription to this agent and will be notified when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)} Call unsubscribe_agent to stop receiving updates.`;
+    `You have a durable subscription. ${RESULT_GUIDANCE} ${describeSubscribedUpdates(callerCanSteer)} Call unsubscribe_agent to stop receiving updates.`;
   const UNSUBSCRIBED_CREATE_GUIDANCE =
     "Creation acknowledged. You are not subscribed to this agent; call subscribe_agent if you want lifecycle updates, or check with get_agent_status/get_agent_activity.";
   const TOP_LEVEL_CREATE_GUIDANCE =
@@ -1495,7 +1504,7 @@ function createToolCatalog(
       .boolean()
       .optional()
       .describe(
-        "Create a durable subscription to receive updates when this agent settles (idle with no active work or PR watches), errors, needs input, or closes while active. Defaults to true for attached subagents and false when detached.",
+        `Request a durable subscription. ${RESULT_GUIDANCE} Defaults to true for attached subagents and false when detached.`,
       ),
   };
   const canonicalTopLevelInputSchema = {
@@ -1649,10 +1658,22 @@ function createToolCatalog(
   const workDescriptions: Record<WorkAction, string> = {
     work_assign: "Assign one item to a worker that reports to you.",
     work_submit: "Submit a result and checks for your assigned item.",
-    work_review: "Approve the exact result and evidence or return findings to the worker.",
+    work_review:
+      "Approve the exact result or send findings once to the assigned worker. The daemon does not send another copy if delivery is uncertain. Check the delivery state.",
+    work_release_wait:
+      "Release one wait from list_agents after checking the job completion receipt. Supply the matching item, worker, job, wait time and receipt reference.",
     work_cancel: "Cancel your assignment with a reason.",
     work_raise_limit: "Raise the turn limit for your assignment with a reason.",
   };
+  async function listedWaits() {
+    const actor = options.workActor;
+    if (!actor || (actor.kind === "agent" ? actor.id !== callerAgentId : !!callerAgentId))
+      return {};
+    const waitingWork = await visibleWorkWaits(agentManager.workAcceptance, actor, (id) =>
+      agentStorage.get(id),
+    );
+    return waitingWork.length ? { waitingWork } : {};
+  }
   for (const action of Object.keys(workInputs) as WorkAction[]) {
     registerTool(
       action,
@@ -1668,7 +1689,30 @@ function createToolCatalog(
         if (actor?.kind === "agent" ? actor.id !== callerAgentId : !!callerAgentId)
           throw new Error("Work requires a matching authenticated session.");
         const result = await executeWorkAction(
-          { actor, storage: agentStorage, store, serverId: options.serverId },
+          {
+            actor,
+            storage: agentStorage,
+            store,
+            serverId: options.serverId,
+            deliver: async (recipientId, text, messageId) => {
+              const receipt = await agentMessages().enqueue({
+                recipientId,
+                text,
+                messageId,
+                unarchive: false,
+                activeTurnBehavior: "steer",
+                source:
+                  callerAgentId && callerAgentId !== recipientId
+                    ? { kind: "agent-message", agentId: callerAgentId }
+                    : undefined,
+              });
+              if (messageId.startsWith("review-warning-")) {
+                void receipt.dispatched.catch(() =>
+                  childLogger.warn("Review warning dispatch uncertain"),
+                );
+              } else await receipt.dispatched;
+            },
+          },
           action,
           input,
         );
@@ -2146,7 +2190,9 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription so you hear when it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false). Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent. Agent-scoped creation defaults to your workspace, attaches it as your subagent, and creates a durable subscription for lifecycle updates. Pass detached=true to create an independent agent with no parent link or archive cascade (defaults subscribe to false). Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain." +
+        " " +
+        RESULT_GUIDANCE,
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2501,7 +2547,7 @@ function createToolCatalog(
   }
 
   const subscribedPromptGuidance = (callerCanSteer: boolean) =>
-    `You are subscribed to this agent and will be notified when it settles, errors, needs input, or closes while active. ${describeSubscribedUpdates(callerCanSteer)}`;
+    `You are subscribed to this agent. ${RESULT_GUIDANCE} ${describeSubscribedUpdates(callerCanSteer)}`;
   const promptSubscriptionGuidance = (subscribed: boolean, subscriberAgentId: string) =>
     subscribed
       ? subscribedPromptGuidance(agentManager.canSteer(subscriberAgentId))
@@ -2521,7 +2567,9 @@ function createToolCatalog(
       title: "Send agent prompt",
       description:
         scope === "agent"
-          ? "Send a message to another agent. The response returns at once without changing your subscriptions and reports `subscribed: true | false`. Its guidance says whether the message steers the running turn, waits for it to end, or interrupts it, and whether you will be notified automatically (call subscribe_agent if you are not subscribed and want lifecycle updates). By default activeTurnBehavior is steer (or queue if the provider cannot steer); pass queue to wait for turn end. The recipient reads your messages in the order you sent them. Paseo supplies caller identity."
+          ? "Send a message to another agent. The response returns at once without changing your subscriptions and reports `subscribed: true | false`. Its guidance says whether the message steers the running turn, waits for it to end, or interrupts it, and whether you have a subscription (call subscribe_agent if you are not subscribed and want lifecycle updates). By default activeTurnBehavior is steer (or queue if the provider cannot steer); pass queue to wait for turn end. The recipient reads your messages in the order you sent them. Paseo supplies caller identity." +
+            " " +
+            RESULT_GUIDANCE
           : "Send a prompt to an agent. With activeTurnBehavior queue, ordinary prompts wait for a running turn to end. Some provider commands can run alongside an active turn. The default is interrupt.",
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
@@ -2745,8 +2793,7 @@ function createToolCatalog(
     "subscribe_agent",
     {
       title: "Subscribe to agent",
-      description:
-        "Create or keep a durable subscription to another agent so you are notified whenever it settles (idle with no active work or PR watches), errors, needs input, or closes while active. Idempotent. Supports local and remote hosts via serverId.",
+      description: `Create or keep a durable subscription to another agent. ${RESULT_GUIDANCE} Idempotent. Supports local and remote hosts via serverId.`,
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         serverId: z
@@ -2788,8 +2835,8 @@ function createToolCatalog(
       });
 
       const guidance = target.initiallyActive
-        ? "Subscribed. This agent is currently active; you will be notified when it settles, errors, needs input, or closes. Call unsubscribe_agent to stop receiving updates."
-        : "Subscribed. This agent is currently idle; you will be notified on future turns when it settles, errors, needs input, or closes while active. Call unsubscribe_agent to stop receiving updates.";
+        ? `Subscribed. This agent is currently active. ${RESULT_GUIDANCE} Call unsubscribe_agent to stop receiving updates.`
+        : `Subscribed. This agent is currently idle. ${RESULT_GUIDANCE} Call unsubscribe_agent to stop receiving updates.`;
 
       return {
         content: [],
@@ -3008,6 +3055,17 @@ function createToolCatalog(
       },
       outputSchema: {
         agents: z.array(AgentDiscoveryItemSchema),
+        waitingWork: z
+          .array(
+            z.object({
+              item: z.string(),
+              workerId: z.string(),
+              jobId: z.string(),
+              since: z.string(),
+              ownerMissing: z.boolean(),
+            }),
+          )
+          .optional(),
         totalCount: z.number().int().nonnegative(),
         hasMore: z.boolean(),
       },
@@ -3038,6 +3096,7 @@ function createToolCatalog(
         content: [],
         structuredContent: ensureValidJson({
           agents: result.entries.map((entry) => toAgentMcpListItem(entry.agent)),
+          ...(await listedWaits()),
           totalCount: result.totalCount,
           hasMore: result.hasMore,
         }),
@@ -4209,13 +4268,16 @@ function createToolCatalog(
     "get_agent_activity",
     {
       title: "Get agent activity",
-      description: "Return recent agent timeline entries as a curated summary.",
+      description:
+        "Summarize timeline activity. An omitted or zero limit returns all projected entries. Use a small positive limit. For state only, use get_agent_status.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
         limit: z
           .number()
           .optional()
-          .describe("Optional limit for number of activities to include (most recent first)."),
+          .describe(
+            "A positive limit selects the latest activities. Zero or no limit selects all.",
+          ),
       },
       outputSchema: {
         agentId: z.string(),

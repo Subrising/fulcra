@@ -29,6 +29,7 @@ export const BUILTIN_TOOL_METADATA = {
   work_review: { group: "orchestration", scope: "both", permission: "workspace.write" },
   work_cancel: { group: "orchestration", scope: "both", permission: "workspace.write" },
   work_raise_limit: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  work_release_wait: { group: "orchestration", scope: "both", permission: "workspace.write" },
   work_submit: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   // Voice (internal session-attached)
   speak: { group: "voice", scope: "agent", permission: "workspace.write" },

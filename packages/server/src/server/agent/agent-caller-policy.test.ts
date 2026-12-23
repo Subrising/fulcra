@@ -748,6 +748,19 @@ describe("agent MCP caller authorization policy", () => {
     expect(unrelatedSession!.responded).toHaveLength(0);
   });
 
+  it("audit 07 untrusted agents cannot grant injection or tool groups by label", async () => {
+    const h = await createHarness();
+    const parent = await h.spawn("claude", { modeId: "plan" });
+    const catalog = h.catalogFor(parent.id);
+    for (const key of ["fulcra.mcp", "fulcra.mcp.groups"])
+      await expect(
+        catalog.executeTool("create_agent", {
+          ...createArgs("claude/sonnet"),
+          labels: { [key]: "lead" },
+        }),
+      ).rejects.toThrow(/reserved/i);
+  });
+
   it("blocks reserved paseo.* labels on create_agent and update_agent while allowing custom labels", async () => {
     const h = await createHarness();
     const parent = await h.spawn("claude", { modeId: "plan" });

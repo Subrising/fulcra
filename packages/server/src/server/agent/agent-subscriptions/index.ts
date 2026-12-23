@@ -1,7 +1,7 @@
 import { setTimeout as pause } from "node:timers/promises";
 import type { Logger } from "pino";
 import { remoteLead, type ForwardNotice } from "../../compat-finish.js";
-import { finishNoticeWanted } from "../../finish-notice-filter.js";
+import { finishNoticeWanted, wakesOwningLead } from "../../finish-notice-filter.js";
 import { parseWorkerResult } from "../../ledger-routing/result.js";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
@@ -133,6 +133,7 @@ export interface AgentSubscriptionsDependencies extends SubscriptionObservation 
   forwardNotice?: (input: ForwardNotice) => Promise<void>;
   recoverIdle?: ReturnType<typeof import("../../idle-turn-recovery.js").workerRecovery>;
   isLead?: (id: string) => Promise<boolean>;
+  ownsWorker?: (lead: string, worker: string) => Promise<boolean>;
   storedCost?: (id: string) => Promise<string | undefined>;
   recordDelivery?: (
     id: string,
@@ -590,13 +591,23 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
         : undefined);
     return costLine;
   }
+  async function holdIdleResult(input: NoticeInput, serverId: string) {
+    return (
+      input.reason === "finished" &&
+      !(
+        wakesOwningLead(input.lastAssistantMessage) &&
+        serverId === deps.serverId &&
+        (await deps.ownsWorker?.(input.subscriberAgentId, input.targetAgentId))
+      )
+    );
+  }
   async function deliverNotification(input: NoticeInput): Promise<void> {
     const serverId = input.targetServerId ?? deps.serverId;
     const remote = remoteLead(input.subscriberAgentId);
     const lead = remote !== null || (await deps.isLead?.(input.subscriberAgentId));
     if (lead && input.reason === "finished" && !finishNoticeWanted(input.lastAssistantMessage))
       return;
-    const holdForIdle = lead === true && input.reason === "finished";
+    const holdForIdle = lead === true && (await holdIdleResult(input, serverId));
     const costLine = await noticeCost(input, serverId);
     if (input.watch) input.watch.activeDeliveries += 1;
     try {

@@ -3718,6 +3718,28 @@ describe("create_agent MCP tool", () => {
     { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
   ];
 
+  it("audit 03 creation guidance explains filtered notices and idle holds", async () => {
+    const server = await createSubscribedCallerServer(true);
+    const response = await registeredTool(server, "create_agent").handler({
+      ...subagentCurrentWorkspace(),
+      title: "Child",
+      provider: "codex/gpt-5.4",
+      initialPrompt: "Do work",
+    });
+    const { guidance } = response.structuredContent as { guidance: string };
+    for (const word of [
+      "DONE",
+      "BLOCKED",
+      "DECISION",
+      "QUESTION",
+      "RISK",
+      "idle lead",
+      "direct report",
+    ])
+      expect(guidance).toContain(word);
+    expect(guidance).not.toContain("will be notified");
+  });
+
   async function createSubscribedCallerServer(callerCanSteer: boolean) {
     const { agentManager, agentStorage, spies } = createTestDeps();
     spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
@@ -3751,6 +3773,19 @@ describe("create_agent MCP tool", () => {
       logger,
     });
   }
+
+  it("audit 01 review help distinguishes storage from delivery", async () => {
+    const server = await createSubscribedCallerServer(true);
+    const description = Reflect.get(registeredTool(server, "work_review"), "description");
+    expect(description).toContain("send findings once");
+    expect(description).toContain("uncertain");
+  });
+  it("audit 12 activity help discloses the unlimited default", async () => {
+    const server = await createSubscribedCallerServer(true);
+    const description = Reflect.get(registeredTool(server, "get_agent_activity"), "description");
+    expect(description).toMatch(/all projected/i);
+    expect(description).toMatch(/positive limit/i);
+  });
 
   it.each(subscribedCallerCases)(
     "create_agent tells a subscribed caller who can steer: $callerCanSteer how to wait",
@@ -9086,6 +9121,33 @@ describe("agent snapshot MCP serialization", () => {
       "idle-recent",
       "closed-newest",
     ]);
+  });
+
+  it("audit 05 list_agents exposes an ownerless wait to a bound lead", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    const lead = createStoredRecord({
+      id: "lead",
+      archivedAt: null,
+      labels: { "fulcra.role": "planning" },
+    });
+    spies.agentManager.listAgents.mockReturnValue([]);
+    spies.agentStorage.listActive.mockResolvedValue([lead]);
+    spies.agentStorage.get.mockResolvedValue(lead);
+    const wait = { item: "i", workerId: "w", jobId: "job", since: "t" };
+    Object.assign(agentManager, { workAcceptance: { waitingAssignments: () => [wait] } });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      logger,
+      callerAgentId: "lead",
+      workActor: { kind: "agent", id: "lead" },
+      providerSnapshotManager: createClaudeOnlyManager(),
+    });
+    const result = await invokeToolWithParsedInput(registeredTool(server, "list_agents"), {});
+    expect(result.structuredContent).toMatchObject({
+      waitingWork: [{ ...wait, ownerMissing: true }],
+    });
+    expect(registeredTool(server, "work_release_wait")).toBeTruthy();
   });
 
   it("emits list_agents payloads with compact discovery fields", async () => {

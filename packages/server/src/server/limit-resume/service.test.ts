@@ -1,5 +1,5 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -54,7 +54,7 @@ describe("LimitResumeService", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(T0);
-    home = mkdtempSync(path.join(os.tmpdir(), "limit-resume-"));
+    home = createTempDirSync("limit-resume-");
     enabled = true;
     agents = new Map();
     lastMessage = new Map();
@@ -66,11 +66,16 @@ describe("LimitResumeService", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
-    rmSync(home, { recursive: true, force: true });
+    removeTempDirSync(home);
   });
 
-  const make = () =>
+  const make = (
+    usageOnly = false,
+    onNetworkStop?: (id: string, key: string, kind: "legacy" | "failed" | "finished") => void,
+  ) =>
     new LimitResumeService({
+      usageOnly,
+      onNetworkStop,
       paseoHome: home,
       isEnabled: () => enabled,
       captureBinding: (id) => agents.get(id)?.binding ?? null,
@@ -301,6 +306,88 @@ describe("LimitResumeService", () => {
     expect(sent).toEqual([]);
   });
 
+  it("audit 06 usage recovery does not own network failures or running records", async () => {
+    agents.set("a", idle());
+    const svc = make(true);
+    svc.start();
+    await svc.onAgentEvent(started("a"));
+    const file = limitResumeFilePath(home);
+    if (existsSync(file)) expect(JSON.parse(readFileSync(file, "utf8")).running?.a).toBeUndefined();
+    await svc.onAgentEvent(failed("a", "ECONNRESET", "net"));
+    expect(svc.pendingResumeAt("a")).toBeNull();
+    await vi.advanceTimersByTimeAsync(3600000);
+    expect(sent).toHaveLength(0);
+    svc.stop();
+  });
+  it("audit 06 never replay an old network retry through the usage queue", async () => {
+    agents.set("a", idle());
+    const old = make();
+    old.start();
+    await old.onAgentEvent(failed("a", "ECONNRESET", "net"));
+    expect(old.pendingResumeAt("a")).not.toBeNull();
+    old.stop();
+    const notify = vi.fn();
+    const current = make(true, notify);
+    current.start();
+    await vi.advanceTimersByTimeAsync(3600000);
+    current.stop();
+    expect(sent).toHaveLength(0);
+    expect(current.pendingResumeAt("a")).toBeNull();
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledWith("a", "a:net", "legacy");
+  });
+  it("audit 06 disabling quota resume keeps live network warnings", async () => {
+    const { startLimitResume } = await import("./start.js");
+    const notify = vi.fn();
+    const subscribe = vi.fn(() => () => {});
+    vi.stubEnv("FULCRA_LIMIT_RESUME", undefined);
+    try {
+      const svc = startLimitResume({
+        agentManager: { subscribe, getLimitResumeBinding: () => null },
+        agentStorage: {},
+        logger: { warn: vi.fn() },
+        paseoHome: home,
+        enabled: false,
+        onNetworkStop: notify,
+      } as unknown as Parameters<typeof startLimitResume>[0]);
+      try {
+        expect(subscribe).toHaveBeenCalledTimes(1);
+        await svc.onAgentEvent(failed("a", "ECONNRESET", "n"));
+        expect(notify).toHaveBeenCalledWith("a", "a:n", "failed");
+        expect(svc.pendingResumeAt("a")).toBeNull();
+      } finally {
+        svc.stop();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+  it("audit 06 route a network stop to its lead without continuing the worker", async () => {
+    const notify = vi.fn();
+    agents.set("a", idle());
+    const svc = make(true, notify);
+    svc.start();
+    await svc.onAgentEvent(failed("a", "ECONNRESET", "net"));
+    expect(notify).toHaveBeenCalledWith("a", "a:net", "failed");
+    lastMessage.set("a", "API Error: ECONNRESET");
+    await svc.onAgentEvent(completed("a", "stop"));
+    expect(notify).toHaveBeenCalledWith("a", "a:stop", "finished");
+    expect(sent).toHaveLength(0);
+    svc.stop();
+  });
+  it("audit 10 a backoff retry does not claim a confirmed quota reset", async () => {
+    agents.set("a", idle());
+    const svc = make(true);
+    svc.start();
+    await svc.onAgentEvent(failed("a", "usage limit reached", "stop"));
+    const due = svc.pendingResumeAt("a");
+    expect(due).toBeGreaterThan(T0);
+    await vi.advanceTimersByTimeAsync(due! - T0 + 1);
+    svc.stop();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.prompt).not.toMatch(/has reset/i);
+    expect(sent[0]?.prompt).toMatch(/retry/i);
+  });
   it("falls back to 15, 30, 60 minute backoff and gives up after MAX_CHAIN limit events", async () => {
     agents.set("a", idle());
     const svc = make();

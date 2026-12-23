@@ -434,6 +434,48 @@ export class AgentStorage {
     return this.cache.get(agentId) ?? null;
   }
 
+  async claimRestart(record: StoredAgentRecord, attempt: string, eligible: boolean) {
+    await this.load();
+    let claimed = false;
+    await this.queueRecordMutation(record.id, (current) => {
+      if (!current?.resumeOnStartup || current.archivedAt) return null;
+      const unchanged =
+        current.lastUserMessageAt === record.lastUserMessageAt &&
+        current.workspaceId === record.workspaceId &&
+        current.updatedAt === record.updatedAt &&
+        current.interruptedTurn?.detectedAt === record.interruptedTurn?.detectedAt;
+      claimed = eligible && unchanged && !current.internal && !current.owner;
+      return {
+        ...current,
+        resumeOnStartup: false,
+        ...(current.interruptedTurn && unchanged ? { interruptedTurn: null } : {}),
+        ...(claimed
+          ? {
+              restartDelivery: {
+                id: attempt,
+                status: "unknown" as const,
+                startedAt: new Date().toISOString(),
+                lastUserMessageAt: record.lastUserMessageAt ?? null,
+                interruptedTurn: record.interruptedTurn ?? null,
+              },
+            }
+          : {}),
+      };
+    });
+    return claimed;
+  }
+
+  async recordRestartDelivered(id: string, attempt: string) {
+    await this.load();
+    await this.queueRecordMutation(id, (record) => {
+      if (!record || record.archivedAt || record.restartDelivery?.id !== attempt) return null;
+      return {
+        ...record,
+        restartDelivery: { ...record.restartDelivery, status: "delivered" as const },
+      };
+    });
+  }
+
   async recordWorkerDelivery(
     id: string,
     parentId: string,

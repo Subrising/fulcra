@@ -400,6 +400,7 @@ export const PersistedConfigSchema = z
           .object({
             enabled: z.boolean().optional(),
             injectIntoAgents: z.boolean().optional(),
+            injectLabels: z.record(z.string().min(1), z.string().min(1)).optional(),
           })
           .passthrough()
           .optional(),

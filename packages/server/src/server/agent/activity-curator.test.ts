@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentForkContextAttachment, curateAgentActivity } from "./activity-curator.js";
+import {
+  buildAgentForkContextAttachment,
+  curateAgentActivity,
+  summarizeAgentActivity,
+} from "./activity-curator.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
 import { formatAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { AgentTimeline } from "./timeline/index.js";
+
+it("audit 12 omitting the limit returns all projected activity", () => {
+  const items = Array.from(
+    { length: 101 },
+    (_, i): AgentTimelineItem => ({ type: "user_message", text: "entry-" + i }),
+  );
+  const full = summarizeAgentActivity(items);
+  expect(full.content).toContain("Showing all 101");
+  expect(full.content).toContain("entry-0");
+  const tail = summarizeAgentActivity(items, 1);
+  expect(tail.content).not.toContain("entry-0");
+  expect(tail.content).toContain("entry-100");
+});
 
 function toolCallItem(params: {
   callId: string;

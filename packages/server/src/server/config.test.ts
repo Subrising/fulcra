@@ -16,6 +16,17 @@ import { loadPersistedConfig } from "./persisted-config.js";
 const roots: string[] = [];
 
 describe("server config", () => {
+  test("audit 07 load the old injection restrictions on startup", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "label-config-"));
+    roots.push(root);
+    const injectLabels = { "fulcra.mcp": "on", team: "design" };
+    await writeFile(
+      path.join(root, "config.json"),
+      JSON.stringify({ daemon: { mcp: { injectLabels } } }),
+    );
+    const loaded = loadConfig(root);
+    expect(loaded.mcpInjectLabels).toEqual(injectLabels);
+  });
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });

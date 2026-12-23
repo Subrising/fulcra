@@ -1,5 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
@@ -32,11 +32,9 @@ afterEach(async () => {
 });
 
 function home(): string {
-  const dir = mkdtempSync(join(tmpdir(), "work-acceptance-"));
+  const dir = createTempDirSync("work-acceptance-");
   // A store write that is still in flight recreates files while the directory is removed (ENOTEMPTY).
-  cleanups.push(() =>
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
-  );
+  cleanups.push(() => removeTempDirSync(dir));
   return dir;
 }
 
@@ -513,6 +511,30 @@ test("a failed write leaves memory and disk unchanged", async () => {
 
 const STOP = { stopHook: true, toolAction: false };
 
+test("audit 05 bind the worker WAITING line to its own repeat guard", async () => {
+  const { manager, spawn, store } = await fixture();
+  const worker = await spawn();
+  await openFor(store, worker.id, { turnLimit: 10 });
+  await manager.runAgent(worker.id, "respond with exactly: WAITING queued-123");
+  expect(await manager.getLastAssistantMessage(worker.id)).toBe("WAITING queued-123");
+  expect(store.forWorker(worker.id)?.pendingJob).toBe("queued-123");
+  for (let i = 0; i < 3; i++)
+    await manager.runAgent(worker.id, "Stop hook feedback: still running");
+  expect(store.forWorker(worker.id)?.waitingFor?.jobId).toBe("queued-123");
+});
+
+test("audit 05 three real Stop repeats block a fourth turn until verified release", async () => {
+  const { manager, spawn, store, turns } = await fixture();
+  const worker = await spawn();
+  await openFor(store, worker.id);
+  store.declareJob(worker.id, "previous-job");
+  for (let i = 0; i < 3; i++)
+    await manager.runAgent(worker.id, "Stop hook feedback: still running");
+  expect(store.forWorker(worker.id)?.state).toBe("WAITING");
+  await expect(manager.runAgent(worker.id, "continue")).rejects.toThrow(/WAITING/);
+  expect(turns).toHaveLength(3);
+});
+
 test("loop guard: 3 no-tool Stop-hook repeats set WAITING with the job id and start no turns", async () => {
   const store = newStore(home());
   await openFor(store, "w1", { turnLimit: 100 });
@@ -533,6 +555,30 @@ test("loop guard: 3 no-tool Stop-hook repeats set WAITING with the job id and st
   await expect(store.assertCanClose("w1")).rejects.toMatchObject({ code: "unverified" });
 });
 
+test("audit 05 a restored wait stays blocked without a matching completion event", async () => {
+  const dir = home();
+  const before = newStore(dir);
+  await openFor(before, "w1");
+  before.declareJob("w1", "pending");
+  for (let i = 0; i < 3; i++) before.recordStopRepeat("w1", STOP);
+  // Wait behind the asynchronous writes with the same idempotent assignment request.
+  expect((await openFor(before, "w1")).state).toBe("WAITING");
+  const restored = newStore(dir);
+  expect(() => restored.assertTurnAllowed("w1")).toThrow(/WAITING/);
+  const input = {
+    item: "FU-1",
+    workerId: "w1",
+    jobId: "pending",
+    since: restored.get("FU-1")!.waitingFor!.since,
+    receipt: { item: "FU-1", workerId: "w1", jobId: "pending", reference: "proof" },
+  };
+  await expect(restored.releaseWait({ ...input, jobId: "unrelated" }, LEAD)).rejects.toThrow();
+  expect((await restored.releaseWait(input, LEAD)).state).toBe("RUNNING");
+  await expect(restored.releaseWait(input, LEAD)).rejects.toThrow();
+  expect((await openFor(restored, "w1")).state).toBe("RUNNING");
+  await expect(restored.assertCanClose("w1")).rejects.toMatchObject({ code: "unverified" });
+});
+
 test("loop guard: without a declared job the id is recorded as unknown", async () => {
   const store = newStore(home());
   await openFor(store, "w1");
@@ -545,10 +591,17 @@ test("loop guard: the job completion event resumes the worker once and the count
   await openFor(store, "w1");
   store.declareJob("w1", "job-7");
   for (let i = 0; i < 3; i += 1) store.recordStopRepeat("w1", STOP);
-  expect(store.resumeFromJob("other-job")).toEqual([]);
+  const completion = {
+    item: "FU-1",
+    workerId: "w1",
+    jobId: "job-7",
+    since: store.get("FU-1")!.waitingFor!.since,
+    receipt: { item: "FU-1", workerId: "w1", jobId: "job-7", reference: "checked receipt" },
+  };
+  await expect(store.releaseWait({ ...completion, jobId: "other-job" }, LEAD)).rejects.toThrow();
   expect(store.get("FU-1")?.state).toBe("WAITING");
-  expect(store.resumeFromJob("job-7")).toEqual(["FU-1"]);
-  expect(store.resumeFromJob("job-7")).toEqual([]); // a repeated event changes nothing
+  await store.releaseWait(completion, LEAD);
+  await expect(store.releaseWait(completion, LEAD)).rejects.toThrow();
   expect(store.get("FU-1")).toMatchObject({ state: "RUNNING", waitingFor: undefined });
   expect(() => store.assertTurnAllowed("w1")).not.toThrow();
 
@@ -650,15 +703,15 @@ test("M2: a worker at its turn limit can be rejected by the lead and gets a fres
   expect(store.recordTurn("w1")).toMatchObject({ code: "turn-limit" });
   await store.raiseTurnLimit("FU-1", LEAD, 5);
   expect(store.recordTurn("w1")).toBeUndefined();
-  // A WAITING worker can be rejected too: it returns to RUNNING and the wait is cleared.
+  // Rejection cannot bypass a job receipt.
   const waiting = newStore(home());
   await openFor(waiting, "w1");
   waiting.declareJob("w1", "job-1");
   for (let i = 0; i < 3; i += 1)
     waiting.recordStopRepeat("w1", { stopHook: true, toolAction: false });
   expect(waiting.get("FU-1")?.state).toBe("WAITING");
-  await waiting.reject("FU-1", LEAD, "Report instead");
-  expect(waiting.get("FU-1")).toMatchObject({ state: "RUNNING", waitingFor: undefined });
+  await expect(waiting.reject("FU-1", LEAD, "Report instead")).rejects.toThrow(/wait/i);
+  expect(waiting.get("FU-1")?.state).toBe("WAITING");
 });
 
 test("M4: a routine result is approved only from a real check record, not a bare claim", async () => {

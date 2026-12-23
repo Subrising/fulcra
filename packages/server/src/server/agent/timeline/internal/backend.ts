@@ -165,7 +165,7 @@ export interface AgentTimelineBackend {
   /** Whether a new entry would land on retired history (see `TimelineProjection.isRetired`). */
   isRetired(scope: TimelineScope, entry: TimelineEntry): MaybePromise<boolean>;
   /** Active user prompt rows in display order, read without the rest of the history. */
-  promptRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
+  promptRows(scope: TimelineScope, firstOnly?: boolean): MaybePromise<ProjectedTimelineRow[]>;
   setRewind(scope: TimelineScope, rewind: TimelineRewindIntent | null): MaybePromise<TimelineHead>;
   setProviderSwitch(
     scope: TimelineScope,

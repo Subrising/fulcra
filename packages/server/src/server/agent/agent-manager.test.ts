@@ -5370,6 +5370,70 @@ test("reloadAgentSession preserves the live session when its replacement cannot 
   }
 });
 
+test("audit 23 SQLite handoff finds the goal after setup rows outside the tail", async () => {
+  const timeline = createStoredAgentTimeline(openTestTimelineDatabase());
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger, timeline });
+  const scope = { agentId: "handoff" };
+  await timeline.create(scope);
+  const replies = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      turnId: "t" + i,
+      item: {
+        type: "assistant_message" as const,
+        text: "reply " + i,
+        messageId: "reply-" + n + "-" + i,
+      },
+    }));
+  await timeline.append(scope, [
+    ...replies(10),
+    {
+      item: { type: "user_message", text: "Keep the original goal", messageId: "original" },
+      turnId: "goal",
+    },
+    ...replies(90),
+  ]);
+  const result = await manager["buildActiveSwitchHandoff"](
+    scope,
+    null,
+    { fromProvider: "codex", persistedTitle: null, cwd: "." },
+    "claude",
+  );
+  expect(result.attachment?.text).toContain("Keep the original goal");
+  expect(result.summary.includedItems).toBeLessThanOrEqual(80);
+  expect(result.summary.truncated).toBe(true);
+});
+
+test("audit 07 an unlabelled native client cannot receive the tool catalog", async () => {
+  const dir = createTempDirSync("native-label-");
+  try {
+    class Native extends TestAgentClient {
+      override readonly capabilities = { ...TEST_CAPABILITIES, supportsNativePaseoTools: true };
+    }
+    let calls = 0;
+    const manager = new AgentManager({
+      logger,
+      clients: { codex: new Native() },
+      mcpInjectLabels: { team: "design" },
+      paseoToolCatalogFactory: () => {
+        calls++;
+        return {
+          tools: new Map(),
+          getTool: () => undefined,
+          executeTool: async () => {
+            throw new Error("unavailable");
+          },
+        };
+      },
+    });
+    await manager.createAgent({ provider: "codex", cwd: dir }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(calls).toBe(0);
+  } finally {
+    removeTempDirSync(dir);
+  }
+});
+
 test("createAgent passes native Paseo tools through launch context without internal MCP", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
@@ -5865,6 +5929,56 @@ test("uses each provider's current policy for new sessions and snapshots it by a
 
   rmSync(workdir, { recursive: true, force: true });
 });
+
+test.each(["missing", "mismatch", "lead", "group", "invalid"])(
+  "audit 07 launch applies session tool restrictions (%s)",
+  async (mode) => {
+    const dir = createTempDirSync("tools-");
+    try {
+      const { isPaseoToolEnabled } = await import("./paseo-tool-policy.js");
+      class Client extends TestAgentClient {
+        override readonly capabilities = { ...TEST_CAPABILITIES, supportsMcpServers: true };
+        injected = false;
+        override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+          this.injected = !!config.mcpServers?.paseo;
+          return new TestAgentSession(config);
+        }
+      }
+      const client = new Client();
+      const manager = new AgentManager({
+        clients: { codex: client },
+        logger,
+        mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
+        mcpInjectLabels: { "fulcra.mcp": "on", team: "design" },
+        resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
+      });
+      const labels: Record<string, string> =
+        mode === "missing"
+          ? {}
+          : { "fulcra.mcp": "lead", team: mode === "mismatch" ? "other" : "design" };
+      if (mode === "group" || mode === "invalid")
+        labels["fulcra.mcp.groups"] = mode === "group" ? "terminals" : "unrecognized";
+      const starting = manager.createAgent({ provider: "codex", cwd: dir }, undefined, {
+        workspaceId: undefined,
+        labels,
+      });
+      if (mode === "invalid") {
+        await expect(starting).rejects.toThrow(/group/);
+        return;
+      }
+      const agent = await starting;
+      const policy = manager.getPaseoToolPolicy(agent.id);
+      const allowed = mode === "lead" || mode === "group";
+      expect(client.injected).toBe(allowed);
+      expect(isPaseoToolEnabled(policy, "list_agents")).toBe(false);
+      expect(isPaseoToolEnabled(policy, "get_agent_status")).toBe(allowed);
+      expect(isPaseoToolEnabled(policy, "create_terminal")).toBe(mode === "group");
+      expect(isPaseoToolEnabled(policy, "new_plugin_tool")).toBe(false);
+    } finally {
+      removeTempDirSync(dir);
+    }
+  },
+);
 
 test("keeps the global Paseo-tools gate outside provider policy and MCP injection", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));

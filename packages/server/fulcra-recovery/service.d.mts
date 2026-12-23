@@ -27,6 +27,7 @@ export interface LimitResumeAgent {
   stored?: true;
 }
 export interface LimitResumeDeps {
+  onNetworkStop?: (agentId: string, key: string, kind: "legacy" | "failed" | "finished") => void;
   usageOnly?: boolean;
   paseoHome: string;
   writeQueue: (file: string, text: string) => void;

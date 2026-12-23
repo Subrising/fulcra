@@ -255,7 +255,7 @@ import {
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
 import { ProjectIconReader, ProjectIconStore } from "../utils/project-custom-icon.js";
-import { forwardedEvent, subscriberFor } from "./compat-finish.js";
+import { forwardedEvent, subscriberFor, holdForwardedFinish } from "./compat-finish.js";
 import { loadDictationNames, suggestNames } from "./dictation/names.js";
 import { VoiceSessions } from "./session/voice/index.js";
 import { CheckoutSession } from "./session/checkout/checkout-session.js";
@@ -11607,7 +11607,7 @@ export class Session {
         const event = forwardedEvent(msg, agentId, this.lineServerId);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
-          holdForIdle: event === "finished",
+          holdForIdle: holdForwardedFinish(event, msg.text),
           ...(event ? { unarchive: false } : {}),
           messageId: msg.messageId,
           fingerprint,

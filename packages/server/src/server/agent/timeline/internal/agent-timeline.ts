@@ -488,10 +488,10 @@ export class AgentTimeline {
   }
 
   /** The active user prompt rows and the head they belong to, without replies or tool output. */
-  readPrompts(scope: TimelineScope): Promise<TimelinePrompts> {
+  readPrompts(scope: TimelineScope, firstOnly = false): Promise<TimelinePrompts> {
     return this.run(scope, async () => ({
       head: await this.requireHead(scope),
-      rows: await this.backendFor(scope).promptRows(scope),
+      rows: await this.backendFor(scope).promptRows(scope, firstOnly),
     }));
   }
 

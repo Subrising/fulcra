@@ -129,13 +129,22 @@ export class LimitResumeService {
   start() {
     this.startedAt = this.now();
     this.queue = loadQueue(this.file);
-    const refused = this.queue.entries.filter(
-      (entry) => entry.unscoped !== true || !validBinding(entry.binding),
-    );
-    this.queue.entries = this.queue.entries.filter(
-      (entry) => entry.unscoped === true && validBinding(entry.binding),
-    );
+    const accepted = (entry) =>
+      entry.unscoped === true &&
+      validBinding(entry.binding) &&
+      (!this.deps.usageOnly || (entry.source !== "network" && entry.source !== "interrupted"));
+    const refused = this.queue.entries.filter((entry) => !accepted(entry));
+    this.queue.entries = this.queue.entries.filter(accepted);
     if (refused.length) {
+      for (const entry of refused) {
+        if (
+          this.deps.usageOnly &&
+          entry.source === "network" &&
+          entry.unscoped === true &&
+          validBinding(entry.binding)
+        )
+          this.deps.onNetworkStop?.(entry.agentId, entry.limitId, "legacy");
+      }
       this.save();
       for (const entry of refused)
         void this.deps.setMarker(entry.agentId, null).catch(this.deps.onError);
@@ -200,29 +209,42 @@ export class LimitResumeService {
     }
     if (kind === "turn_canceled") await this.clearRunning(agentId);
     if (kind !== "turn_failed" && kind !== "turn_completed") return;
+    await this.handleStop(input, agentId, kind);
+  }
+  async handleStop(input, agentId, kind) {
     // Captured synchronously at the stop, before any await.
     const binding = this.deps.captureBinding(agentId);
     const epoch = this.epochOf(agentId);
     const turnId = typeof input.event.turnId === "string" ? input.event.turnId : null;
     const now = this.now();
     await this.clearRunning(agentId);
-    let stop;
-    if (kind === "turn_failed") {
-      const text = [input.event.error, input.event.code, input.event.diagnostic]
+    const stop = await this.classifyStop(input.event, agentId, now);
+    if (!stop) return;
+    if (this.deps.usageOnly && stop.kind === "network") {
+      this.deps.onNetworkStop?.(
+        agentId,
+        agentId + ":" + (turnId ?? "epoch-" + epoch),
+        kind === "turn_failed" ? "failed" : "finished",
+      );
+      return;
+    }
+    await this.locked(() => this.admit(agentId, stop, epoch, turnId ?? `epoch-${epoch}`, binding));
+  }
+  async classifyStop(event, agentId, now) {
+    if (event.type === "turn_failed") {
+      const text = [event.error, event.code, event.diagnostic]
         .filter((part) => part !== undefined && part !== null)
         .map(String)
         .join(" ");
-      stop = classifyFailedTurn(text, now);
+      return classifyFailedTurn(text, now);
     } else {
-      stop = classifyEndingAssistantMessage(
-        input.event.lastAssistant === undefined
+      return classifyEndingAssistantMessage(
+        event.lastAssistant === undefined
           ? await this.deps.getLastAssistantMessage(agentId).catch(() => null)
-          : input.event.lastAssistant,
+          : event.lastAssistant,
         now,
       );
     }
-    if (!stop || (this.deps.usageOnly && stop.kind === "network")) return;
-    await this.locked(() => this.admit(agentId, stop, epoch, turnId ?? `epoch-${epoch}`, binding));
   }
   async admit(agentId, stop, epoch, stopKey, binding) {
     const limitId = `${agentId}:${stopKey}`;

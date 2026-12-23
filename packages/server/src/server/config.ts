@@ -119,6 +119,7 @@ export type CliConfigOverrides = Partial<{
   // COMPAT(legacyMcpCliFlags): added in v0.18.2, remove after 2027-06-01.
   mcpEnabled: boolean;
   mcpInjectIntoAgents: boolean;
+  mcpInjectLabels?: Record<string, string>;
   webUiEnabled: boolean;
   hostnames: HostnamesConfig;
 }>;
@@ -627,6 +628,7 @@ function resolveStaticLoadConfigSettings(
     tools,
     mcpEnabled,
     mcpInjectIntoAgents: tools.enabled,
+    mcpInjectLabels: persisted.daemon?.mcp?.injectLabels,
     usageEnabled: resolveUsageEnabled(persisted),
     browserToolsEnabled: tools.groups.browser,
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
@@ -657,6 +659,7 @@ export type ResolvedDaemonSettings = Pick<
   | "tools"
   | "mcpEnabled"
   | "mcpInjectIntoAgents"
+  | "mcpInjectLabels"
   | "usageEnabled"
   | "browserToolsEnabled"
   | "git"

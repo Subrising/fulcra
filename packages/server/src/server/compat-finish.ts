@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { SendAgentMessageRequest } from "@getpaseo/protocol/messages";
 import { readSendRoute, readRemoteSendHost, sshSend } from "./compat-send-route.js";
 import { reportsTo, type LineAgent } from "./reporting-lines.js";
+import { wakesOwningLead } from "./finish-notice-filter.js";
 
 const address = /^([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})@([A-Za-z0-9_-]{1,200})$/i;
 export function remoteLead(id: string) {
@@ -31,6 +32,13 @@ export interface ForwardNotice {
   messageId: string;
   text: string;
   event: "finished" | "errored" | "permission-required" | "closed";
+}
+
+export function holdForwardedFinish(event: ForwardNotice["event"] | undefined, text: string) {
+  if (event !== "finished") return false;
+  const response = text.split("\n<agent-response>\n", 2)[1]?.split("\n</agent-response>", 1)[0];
+  // The caller has already checked the route and forwarded header. Older peers send plain text.
+  return !wakesOwningLead(response ?? text.slice(text.indexOf("\n") + 1));
 }
 type Sender = typeof sshSend;
 interface Transport {

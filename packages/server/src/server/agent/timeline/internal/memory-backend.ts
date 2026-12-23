@@ -160,10 +160,11 @@ export class MemoryTimelineBackend implements AgentTimelineBackend {
     return this.requireState(scope).projection.isRetired(entry);
   }
 
-  promptRows(scope: TimelineScope): ProjectedTimelineRow[] {
+  promptRows(scope: TimelineScope, firstOnly = false): ProjectedTimelineRow[] {
     return this.requireState(scope)
       .projection.getRows()
       .filter((row) => row.item.type === "user_message")
+      .slice(0, firstOnly ? 1 : undefined)
       .map(cloneRow);
   }
 

@@ -25,6 +25,51 @@ function row(
   };
 }
 
+it("audit 23 retain the original user goal inside a bounded handoff", () => {
+  const rows = [
+    row(1, { type: "user_message", text: "original goal" }),
+    ...Array.from({ length: 80 }, (_, i) =>
+      row(i + 2, { type: "assistant_message", text: "later reply" }),
+    ),
+  ];
+  const handoff = buildProviderSwitchHandoff({
+    rows,
+    hasOlder: false,
+    fromProvider: "claude",
+    toProvider: "codex",
+  });
+  expect(handoff.summary.truncated).toBe(true);
+  expect(handoff.attachment?.text).toContain("[Earlier chat history omitted]");
+  expect(handoff.attachment?.text).toContain("original goal");
+  expect(handoff.summary.includedItems).toBeLessThanOrEqual(80);
+  expect(handoff.attachment?.text).toContain("later reply");
+});
+
+it("audit 23 a stored first prompt survives a paged tail without private reasoning", () => {
+  const rows = Array.from({ length: 80 }, (_, i) =>
+    row(i + 10, { type: "assistant_message", text: "reply" }),
+  );
+  const result = buildProviderSwitchHandoff({
+    rows,
+    hasOlder: true,
+    firstPrompt: row(1, { type: "user_message", text: "goal" }),
+    fromProvider: "claude",
+    toProvider: "codex",
+    budgetChars: 400,
+  });
+  expect(result.attachment?.text).toContain("[User] goal");
+  expect(result.attachment?.text?.length).toBeLessThanOrEqual(400);
+  const privateRow = row(1, { type: "reasoning", text: "private" });
+  const safe = buildProviderSwitchHandoff({
+    rows,
+    hasOlder: true,
+    firstPrompt: privateRow,
+    fromProvider: "claude",
+    toProvider: "codex",
+  });
+  expect(safe.attachment?.text).not.toContain("private");
+});
+
 describe("buildProviderSwitchHandoff", () => {
   it("returns a null attachment and zero summary when there is no prior active history", () => {
     const handoff = buildProviderSwitchHandoff({

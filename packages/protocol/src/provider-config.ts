@@ -30,6 +30,7 @@ export const ProviderRuntimeSettingsSchema = z.object({
 
 export const ProviderPaseoToolsPolicySchema = z.object({
   enabled: z.boolean().optional(),
+  allowedTools: z.array(z.string()).optional(),
   disabledTools: z.array(z.string()).optional(),
 });
 

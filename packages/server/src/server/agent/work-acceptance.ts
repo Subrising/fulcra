@@ -73,6 +73,13 @@ export interface Assignment {
   pendingJob?: string;
   /** Set while WAITING. The worker starts no turns until this job completes. */
   waitingFor?: { jobId: string; since: string };
+  waitReleases?: Array<{
+    jobId: string;
+    since: string;
+    receiptDigest: string;
+    by: Approver;
+    at: string;
+  }>;
   /** Consecutive Stop-hook or goal turns with no tool action. */
   noToolRepeats: number;
   /** Loops the host stopped. Copied into the approval record. */
@@ -87,6 +94,9 @@ export interface Assignment {
     candidateId: string;
     /** False until the findings reached the worker. A failed send leaves them saved and pending. */
     delivered?: boolean;
+    delivery?: "unknown" | "delivered";
+    claim?: string;
+    leadWarned?: boolean;
   }>;
   reviewNoticeKey?: string;
   nextStartClaimed?: boolean;
@@ -476,23 +486,62 @@ export class WorkAcceptanceStore {
     return true;
   }
 
-  /** The job's completion event. Returns the resumed items. Repeating the event changes nothing. */
-  resumeFromJob(jobId: string): string[] {
-    const resumed: string[] = [];
-    this.assignments.forEach((a, index) => {
-      if (a.state !== "WAITING" || a.waitingFor?.jobId !== jobId) return;
-      this.mutateNow(index, (x) => ({
-        ...x,
-        state: "RUNNING",
-        waitingFor: undefined,
-        pendingJob: undefined,
-        noToolRepeats: 0,
-        revision: x.revision + 1,
-        updatedAt: this.now().toISOString(),
+  waitingAssignments() {
+    this.requireAvailable();
+    return this.assignments
+      .filter((a) => a.state === "WAITING")
+      .map((a) => ({
+        item: a.item,
+        workerId: a.workerId,
+        leadId: a.leadId,
+        jobId: a.waitingFor?.jobId ?? "unknown",
+        since: a.waitingFor?.since ?? a.updatedAt,
       }));
-      resumed.push(a.item);
+  }
+
+  // A job ID is not authority. Record the exact wait and receipt in the same durable write.
+  releaseWait(
+    input: {
+      item: string;
+      workerId: string;
+      jobId: string;
+      since: string;
+      receipt: { item: string; workerId: string; jobId: string; reference: string };
+    },
+    by: Approver,
+  ) {
+    return this.serial(async () => {
+      const a = this.open_(input.item);
+      this.requireReviewer(a, by);
+      const receiptDigest = digest(input.receipt.reference.trim());
+      if (
+        a.workerId !== input.workerId ||
+        a.state !== "WAITING" ||
+        !a.waitingFor ||
+        a.waitingFor.since !== input.since ||
+        a.waitingFor.jobId !== input.jobId ||
+        input.receipt.item !== a.item ||
+        input.receipt.workerId !== a.workerId ||
+        input.receipt.jobId !== a.waitingFor.jobId ||
+        !input.receipt.reference.trim() ||
+        input.jobId === "unknown" ||
+        a.waitReleases?.some((r) => r.receiptDigest === receiptDigest)
+      )
+        throw new WorkAcceptanceError("wrong-state", "No matching wait and completion receipt.");
+      return this.commit(input.item, (d) => {
+        (d.waitReleases ??= []).push({
+          jobId: input.jobId,
+          since: input.since,
+          receiptDigest,
+          by,
+          at: this.now().toISOString(),
+        });
+        d.state = "RUNNING";
+        d.waitingFor = undefined;
+        d.pendingJob = undefined;
+        d.noToolRepeats = 0;
+      });
     });
-    return resumed;
   }
 
   /** An owner raise is recorded in the same write as the change. */
@@ -529,11 +578,35 @@ export class WorkAcceptanceStore {
     return last && last.delivered === false ? { findings: last.findings, index } : undefined;
   }
 
-  markRejectionDelivered(item: string): Promise<Assignment> {
+  uncertainReviews() {
+    this.requireAvailable();
+    const pending: Array<{ item: string; leadId: string; claim: string }> = [];
+    for (const a of this.assignments) {
+      if (!OPEN.has(a.state) || !a.leadId) continue;
+      for (const r of a.rejections)
+        if (r.claim && r.delivery === "unknown" && !r.leadWarned)
+          pending.push({ item: a.item, leadId: a.leadId, claim: r.claim });
+    }
+    return pending;
+  }
+
+  markLeadWarned(item: string, claim: string) {
     return this.serial(async () =>
       this.commit(item, (d) => {
-        const last = d.rejections.at(-1);
-        if (last) last.delivered = true;
+        const rejection = d.rejections.find((r) => r.claim === claim);
+        if (!rejection) throw new Error("No matching rejection.");
+        rejection.leadWarned = true;
+      }),
+    );
+  }
+
+  markRejectionDelivered(item: string, claim: string): Promise<Assignment> {
+    return this.serial(async () =>
+      this.commit(item, (d) => {
+        const rejection = d.rejections.find((r) => r.claim === claim);
+        if (!claim || !rejection) throw new Error("No matching rejection.");
+        rejection.delivered = true;
+        rejection.delivery = "delivered";
       }),
     );
   }
@@ -669,17 +742,28 @@ export class WorkAcceptanceStore {
     });
   }
 
-  /** Rejection returns the SAME worker to RUNNING with a fresh turn round. The caller then sends the findings. */
-  reject(item: string, by: Approver, findings: string): Promise<Assignment> {
+  /** Persist the claim before handing the message to the queue. Never reclaim an ambiguous send. */
+  reserveRejection(item: string, by: Approver, findings: string, expectedWorker?: string) {
     return this.serial(async () => {
       const a = this.open_(item);
       this.requireReviewer(a, by);
-      // A lead can also reject a RUNNING or WAITING worker (for example one stuck at its turn limit).
-      // Rejection then sends findings and opens a fresh round.
+      if (expectedWorker && expectedWorker !== a.workerId)
+        throw new Error("The assigned worker changed.");
+      if (a.state === "WAITING")
+        throw new WorkAcceptanceError("waiting", "A wait needs its completion receipt.");
       if (a.state === "CLOSING")
-        throw new WorkAcceptanceError("wrong-state", `${item} is ${a.state}, nothing to reject.`);
-      return this.commit(item, (d) => {
-        d.waitingFor = undefined;
+        throw new WorkAcceptanceError("wrong-state", "The assignment is closing.");
+      const previous = a.rejections.at(-1);
+      if (
+        !a.verification &&
+        previous?.findings === findings &&
+        previous.candidateId === (a.candidate?.id ?? "")
+      )
+        return { assignment: structuredClone(a), claim: null };
+      const claim = digest(
+        JSON.stringify([item, a.generation, a.workerId, a.rejections.length, a.createdAt]),
+      );
+      const assignment = await this.commit(item, (d) => {
         d.pendingJob = undefined;
         d.noToolRepeats = 0;
         d.rejections.push({
@@ -688,6 +772,8 @@ export class WorkAcceptanceStore {
           at: this.now().toISOString(),
           candidateId: d.candidate?.id ?? "",
           delivered: false,
+          delivery: "unknown",
+          claim,
         });
         d.approval = undefined;
         d.verification = undefined;
@@ -695,7 +781,12 @@ export class WorkAcceptanceStore {
         d.roundTurns = 0;
         d.state = "RUNNING";
       });
+      return { assignment, claim };
     });
+  }
+
+  async reject(item: string, by: Approver, findings: string) {
+    return (await this.reserveRejection(item, by, findings)).assignment;
   }
 
   /** Explicit cancel records CANCELLED, never DONE. Lead or The owner only. */
@@ -734,7 +825,8 @@ export class WorkAcceptanceStore {
   async assertCanClose(workerId: string): Promise<Assignment[]> {
     this.requireAvailable();
     const checked: Assignment[] = [];
-    for (const open of this.forWorkerAll(workerId)) checked.push(await this.checkClosable(open));
+    for (const assignment of this.forWorkerAll(workerId))
+      checked.push(await this.checkClosable(assignment));
     return checked;
   }
 
@@ -868,9 +960,9 @@ export async function liveCandidateId(a: Assignment): Promise<string | null> {
       return null;
     }
   }
-  return new Promise((resolve) => {
+  return new Promise((finish) => {
     execFile("git", ["-C", cwd, "rev-parse", "HEAD"], { timeout: 10_000 }, (error, stdout) =>
-      resolve(error ? null : stdout.trim()),
+      finish(error ? null : stdout.trim()),
     );
   });
 }

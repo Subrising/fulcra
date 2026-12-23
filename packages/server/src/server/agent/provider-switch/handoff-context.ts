@@ -6,6 +6,7 @@ import type {
   ProviderSwitchContextSummary,
 } from "../agent-sdk-types.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
+import { parseAgentMessages } from "../agent-messages/envelope.js";
 import {
   curateProjectedActivityEntries,
   MAX_FORK_CONTEXT_CHARS,
@@ -96,8 +97,21 @@ function fitHandoffEntries(
   };
 }
 
+function originalGoal(
+  first: ProjectedTimelineRow | undefined,
+  tail: readonly ProjectedTimelineRow[],
+): string {
+  // Keep a bounded copy of the original human objective, never a tool input or agent envelope.
+  return first?.item.type === "user_message" &&
+    first.seq < (tail[0]?.seq ?? 0) &&
+    !parseAgentMessages(first.item.text)
+    ? first.item.text.trim()
+    : "";
+}
+
 export function buildProviderSwitchHandoff(input: {
   rows: readonly ProjectedTimelineRow[];
+  firstPrompt?: ProjectedTimelineRow;
   hasOlder: boolean;
   fromProvider: AgentProvider;
   toProvider: AgentProvider;
@@ -109,8 +123,12 @@ export function buildProviderSwitchHandoff(input: {
   const tailWindowExceeded = input.rows.length > HANDOFF_TAIL_LIMIT;
   const boundedRows = tailWindowExceeded ? input.rows.slice(-HANDOFF_TAIL_LIMIT) : input.rows;
   const hasOlder = input.hasOlder || tailWindowExceeded;
+  const first =
+    input.firstPrompt ??
+    (!input.hasOlder ? input.rows.find((row) => row.item.type === "user_message") : undefined);
+  const goal = hasOlder ? originalGoal(first, boundedRows) : "";
   const entries = curateProjectedActivityEntries(
-    boundedRows.map((row) => row.item),
+    (goal ? boundedRows.slice(-(HANDOFF_TAIL_LIMIT - 1)) : boundedRows).map((row) => row.item),
     {
       maxItems: 0,
       labelAssistantMessages: true,
@@ -139,10 +157,17 @@ export function buildProviderSwitchHandoff(input: {
     cwd: input.cwd,
   }).length;
   const bodyBudget = Math.max(0, budgetChars - wrapperOverhead);
+  const available = Math.min(2000, Math.floor(bodyBudget / 3));
+  const original =
+    goal && available >= 32
+      ? "[User] " +
+        (goal.length <= available ? goal : goal.slice(0, available - 12) + " [truncated]") +
+        "\n"
+      : "";
 
   const fitted =
     entries.length > 0
-      ? fitHandoffEntries(entries, bodyBudget, hasOlder)
+      ? fitHandoffEntries(entries, bodyBudget - original.length, hasOlder)
       : { body: HANDOFF_OMITTED_MARKER.trimEnd(), includedItems: 0, charBudgetTruncated: false };
 
   const omittedReasons: string[] = [];
@@ -150,7 +175,7 @@ export function buildProviderSwitchHandoff(input: {
   if (fitted.charBudgetTruncated) omittedReasons.push("char_budget");
 
   const text = wrapHandoffContextText({
-    body: fitted.body,
+    body: original + fitted.body,
     fromProvider: input.fromProvider,
     toProvider: input.toProvider,
     agentTitle: input.agentTitle,
@@ -166,7 +191,7 @@ export function buildProviderSwitchHandoff(input: {
       text,
     },
     summary: {
-      includedItems: fitted.includedItems,
+      includedItems: fitted.includedItems + (original ? 1 : 0),
       truncated: omittedReasons.length > 0,
       charCount: text.length,
       budgetChars,

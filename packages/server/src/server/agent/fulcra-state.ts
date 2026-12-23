@@ -48,6 +48,15 @@ export const StoredInterruptedTurnSchema = z.object({
 export type StoredInterruptedTurn = z.infer<typeof StoredInterruptedTurnSchema>;
 
 export const FulcraFields = {
+  restartDelivery: z
+    .object({
+      id: z.string().uuid(),
+      status: z.enum(["unknown", "delivered"]),
+      startedAt: z.string(),
+      lastUserMessageAt: z.string().nullable(),
+      interruptedTurn: StoredInterruptedTurnSchema.nullable(),
+    })
+    .optional(),
   costRecords: SessionCostRecordsSchema.optional(),
   finishNotice: FinishNoticeSchema.optional(),
   previousFinishNotices: z.array(FinishNoticeSchema).optional(),

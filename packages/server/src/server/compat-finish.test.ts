@@ -47,6 +47,24 @@ it("requires the rollout switch and excludes a relay-off sandbox", () => {
   vi.stubEnv("PASEO_RELAY_ENABLED", "false");
   expect(subscriberFor(sender, "new")).toBeNull();
 });
+
+it("audit 02 remote results wake only for an identified forwarded result line", async () => {
+  const { holdForwardedFinish } = await import("./compat-finish.js");
+  expect(
+    holdForwardedFinish("finished", "info\n<agent-response>\nDONE result\n</agent-response>"),
+  ).toBe(false);
+  expect(
+    holdForwardedFinish("finished", "DONE title\n<agent-response>\nFYI\n</agent-response>"),
+  ).toBe(true);
+  expect(holdForwardedFinish("finished", "WAITING")).toBe(true);
+  expect(
+    holdForwardedFinish(
+      "finished",
+      "[notice forwarded from host source, session worker] finished\nDONE complete",
+    ),
+  ).toBe(false);
+  expect(holdForwardedFinish("errored", "network")).toBe(false);
+});
 it.each(["wrong server", "stale line", "no route", "archived", "wrong parent"])(
   "blocks %s before sending",
   async (kind) => {

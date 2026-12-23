@@ -52,6 +52,6 @@ export function describeAgentMessage(admission: Admission): string {
  */
 export function describeSubscribedUpdates(callerCanSteer: boolean): string {
   return callerCanSteer
-    ? "Do not poll for status; continue with other work or end your turn until updates arrive."
-    : "Updates reach you when your current turn ends, not before. If you need one sooner, use get_agent_status or get_agent_activity.";
+    ? "Do not poll for status. You can continue other work."
+    : "Queued updates wait until your current turn ends. Some results can stay in the inbox.";
 }

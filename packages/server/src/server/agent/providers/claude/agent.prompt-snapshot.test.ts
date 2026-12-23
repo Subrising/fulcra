@@ -319,6 +319,25 @@ describe("Claude prompt snapshot on resume", () => {
     });
   });
 
+  test.each(["Original rule", "Current rule"])(
+    "audit 08 a migrated Claude handle keeps its conversation and current instructions (%s)",
+    async (rule) => {
+      const harness = createHarness();
+      const first = await createAndRun(harness, { daemon: "Original rule" });
+      const legacy = { ...first, metadata: { ...first.metadata } };
+      delete legacy.metadata.claudePromptSnapshot;
+      const next = await resumeAndRun(harness, legacy, { daemon: rule });
+      expect(harness.launches[1]?.resume).toBe(first.sessionId);
+      expect(launchPrompts(harness)).toEqual([kept("Original rule"), rerendered(rule)]);
+      expect(next.metadata?.claudePromptSnapshot).toMatchObject({
+        sessionId: first.sessionId,
+        detached: true,
+      });
+      expect(next.sessionId).toBe(first.sessionId);
+      expect(first.metadata?.claudePromptSnapshot).toBeDefined();
+    },
+  );
+
   test("a handle without a receipt does not trust Claude Code's record", async () => {
     const harness = createHarness();
     // Sessions saved before the receipt existed, and imported Claude conversations.

@@ -42,7 +42,8 @@ export interface SelfModeChange {
 export interface CreateAgentCallerPolicyInput {
   callerAgentId?: string;
   serverId?: string;
-  agentManager: Pick<AgentManager, "getAgent" | "effectiveOptionsFor">;
+  agentManager: Pick<AgentManager, "getAgent" | "effectiveOptionsFor"> &
+    Partial<Pick<AgentManager, "mayWriteToolLabel">>;
   agentStorage: Pick<AgentStorage, "get">;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "classifyMode">;
 }
@@ -199,7 +200,14 @@ export function createAgentCallerPolicy(input: CreateAgentCallerPolicyInput): Ag
 
   function assertMutableLabels(labels: Record<string, string> | undefined): void {
     if (!labels) return;
-    const reserved = Object.keys(labels).filter(isReservedAgentLabel);
+    const reserved = Object.keys(labels).filter(
+      (key) =>
+        isReservedAgentLabel(key) ||
+        !(
+          agentManager.mayWriteToolLabel?.(callerAddress.agentId, key) ??
+          !["fulcra.mcp", "fulcra.mcp.groups"].includes(key)
+        ),
+    );
     if (reserved.length > 0) {
       throw new PaseoToolInputError(
         `Agent callers cannot write reserved Paseo labels: ${reserved.join(", ")}`,

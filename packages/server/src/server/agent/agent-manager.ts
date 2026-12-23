@@ -18,7 +18,7 @@ import { TimelineProjection } from "./timeline-projection.js";
 import { lastAssistantMessageText } from "./assistant-message.js";
 import { fingerprintLimitResumeBinding } from "../limit-resume/binding.js";
 import { hasLegacyJournal, readLegacyJournal } from "./timeline/legacy-journal.js";
-import type { WorkAcceptanceStore } from "./work-acceptance.js";
+import { isStopHookPrompt, type WorkAcceptanceStore } from "./work-acceptance.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import { applyRecordPatch } from "../record-patch.js";
@@ -169,7 +169,11 @@ import {
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
-import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
+import {
+  isPaseoToolPolicyEnabled,
+  sessionToolPolicy,
+  matchesInjectionLabels,
+} from "./paseo-tool-policy.js";
 import {
   ProviderSubagentStore,
   type ProviderSubagentDescriptor,
@@ -675,6 +679,7 @@ export interface AgentManagerOptions {
   mcpTokenRegistry?: AgentMcpTokenRegistry;
   pluginSessions?: PluginSessionsRuntime;
   paseoToolsEnabled?: boolean;
+  mcpInjectLabels?: Record<string, string>;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
@@ -1382,6 +1387,10 @@ const PROVIDER_AVAILABILITY_ERROR_TTL_MS = 10_000;
 export class AgentManager {
   private readonly accountLaunch?: AgentManagerOptions["accountLaunch"];
   readonly workAcceptance?: WorkAcceptanceStore;
+  private readonly workTurns = new WeakMap<
+    ActiveManagedAgent,
+    { stopHook: boolean; toolAction: boolean; turnId?: string }
+  >();
   private readonly startAdmission?: () => Promise<void>;
   private readonly pluginLifecycle: PluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
@@ -1536,6 +1545,7 @@ export class AgentManager {
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
   private readonly paseoToolPolicies = new Map<string, ProviderPaseoToolsPolicy | undefined>();
+  private readonly mcpInjectLabels: Readonly<Record<string, string>>;
   private readonly resolvePaseoToolPolicy: (
     provider: AgentProvider,
   ) => ProviderPaseoToolsPolicy | undefined;
@@ -1567,6 +1577,7 @@ export class AgentManager {
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
     this.configurePaseoTools(options);
+    this.mcpInjectLabels = Object.freeze({ ...options.mcpInjectLabels });
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
@@ -1741,6 +1752,22 @@ export class AgentManager {
 
   isPaseoToolsEnabled(): boolean {
     return this.paseoToolsEnabled;
+  }
+
+  mayWriteToolLabel(id: string, key: string): boolean {
+    if (
+      !Object.hasOwn(this.mcpInjectLabels, key) &&
+      key !== "fulcra.mcp" &&
+      key !== "fulcra.mcp.groups"
+    )
+      return true;
+    const labels = this.agents.get(id)?.labels;
+    return (
+      !!labels &&
+      matchesInjectionLabels(labels, this.mcpInjectLabels) &&
+      (Object.keys(this.mcpInjectLabels).length > 0 ||
+        ["on", "lead"].includes(labels["fulcra.mcp"] ?? ""))
+    );
   }
 
   setPaseoToolCatalogFactory(factory: PaseoToolCatalogFactory | null): void {
@@ -2749,7 +2776,7 @@ export class AgentManager {
     else await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
-      { env: options?.env },
+      { env: options?.env, labels: options?.labels },
     );
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -2881,7 +2908,7 @@ export class AgentManager {
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
-      { purpose, env: launchEnv },
+      { purpose, env: launchEnv, labels: agentEntityData(record ?? options).labels },
     );
     const client = this.requireClient(handle.provider);
     await this.requireProviderAvailableForSession(handle.provider, {
@@ -2986,7 +3013,7 @@ export class AgentManager {
         provider: input.provider,
         cwd: input.cwd,
       },
-      { resolveDefaultModel: false },
+      { resolveDefaultModel: false, labels: input.labels },
     );
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
@@ -3349,6 +3376,7 @@ export class AgentManager {
         : source.fromProvider;
     const handoff = buildProviderSwitchHandoff({
       rows: activeTail.rows.filter((row) => row.seq < activeHead.activeSegmentStartSeq),
+      firstPrompt: await this.firstHandoffPrompt(scope, activeTail),
       hasOlder: activeTail.hasOlder,
       fromProvider,
       toProvider: input.toProvider,
@@ -3413,6 +3441,14 @@ export class AgentManager {
     return commitResult.row.seq;
   }
 
+  private async firstHandoffPrompt(scope: TimelineScope, page: AgentTimelineFetchResult) {
+    if (!page.hasOlder) return undefined;
+    const { head, rows } = await this.timeline.readPrompts(scope, true);
+    if (head.epoch !== page.epoch || head.retirementCount !== page.retirementCount)
+      return undefined;
+    return rows[0];
+  }
+
   private async buildActiveSwitchHandoff(
     scope: TimelineScope,
     existingLive: ActiveManagedAgent | null,
@@ -3429,6 +3465,7 @@ export class AgentManager {
     });
     return buildProviderSwitchHandoff({
       rows: tail.rows,
+      firstPrompt: await this.firstHandoffPrompt(scope, tail),
       hasOlder: tail.hasOlder,
       fromProvider: source.fromProvider,
       toProvider,
@@ -3474,7 +3511,7 @@ export class AgentManager {
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       targetConfig,
-      { env: source.launchEnv },
+      { env: source.launchEnv, labels: source.labels },
     );
 
     let targetSession: AgentSession | undefined;
@@ -3714,7 +3751,7 @@ export class AgentManager {
     } as AgentSessionConfig;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       refreshConfig,
-      { env: existing.launchEnv },
+      { env: existing.launchEnv, labels: existing.labels },
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -5552,6 +5589,7 @@ export class AgentManager {
     const stored = this.registry ? await this.registry.get(agent.id) : null;
     const handoff = buildProviderSwitchHandoff({
       rows: beforePage.rows,
+      firstPrompt: await this.firstHandoffPrompt(scope, beforePage),
       hasOlder: beforePage.hasOlder,
       fromProvider,
       toProvider: agent.provider,
@@ -5623,6 +5661,7 @@ export class AgentManager {
       this.trackPendingSubmittedPrompt(options, effectivePrompt);
       this.workAcceptance?.assertTurnAllowed(agentId);
       options?.beforeResumeHandoff?.();
+      this.prepareWorkTurn(agent, prompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(options);
@@ -8514,6 +8553,14 @@ export class AgentManager {
     const { agent, options, eventTurnId, terminalDisposition } = params;
     const event = withTurnMetrics(params);
     try {
+      if (
+        event.type === "turn_completed" &&
+        !options?.fromHistory &&
+        terminalDisposition !== "stale"
+      ) {
+        await this.finishWorkTurn(agent, eventTurnId);
+      }
+      this.trackWorkEvent(params);
       await this.dispatchStreamEventByType({ ...params, event });
       if (event.type === "turn_completed" && event.metrics && terminalDisposition !== "stale") {
         await this.timeline.stampTurnMetrics({ agentId: agent.id }, event.metrics, {
@@ -8528,6 +8575,52 @@ export class AgentManager {
       );
     }
     return event;
+  }
+
+  private prepareWorkTurn(agent: ActiveManagedAgent, prompt: AgentPromptInput) {
+    if (this.workAcceptance?.forWorker(agent.id))
+      this.workTurns.set(agent, {
+        stopHook: isStopHookPrompt(submittedPromptText(prompt)),
+        toolAction: false,
+      });
+  }
+
+  private trackWorkEvent({ agent, event, options, eventTurnId }: StreamEventDispatch) {
+    if (options?.fromHistory) return;
+    if (event.type === "timeline") {
+      const turn = this.workTurns.get(agent);
+      if (turn && (!turn.turnId || !eventTurnId || turn.turnId === eventTurnId)) {
+        if (event.item.type === "tool_call") turn.toolAction = true;
+
+        if (event.item.type === "user_message" && isStopHookPrompt(event.item.text))
+          turn.stopHook = true;
+      }
+    } else if (event.type === "turn_started") {
+      if (this.workAcceptance?.forWorker(agent.id)) {
+        const previous = this.workTurns.get(agent);
+        this.workTurns.set(agent, {
+          stopHook: previous?.turnId === undefined && previous?.stopHook === true,
+          toolAction: false,
+          turnId: eventTurnId,
+        });
+      }
+    }
+  }
+
+  private async finishWorkTurn(agent: ActiveManagedAgent, eventTurnId?: string) {
+    const turn = this.workTurns.get(agent);
+    if (!turn || (turn.turnId && turn.turnId !== eventTurnId) || !this.workAcceptance) return;
+    this.workTurns.delete(agent);
+    // Read the projected reply so streamed chunks are interpreted as a single message.
+    const reply = await this.timeline
+      .lastAssistantMessage({ agentId: agent.id }, eventTurnId)
+      .catch(() => null);
+    const job =
+      reply && /^WAITING[ \t]+([a-zA-Z0-9][a-zA-Z0-9._:-]{0,127})$/.exec(reply.trim())?.[1];
+    if (job && this.workAcceptance.forWorker(agent.id)?.state === "RUNNING")
+      this.workAcceptance.declareJob(agent.id, job);
+    if (this.workAcceptance.recordStopRepeat(agent.id, turn))
+      this.logger.warn({ agentId: agent.id }, "Stopped repeated work without a tool action");
   }
 
   private dispatchStreamEventByType(params: StreamEventDispatch): Promise<void> | undefined {
@@ -9623,7 +9716,7 @@ export class AgentManager {
 
   private async prepareSessionConfig(
     config: AgentSessionConfig,
-    options: NormalizeConfigOptions = {},
+    options: NormalizeConfigOptions & { labels?: Record<string, string> } = {},
   ): Promise<PreparedSessionConfig> {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
       env: options.env,
@@ -9631,7 +9724,11 @@ export class AgentManager {
       resolveDefaultModel: options.resolveDefaultModel,
     });
     const paseoToolPolicy = this.paseoToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
+      ? sessionToolPolicy(
+          this.resolvePaseoToolPolicy(storedConfig.provider),
+          options.labels,
+          this.mcpInjectLabels,
+        )
       : { enabled: false };
     const launchConfig = this.applyDaemonAppendSystemPrompt(storedConfig);
     return { storedConfig, launchConfig, paseoToolPolicy };

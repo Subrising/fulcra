@@ -1,9 +1,10 @@
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
+import { randomUUID } from "node:crypto";
 interface Dependencies {
   storage: AgentStorage;
   settings(): { enabled: boolean; prompt: string };
   eligible(record: StoredAgentRecord): Promise<boolean>;
-  dispatch(agentId: string, prompt: string): Promise<unknown>;
+  dispatch(agentId: string, prompt: string, attempt: string): Promise<unknown>;
   report(agentId: string, error: unknown): void;
 }
 export function createRestartRecovery(deps: Dependencies) {
@@ -28,14 +29,16 @@ export function createRestartRecovery(deps: Dependencies) {
     const record = await deps.storage.get(agentId);
     if (!record?.resumeOnStartup || record.archivedAt) return;
     const marker = record.interruptedTurn;
-    await deps.storage.upsert({
-      ...record,
-      resumeOnStartup: false,
-      ...(marker ? { interruptedTurn: null } : {}),
-    });
-    if (marker && marker.lastUserMessageAt !== (record.lastUserMessageAt ?? null)) return;
-    if (!deps.settings().enabled || !(await eligible(record))) return;
-    await deps.dispatch(agentId, deps.settings().prompt);
+    const eligibleNow =
+      (!marker || marker.lastUserMessageAt === (record.lastUserMessageAt ?? null)) &&
+      deps.settings().enabled &&
+      (await eligible(record));
+    const attempt = randomUUID();
+    if (!(await deps.storage.claimRestart(record, attempt, eligibleNow && deps.settings().enabled)))
+      return;
+    const result = await deps.dispatch(agentId, deps.settings().prompt, attempt);
+    if (result === "queued") return;
+    await deps.storage.recordRestartDelivered(agentId, attempt);
   }
   return {
     /** Choose candidates before anything else reads or repairs persisted running status. */
@@ -48,6 +51,10 @@ export function createRestartRecovery(deps: Dependencies) {
           record.interruptedTurn.lastUserMessageAt === (record.lastUserMessageAt ?? null);
         const pending =
           deps.settings().enabled &&
+          !(
+            record.restartDelivery?.status === "unknown" &&
+            record.restartDelivery.lastUserMessageAt === (record.lastUserMessageAt ?? null)
+          ) &&
           (record.resumeOnStartup === true || record.lastStatus === "running" || !!interrupted) &&
           (await eligible(record));
         const lastStatus =

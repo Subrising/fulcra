@@ -9,6 +9,109 @@ import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { readPersistedConfig } from "../../persisted-config.js";
 import { createRestartRecovery } from "./index.js";
 
+test("audit 24 a newer user message during the eligibility check cancels the old resume", async () => {
+  const root = await mkdtemp(join(tmpdir(), "newer-message-"));
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    const now = "2026-12-01T00:00:00Z",
+      later = "2026-12-01T00:01:00Z";
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id: "worker",
+        lastStatus: "running",
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+        lastUserMessageAt: now,
+      }),
+    );
+    let prepared = false,
+      calls = 0;
+    const recovery = createRestartRecovery({
+      storage,
+      settings: () => ({ enabled: true, prompt: "resume" }),
+      eligible: async (r) => {
+        if (prepared) await storage.upsert({ ...r, lastUserMessageAt: later });
+        return true;
+      },
+      dispatch: async () => {
+        calls++;
+      },
+      report: () => {},
+    });
+    await recovery.prepareStartup();
+    prepared = true;
+    recovery.resumePending();
+    await recovery.waitForResume("worker", new AbortController().signal);
+    expect((await storage.get("worker"))?.lastUserMessageAt).toBe(later);
+    expect(calls).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.each([false, true])(
+  "audit 24 preserve uncertain restart delivery across another boot (success %s)",
+  async (success) => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-"));
+    const logger = createTestLogger();
+    try {
+      const storage = new AgentStorage(root, logger);
+      const now = new Date().toISOString();
+      const id = "worker";
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id,
+          lastStatus: "closed",
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+          lastUserMessageAt: now,
+          interruptedTurn: {
+            previousStatus: "running",
+            detectedAt: now,
+            bootId: null,
+            lastUserMessageAt: now,
+          },
+        }),
+      );
+      let calls = 0;
+      let reports = 0;
+      const boot = async (store: AgentStorage) => {
+        const recovery = createRestartRecovery({
+          storage: store,
+          settings: () => ({ enabled: true, prompt: "resume" }),
+          eligible: async () => true,
+          dispatch: async () => {
+            calls++;
+            if (!success) throw new Error("reply lost");
+          },
+          report: () => {
+            reports++;
+          },
+        });
+        await recovery.prepareStartup();
+        recovery.resumePending();
+        await recovery.waitForResume(id, new AbortController().signal);
+      };
+      await boot(storage);
+      const reopened = new AgentStorage(root, logger);
+      const after = await reopened.get(id);
+      expect(calls).toBe(1);
+      expect(reports).toBe(success ? 0 : 1);
+      if (success) expect(after?.restartDelivery?.status).toBe("delivered");
+      else
+        expect(after?.restartDelivery).toMatchObject({ status: "unknown", lastUserMessageAt: now });
+      await boot(reopened);
+      expect(calls).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("recovery saves intent before normalization, clears before dispatch, and resumes each agent independently", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
   try {

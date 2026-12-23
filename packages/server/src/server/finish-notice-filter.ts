@@ -3,6 +3,10 @@
 
 const RESULT_LINE = /^[ \t]*(?:\*\*|__|`)?(?:DONE|BLOCKED|DECISION|QUESTION|RISK)\b/m;
 
+export function wakesOwningLead(message: string | null | undefined): boolean {
+  return !!message && /^[ \t]*(?:\*\*|__|`)?(?:DONE|BLOCKED|DECISION)\b/m.test(message);
+}
+
 /** Whether a finished turn with this final message wakes the lead. An unreadable message (null) is sent. */
 export function finishNoticeWanted(lastMessage: string | null | undefined): boolean {
   if (lastMessage === null || lastMessage === undefined) return true;

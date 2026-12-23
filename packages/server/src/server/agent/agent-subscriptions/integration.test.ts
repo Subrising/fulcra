@@ -137,6 +137,12 @@ class ControllableSession implements AgentSession {
     return { status: "accepted" };
   };
 
+  failNetwork(): void {
+    const turnId = this.activeTurnId!;
+    this.activeTurnId = null;
+    this.push({ type: "turn_failed", provider: this.provider, turnId, error: "ECONNRESET" });
+  }
+
   completeTurn(reply: string, turnId = this.activeTurnId): void {
     if (!turnId || this.activeTurnId !== turnId) return;
     this.activeTurnId = null;
@@ -206,6 +212,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       canSteer?: boolean;
       manualTimers?: boolean;
       testWorkerNotices?: boolean;
+      ownsWorker?: boolean;
       waitForResume?: (agentId: string) => Promise<void>;
       onTurnStart?: (
         agentId: string,
@@ -340,6 +347,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
     const recordDelivery = vi.fn(async () => {});
     const subscriptions = createAgentSubscriptions({
       ...(options.testWorkerNotices ? { isLead: async () => true, recordDelivery } : {}),
+      ownsWorker: async () => options.ownsWorker === true,
       store,
       messages: () => delivery,
       callerIsActive: async (agentId) => !(await storage.get(agentId))?.archivedAt,
@@ -526,6 +534,91 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
       expect(queue.items[0]?.text).toContain("could not read");
       expect(parent.session.turns).toHaveLength(0);
       expect(daemon.recordDelivery).not.toHaveBeenCalled();
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test("audit 06 an unsubscribed worker network stop reaches only its owning lead once", async () => {
+    const home = await mkdtemp(join(tmpdir(), "fallback-notice-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { testWorkerNotices: true });
+    try {
+      const lead = await daemon.createAgent("Lead");
+      const worker = await daemon.createAgent("Worker");
+      const record = (await daemon.storage.get(worker.id))!;
+      await daemon.storage.upsert({ ...record, labels: { "fulcra.reports-to": lead.id } });
+      const { networkReporter } = await import("../../limit-resume/network.js");
+      const report = networkReporter({
+        storage: daemon.storage,
+        subscriptions: daemon.subscriptions,
+        serverId: "origin",
+        delivery: () => daemon.delivery,
+        logger: createTestLogger(),
+      });
+      await report(worker.id, "stop-1", "failed");
+      await until(() => lead.session.turns.length === 1);
+      await report(worker.id, "stop-1", "failed");
+      expect(lead.session.turns[0]!.prompt).toContain("network");
+      expect(daemon.notificationsReceived(lead.session)).toBe(1);
+      expect(worker.session.turns).toHaveLength(0);
+    } finally {
+      await daemon.close();
+    }
+  });
+
+  test.each(["DONE", "BLOCKED", "DECISION", "network"])(
+    "audit 02 and 06 an idle owning lead wakes once for %s",
+    async (status) => {
+      const home = await mkdtemp(join(tmpdir(), "owner-notice-"));
+      homes.push(home);
+      const daemon = await openIntegratedDaemon(home, {
+        testWorkerNotices: true,
+        ownsWorker: true,
+      });
+      try {
+        const lead = await daemon.createAgent("Lead");
+        const worker = await daemon.createAgent("Worker");
+        await daemon.subscribeAndPrompt(lead.id, worker.id, "task");
+        await until(() => worker.session.turns.length === 1);
+        const queued = nextNotice(daemon, lead.id);
+        if (status === "network") worker.session.failNetwork();
+        else worker.session.completeTurn("summary\n**" + status + "** fixture");
+        await queued;
+        expect((await daemon.delivery.list(lead.id)).held).not.toBe(true);
+        await until(() => lead.session.turns.length === 1);
+        expect(lead.session.turns[0]!.prompt).toContain(
+          status === "network" ? "ECONNRESET" : status,
+        );
+        expect(worker.session.turns).toHaveLength(1);
+        expect(lead.session.turns).toHaveLength(1);
+      } finally {
+        await daemon.close();
+      }
+    },
+  );
+
+  test("audit 02 an unrelated idle subscriber holds a result until the next human prompt", async () => {
+    const home = await mkdtemp(join(tmpdir(), "idle-notice-"));
+    homes.push(home);
+    const daemon = await openIntegratedDaemon(home, { testWorkerNotices: true });
+    try {
+      const lead = await daemon.createAgent("Lead");
+      const worker = await daemon.createAgent("Worker");
+      await daemon.subscribeAndPrompt(lead.id, worker.id, "task");
+      await until(() => worker.session.turns.length === 1);
+      const queued = nextNotice(daemon, lead.id);
+      worker.session.completeTurn("DONE fixture result");
+      await queued;
+      const inbox = await daemon.delivery.list(lead.id);
+      expect(inbox.held).toBe(true);
+      expect(inbox.items).toHaveLength(1);
+      expect(lead.session.turns).toHaveLength(0);
+      await daemon.sendHumanPrompt(lead.id, "read results");
+      await until(() => daemon.recordDelivery.mock.calls.length === 1);
+      expect(
+        lead.session.turns.filter((t) => t.prompt.includes("DONE fixture result")),
+      ).toHaveLength(1);
     } finally {
       await daemon.close();
     }
