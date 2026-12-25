@@ -213,9 +213,11 @@ core-fixes	A	221	0	plugins/fulcra-inbox/shared/for-you/card.mjs
 core-fixes	A	146	0	plugins/fulcra-inbox/shared/for-you/card.test.mjs
 core-fixes	A	124	0	plugins/fulcra-inbox/shared/for-you/rpc.ts
 core-fixes	A	45	0	plugins/fulcra-inbox/shared/rpc-contract.ts
-core-fixes	A	101	0	plugins/fulcra-leads/index.client.tsx
+core-fixes	A	119	0	plugins/fulcra-leads/index.client.tsx
 core-fixes	A	6	0	plugins/fulcra-leads/index.server.ts
 core-fixes	A	1	0	plugins/fulcra-leads/paseo-plugin.json
+core-fixes	A	24	0	plugins/fulcra-leads/shared/order.test.ts
+core-fixes	A	19	0	plugins/fulcra-leads/shared/order.ts
 desktop-runtime	M	93	2	packages/app/e2e/browser/new-workspace-dictation-submit.spec.ts
 desktop-runtime	M	25	0	packages/app/src/dictation/dictation-stream-sender.test.ts
 desktop-runtime	M	5	8	packages/app/src/dictation/dictation-stream-sender.ts

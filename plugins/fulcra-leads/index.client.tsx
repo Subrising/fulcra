@@ -1,5 +1,5 @@
 import { Pressable, Text, View } from "react-native";
-import { useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   useAgent,
   useAgents,
@@ -7,6 +7,8 @@ import {
   type PluginClientContext,
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { compareLeads, leadTitle } from "./shared/order.js";
 
 const roles = new Set(["lead", "owner", "planning", "orchestration", "prime"]);
 export function isLead(labels: Readonly<Record<string, string>>) {
@@ -19,34 +21,40 @@ type Layout = PluginSidebarViewProps & { detailed?: boolean };
 
 function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
   const agent = useAgent(reference);
-  if (!agent) return null;
   const active = view.active.agent?.key === reference.key;
   const colors = view.theme.colors;
-  const title =
-    agent.title?.trim() ||
-    (agent.labels["fulcra.seat"] === "main-assistant" ? "Main assistant" : "Lead");
+  const { navigation } = view;
+  const open = useCallback(() => navigation.openAgent(reference), [navigation, reference]);
+  const state = useMemo(() => ({ selected: active }), [active]);
+  const styles = useMemo(
+    () =>
+      ({
+        row: {
+          minHeight: 48,
+          paddingVertical: 6,
+          paddingHorizontal: 12,
+          justifyContent: "center",
+          backgroundColor: active ? colors.surface2 : undefined,
+          borderRadius: 10,
+        },
+        title: { color: active ? colors.accent : colors.foreground, fontSize: 15, lineHeight: 21 },
+        status: { color: colors.foregroundMuted, fontSize: 13, lineHeight: 18 },
+      }) as const,
+    [active, colors],
+  );
+  if (!agent) return null;
+  const title = leadTitle(agent);
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={title}
-      accessibilityState={{ selected: active }}
-      onPress={() => view.navigation.openAgent(reference)}
-      style={{
-        minHeight: 48,
-        paddingVertical: 6,
-        paddingHorizontal: 12,
-        justifyContent: "center",
-        backgroundColor: active ? colors.surface2 : undefined,
-        borderRadius: 10,
-      }}
+      accessibilityState={state}
+      onPress={open}
+      style={styles.row}
     >
-      <Text
-        style={{ color: active ? colors.accent : colors.foreground, fontSize: 15, lineHeight: 21 }}
-      >
-        {title}
-      </Text>
+      <Text style={styles.title}>{title}</Text>
       {view.detailed ? (
-        <Text style={{ color: colors.foregroundMuted, fontSize: 13, lineHeight: 18 }}>
+        <Text style={styles.status}>
           {agent.requiresAttention ? "Needs attention" : agent.status}
         </Text>
       ) : null}
@@ -54,31 +62,41 @@ function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
   );
 }
 
+const listStyle = { paddingHorizontal: 8 } as const;
+const headerStyle = {
+  minHeight: 48,
+  paddingHorizontal: 8,
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 8,
+} as const;
+
 export function Leads(view: Layout) {
   const refs = useAgents({
     where: (agent) => !agent.background && isLead(agent.labels),
-    orderBy: ["lastActivityAt", "desc"],
+    orderBy: compareLeads,
   });
   const [open, setOpen] = useState(true);
+  const toggle = useCallback(() => setOpen((value) => !value), []);
+  const state = useMemo(() => ({ expanded: open }), [open]);
+  const muted = view.theme.colors.foregroundMuted;
+  const size = view.theme.fontSize?.sm ?? 12;
+  // The look of the app's own section titles (Plugins, Workspaces).
+  const titleStyle = useMemo(
+    () => ({ color: muted, fontSize: size, fontWeight: "normal" as const, lineHeight: 16 }),
+    [muted, size],
+  );
   if (!refs.length) return null;
   return (
-    <View testID="fulcra-leads" accessibilityLabel="Leads" style={{ paddingHorizontal: 8 }}>
+    <View testID="fulcra-leads" accessibilityLabel="Leads" style={listStyle}>
       <Pressable
         accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        onPress={() => setOpen(!open)}
-        style={{
-          minHeight: 48,
-          paddingHorizontal: 12,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-        }}
+        accessibilityState={state}
+        onPress={toggle}
+        style={headerStyle}
       >
-        <Text style={{ color: view.theme.colors.foreground, fontSize: 16, fontWeight: "600" }}>
-          Leads ({refs.length})
-        </Text>
-        <Text style={{ color: view.theme.colors.foregroundMuted }}>{open ? "Hide" : "Show"}</Text>
+        <Text style={titleStyle}>Leads ({refs.length})</Text>
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={muted} />
       </Pressable>
       {open &&
         refs.map((reference) => <Lead key={reference.key} reference={reference} view={view} />)}
