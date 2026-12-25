@@ -85,7 +85,7 @@ describe("buildConnectedClientsSnapshot", () => {
     expect(snapshot.sessions[1]).toMatchObject({
       principalId: "hub:dmn_1",
       clientType: "hub",
-      name: "Paseo Hub",
+      name: "Fulcra Hub",
       transport: "hub",
       permissions: ["hub.execute", "workspace.read"],
     });

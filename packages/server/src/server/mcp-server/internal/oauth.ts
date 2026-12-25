@@ -17,7 +17,7 @@ const MAX_CLIENT_ID_LENGTH = 8_192;
 const DEFAULT_CLIENT_NAME = "MCP client";
 const CODE_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const CODE_VERIFIER_PATTERN = /^[A-Za-z0-9\-._~]{43,128}$/;
-const RESOURCE_NAME = "Paseo";
+const RESOURCE_NAME = "Fulcra";
 
 export interface OAuthUrls {
   /** Origin of the authorization server, without a trailing slash. */

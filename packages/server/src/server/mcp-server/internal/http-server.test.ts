@@ -283,7 +283,7 @@ describe("MCP Server routes", () => {
     expect(missing.headers.get("www-authenticate")).toBe(
       `Bearer resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`,
     );
-    expect(await missing.json()).toMatchObject({ error_description: "Sign in to Paseo first." });
+    expect(await missing.json()).toMatchObject({ error_description: "Sign in to Fulcra first." });
 
     const refused = await fetch(`${base}/mcp`, { method: "POST", headers: bearer(token.token) });
     expect(refused.status).toBe(401);
@@ -330,7 +330,7 @@ describe("MCP Server routes", () => {
       resource: `${ORIGIN}/mcp`,
       authorization_servers: [ORIGIN],
       bearer_methods_supported: ["header"],
-      resource_name: "Paseo",
+      resource_name: "Fulcra",
     });
     const resourceForPath = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`);
     expect(await resourceForPath.json()).toMatchObject({ resource: `${ORIGIN}/mcp` });

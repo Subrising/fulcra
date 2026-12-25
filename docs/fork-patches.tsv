@@ -30,11 +30,17 @@ accounts	A	1	0	packages/server/src/server/limit-resume/parse-reset.ts
 accounts	A	849	0	packages/server/src/server/limit-resume/service.test.ts
 accounts	A	36	0	packages/server/src/server/limit-resume/service.ts
 accounts	A	141	0	packages/server/src/server/limit-resume/start.ts
+accounts	M	2	2	packages/server/src/server/mcp-server/internal/http-server.test.ts
 accounts	M	5	5	packages/server/src/server/mcp-server/internal/http-server.ts
 accounts	M	1	1	packages/server/src/server/mcp-server/internal/oauth.ts
 admission	M	30	0	packages/cli/src/commands/agent/archive.test.ts
 admission	M	2	0	packages/server/src/server/authorization/operation-permissions.ts
 branding	A	118	0	docs/fulcra-upgrade.md
+branding	A	0	0	packages/app/.vitest-attachments/0acc204fb3c1e96bea6a560efd4984147c64eeb9.png
+branding	A	0	0	packages/app/.vitest-attachments/732503044a1d1322f7d49ebc330abf63b96ea801.png
+branding	A	0	0	packages/app/.vitest-attachments/8301cff3d981e097f899cc7794e6c2da10c8b6c7.png
+branding	A	0	0	packages/app/.vitest-attachments/a5337ed5d8f9276bdbe962707923a95f88dc746f.png
+branding	A	0	0	packages/app/.vitest-attachments/c07e543352c7167afc72ceab3ee9d99e76b1a081.png
 branding	M	31	26	packages/app/app.config.js
 branding	M	34	11	packages/app/app.config.test.ts
 branding	M	0	0	packages/app/assets/images/favicon-dark-running.png
@@ -147,6 +153,7 @@ core-fixes	A	127	0	packages/server/src/server/compat-finish.test.ts
 core-fixes	A	157	0	packages/server/src/server/compat-finish.ts
 core-fixes	A	289	0	packages/server/src/server/compat-send-route.test.ts
 core-fixes	A	273	0	packages/server/src/server/compat-send-route.ts
+core-fixes	M	1	1	packages/server/src/server/connected-clients.test.ts
 core-fixes	M	1	1	packages/server/src/server/connected-clients.ts
 core-fixes	A	110	0	packages/server/src/server/fulcra-migration.test.ts
 core-fixes	A	411	0	packages/server/src/server/host-memory-guard.test.ts
@@ -267,6 +274,8 @@ features	M	58	7	packages/app/src/agent-stream/presentation.ts
 features	A	184	0	packages/app/src/agent-stream/quiet.ts
 features	M	16	1	packages/app/src/agent-stream/turn-collapse/model.ts
 features	M	205	10	packages/app/src/agent-stream/view.tsx
+features	M	8	36	packages/app/src/components/icons/paseo-logo.test.ts
+features	M	14	26	packages/app/src/components/icons/paseo-logo.tsx
 features	M	11	4	packages/app/src/components/left-sidebar.tsx
 features	M	3	1	packages/app/src/components/sidebar/phone/internal/more-sheet.tsx
 features	M	1	1	packages/app/src/composer/actions.ts
@@ -277,7 +286,9 @@ features	M	1	1	packages/app/src/diagnostics/app-diagnostic-report.ts
 features	M	1	1	packages/app/src/hooks/use-agent-autocomplete.ts
 features	M	29	0	packages/app/src/hooks/use-settings/storage.test.ts
 features	M	9	0	packages/app/src/hooks/use-settings/storage.ts
+features	M	3	3	packages/app/src/mcp-server/connect-apps.test.ts
 features	M	1	1	packages/app/src/mcp-server/connect-apps.ts
+features	M	1	1	packages/app/src/screens/workspace/workspace-route-state.test.ts
 features	M	1	1	packages/app/src/screens/workspace/workspace-route-state.ts
 features	M	12	0	packages/app/src/types/stream.ts
 image-retention	M	18	3	packages/server/src/server/agent/providers/provider-image-output.ts
@@ -324,6 +335,7 @@ pairing	A	72	0	packages/server/src/server/websocket/existing-device.test.ts
 pairing	A	175	0	packages/server/src/server/websocket/existing-device.ts
 pairing	M	190	1	packages/server/src/server/websocket/secure-relay-ingress.test.ts
 pairing	M	200	32	packages/server/src/server/websocket/secure-relay-ingress.ts
+plugin-host	M	5	5	packages/app/src/plugins/gallery/plugin-sidebar.test.tsx
 plugin-host	M	2	2	packages/app/src/plugins/gallery/plugin-sidebar.tsx
 plugin-host	M	8	0	packages/app/src/plugins/sidebar-items/index.tsx
 plugin-host	M	14	0	packages/app/src/plugins/sidebar-view/index.tsx

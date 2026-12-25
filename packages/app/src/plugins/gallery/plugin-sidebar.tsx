@@ -104,14 +104,14 @@ function buildDetailRows({
     rows.push({
       key: "compat",
       label: t("settings.plugins.gallery.details.compatibility"),
-      value: `Paseo ${compatibility}`,
+      value: `Fulcra ${compatibility}`,
       mono: true,
     });
   if (appCompatibility)
     rows.push({
       key: "compat-app",
       label: t("settings.plugins.gallery.details.appCompatibility"),
-      value: `Paseo ${appCompatibility}`,
+      value: `Fulcra ${appCompatibility}`,
       mono: true,
     });
   if (listing?.license)
