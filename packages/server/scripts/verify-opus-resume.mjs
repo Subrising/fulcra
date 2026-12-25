@@ -1,10 +1,11 @@
 // Offline macOS check. Only the loopback receiver sees the request. Never print request data.
 import { createServer } from "node:http";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import {
+  access,
   copyFile,
   lstat,
   mkdir,
@@ -13,11 +14,14 @@ import {
   readdir,
   realpath,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
+import { constants } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 const script = fileURLToPath(import.meta.url);
 const opus = /^claude-opus-5-6(?:-\d{8})?(?:\[1m\])?$/i;
@@ -37,7 +41,10 @@ export function priorBlocks(rows) {
     .flatMap((r) => blocks(r.message));
 }
 export function assessRequest(body, expected, nonce) {
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  // The CLI can add "system" messages after the prompt. The prompt is the last message that is not one.
+  const messages = Array.isArray(body?.messages)
+    ? body.messages.filter((m) => m?.role !== "system")
+    : [];
   const last = messages.at(-1);
   const sent = messages.slice(0, -1).flatMap(blocks);
   let matched = 0;
@@ -59,8 +66,8 @@ export function assessRequest(body, expected, nonce) {
 }
 
 async function regular(file) {
-  const stat = await lstat(file);
-  check(stat.isFile() && stat.nlink === 1 && stat.size < 128 * 1024 * 1024);
+  const info = await lstat(file);
+  check(info.isFile() && info.nlink === 1 && info.size < 128 * 1024 * 1024);
   return readFile(file, "utf8");
 }
 async function findRecord(home, id) {
@@ -110,7 +117,9 @@ function selectLaunch(selected, cfg, id) {
 
 // This process has a private home, no credentials and no access to real projects.
 async function child(server, port) {
+  const binary = process.env.CLAUDE_BIN;
   check(process.platform === "darwin" && /^\d+$/.test(port) && process.env.HOME === process.cwd());
+  check(binary);
   const { sessionId, nonce, ...config } = JSON.parse(await regular("launch.json"));
   const req = createRequire(path.join(server, "package.json"));
   const load = (file) =>
@@ -122,24 +131,12 @@ async function child(server, port) {
   const project = claudeProjectDirSync(process.cwd(), { configDir: process.env.CLAUDE_CONFIG_DIR });
   await mkdir(project, { recursive: true, mode: 0o700 });
   await copyFile("copy.jsonl", path.join(project, sessionId + ".jsonl"));
-  const binary = path.join(
-    path.dirname(
-      req.resolve("@anthropic-ai/claude-agent-sdk-darwin-" + process.arch + "/package.json"),
-    ),
-    "claude",
-  );
   const logger = req("pino")({ level: "silent" });
   const { query } = await import(pathToFileURL(req.resolve("@anthropic-ai/claude-agent-sdk")).href);
   const client = new ClaudeAgentClient({
     logger,
     resolveBinary: async () => binary,
-    resolveVersion: async () =>
-      JSON.parse(
-        await readFile(
-          path.join(path.dirname(req.resolve("@anthropic-ai/claude-agent-sdk")), "package.json"),
-          "utf8",
-        ),
-      ).claudeCodeVersion,
+    resolveVersion: async () => claudeVersion(binary),
     queryFactory: (input) => {
       check(input.options.resume === sessionId && input.options.systemPrompt?.snapshot === false);
       const options = {
@@ -209,29 +206,90 @@ export async function createReceiver(expected, nonce) {
     },
   };
 }
+// The daemon takes claude from PATH, so the check must run that program and not the one in the SDK.
+export async function findClaude(env = process.env) {
+  const names = env.CLAUDE_BIN
+    ? [env.CLAUDE_BIN]
+    : (env.PATH ?? "")
+        .split(path.delimiter)
+        .filter(Boolean)
+        .map((dir) => path.join(dir, "claude"));
+  for (const name of names) {
+    if (!path.isAbsolute(name)) continue;
+    try {
+      await access(name, constants.X_OK);
+      const real = await realpath(name);
+      if ((await stat(real)).isFile()) return { path: name, real };
+    } catch {
+      // Not here: look at the next folder.
+    }
+  }
+  throw new Error("No claude program on PATH");
+}
+async function claudeVersion(binary) {
+  const { stdout } = await promisify(execFile)(binary, ["--version"], { timeout: 30000 });
+  const version = /^\d+\.\d+\.\d+\S*/.exec(stdout.trim())?.[0];
+  check(version);
+  return version;
+}
+export function sandboxProfile({ port, work, readable, files }) {
+  const q = JSON.stringify;
+  return [
+    "(version 1)",
+    "(allow default)",
+    "(deny network*)",
+    // sandbox-exec takes "localhost" or "*" as the host, not a numeric address.
+    '(allow network-outbound (remote ip "localhost:' + port + '"))',
+    "(deny file-write*)",
+    "(allow file-write* (subpath " + q(work) + ') (literal "/dev/null"))',
+    "(deny file-read-data)",
+    // Node stops without "/", and claude never ends without the time zone data.
+    '(allow file-read-data (literal "/") (subpath "/private/var/db/timezone"))',
+    "(allow file-read-data " +
+      [work, ...readable].map((dir) => "(subpath " + q(dir) + ")").join(" ") +
+      " " +
+      files.map((file) => "(literal " + q(file) + ")").join(" ") +
+      ' (subpath "/opt/homebrew") (subpath "/usr") (subpath "/System") (subpath "/Library") (subpath "/private/etc") (subpath "/dev"))',
+    '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.securityd.xpc") (global-name "com.apple.SecurityServer") (global-name "com.apple.security.agent"))',
+  ].join("\n");
+}
+// The program and all that it starts are one process group. No process of it stays after the check.
+export async function runGroup(command, args, { timeout, ...options }) {
+  const proc = spawn(command, args, { ...options, detached: true });
+  const killGroup = () => {
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      // The group has ended.
+    }
+  };
+  const stop = () => {
+    killGroup();
+    process.exit(2);
+  };
+  const timer = setTimeout(killGroup, timeout);
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.once(signal, stop);
+  try {
+    const [exit] = await once(proc, "exit");
+    return exit;
+  } finally {
+    clearTimeout(timer);
+    killGroup();
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.removeListener(signal, stop);
+  }
+}
 async function receive(expected, nonce, server, root, work) {
   const receiver = await createReceiver(expected, nonce);
   try {
     const { port } = receiver;
-    const q = JSON.stringify;
-    const profile = [
-      "(version 1)",
-      "(allow default)",
-      "(deny network*)",
-      '(allow network-outbound (remote ip "127.0.0.1:' + port + '"))',
-      "(deny file-write*)",
-      "(allow file-write* (subpath " + q(work) + ') (literal "/dev/null"))',
-      "(deny file-read-data)",
-      "(allow file-read-data (subpath " +
-        q(work) +
-        ") (subpath " +
-        q(root) +
-        ") (literal " +
-        q(script) +
-        ') (subpath "/opt/homebrew") (subpath "/usr") (subpath "/System") (subpath "/Library") (subpath "/private/etc") (subpath "/dev"))',
-      '(deny mach-lookup (global-name "com.apple.securityd") (global-name "com.apple.security.agent"))',
-    ].join("\n");
-    const proc = spawn(
+    const claude = await findClaude();
+    const profile = sandboxProfile({
+      port,
+      work,
+      readable: [root],
+      files: [script, claude.path, claude.real],
+    });
+    const exit = await runGroup(
       "/usr/bin/sandbox-exec",
       ["-p", profile, process.execPath, script, "--child", server, port],
       {
@@ -242,6 +300,9 @@ async function receive(expected, nonce, server, root, work) {
           HOME: work,
           USER: "fixture",
           TMPDIR: work,
+          // Without this, claude writes to /tmp/claude-<uid>, which the sandbox refuses.
+          CLAUDE_CODE_TMPDIR: work,
+          CLAUDE_BIN: claude.path,
           PATH: "/opt/homebrew/bin:/usr/bin:/bin",
           CLAUDE_CONFIG_DIR: path.join(work, ".claude"),
           PASEO_HOME: path.join(work, ".paseo"),
@@ -252,7 +313,6 @@ async function receive(expected, nonce, server, root, work) {
         },
       },
     );
-    const [exit] = await once(proc, "close");
     return receiver.result() ?? { pass: false, noRequest: true, exit };
   } finally {
     receiver.close();
