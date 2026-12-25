@@ -1,7 +1,10 @@
 import { LEGACY_CONTROLLER_PLUGIN_ID } from "@getpaseo/protocol/bundled-controller";
 const preferredHosts = new Map<string, string>();
 
-/** Storage key for the chosen workspaces host. Kept on the legacy ID so saved choices survive a configured ID. */
+/**
+ * Key for the workspaces host chosen in this run of the app. It is held in memory only; the saved choice is
+ * `companyHost` in the organization intake preferences. Kept on the legacy ID so a configured ID does not change it.
+ */
 export const WORKSPACES_PREFERENCE_KEY = `${LEGACY_CONTROLLER_PLUGIN_ID}/sidebar/workspaces`;
 
 export function getPreferredPluginContributionHost(contributionId: string): string | null {
