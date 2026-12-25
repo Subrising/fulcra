@@ -134,6 +134,7 @@ import {
   type ExistingWorktree,
 } from "./new-workspace/existing-worktrees";
 import { useNewWorkspaceForm } from "./new-workspace/form";
+import { bySizing } from "@/components/ui/control-geometry";
 import { ImportSessionButton } from "./new-workspace/import-session-button";
 import { useImportSession } from "@/hooks/use-import-session";
 import {
@@ -1850,7 +1851,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
   },
   composerTitleContainer: {
-    marginBottom: theme.spacing[8],
+    // Fulcra: less on touch (upstream 32 everywhere). With 48pt controls a short screen needs the room.
+    marginBottom: bySizing({ touch: theme.spacing[3], pointer: theme.spacing[8] }),
     paddingLeft: theme.spacing[6],
     paddingRight: theme.spacing[4],
   },

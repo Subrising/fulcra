@@ -280,6 +280,11 @@ features	M	8	36	packages/app/src/components/icons/paseo-logo.test.ts
 features	M	14	26	packages/app/src/components/icons/paseo-logo.tsx
 features	M	11	4	packages/app/src/components/left-sidebar.tsx
 features	M	3	1	packages/app/src/components/sidebar/phone/internal/more-sheet.tsx
+features	M	4	2	packages/app/src/components/sidebar/sidebar-metrics.ts
+features	M	12	12	packages/app/src/components/ui/control-geometry.test.ts
+features	M	2	1	packages/app/src/components/ui/control-geometry.ts
+features	M	2	1	packages/app/src/components/ui/control-sizing.ts
+features	M	6	3	packages/app/src/components/ui/floating-control.ts
 features	M	1	1	packages/app/src/composer/actions.ts
 features	M	2	0	packages/app/src/composer/editing-session/index.tsx
 features	M	49	2	packages/app/src/composer/input/input.tsx
@@ -290,6 +295,7 @@ features	M	29	0	packages/app/src/hooks/use-settings/storage.test.ts
 features	M	9	0	packages/app/src/hooks/use-settings/storage.ts
 features	M	3	3	packages/app/src/mcp-server/connect-apps.test.ts
 features	M	1	1	packages/app/src/mcp-server/connect-apps.ts
+features	M	3	1	packages/app/src/screens/new-workspace-screen.tsx
 features	M	1	1	packages/app/src/screens/workspace/workspace-route-state.test.ts
 features	M	1	1	packages/app/src/screens/workspace/workspace-route-state.ts
 features	M	12	0	packages/app/src/types/stream.ts

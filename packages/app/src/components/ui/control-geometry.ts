@@ -99,7 +99,8 @@ export const ICON_BUTTON_SIZES = {
  * The height of a dense toolbar row, such as the composer's. Touch-sized it is one touch target;
  * its controls are disc-sized and centre in it.
  */
-export const TOOLBAR_CONTROL_SIZES = { touch: TOUCH_TARGET, pointer: 28 } satisfies SizingValue;
+// Fulcra: the composer's toolbar keeps upstream's 44, so that a short screen keeps its room.
+export const TOOLBAR_CONTROL_SIZES = { touch: 44, pointer: 28 } satisfies SizingValue;
 export const TOOLBAR_CONTROL_HEIGHT = bySizing(TOOLBAR_CONTROL_SIZES);
 
 /**

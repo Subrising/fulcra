@@ -85,4 +85,5 @@ export function resolveLayoutValue(
 }
 
 /** The smallest touch target, and the size of every touch-sized icon button, row, and bar. */
-export const TOUCH_TARGET = 44;
+// Fulcra: 48, the owner's smallest control. Upstream has 44.
+export const TOUCH_TARGET = 48;

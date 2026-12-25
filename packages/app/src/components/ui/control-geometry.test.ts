@@ -107,19 +107,19 @@ describe("control sizing gate", () => {
     // The unit runtime has no touch primary pointer, which is the desktop that must not change.
     expect(controlSizingForLayout(false)).toBe("pointer");
     expect(controlSizingForLayout(true)).toBe("touch");
-    expect(CONTROL_HEIGHTS.md).toEqual({ xs: 44, md: 32 });
+    expect(CONTROL_HEIGHTS.md).toEqual({ xs: 48, md: 32 });
     expect(CONTROL_HEIGHTS.sm).toEqual({ xs: 32, md: 28 });
     expect(HEADER_CONTROL_HEIGHT).toEqual({ xs: 32, md: 26 });
   });
 
-  it("follows the HIG on touch: a 44pt target, no control under 28pt, larger glyphs", () => {
-    expect(TOUCH_TARGET).toBe(44);
+  it("keeps Fulcra's touch size: a 48pt target, no control under 28pt, larger glyphs", () => {
+    expect(TOUCH_TARGET).toBe(48);
     expect(controlHeightForLayout("md", true)).toBe(TOUCH_TARGET);
     expect(ICON_BUTTON_SIZES.large.touch).toBe(TOUCH_TARGET);
     expect(ICON_BUTTON_SIZES.small.touch).toBe(TOUCH_TARGET);
     // Composer toolbar controls: a full target on touch, unchanged 28 on pointer.
-    expect(TOOLBAR_CONTROL_SIZES).toEqual({ touch: TOUCH_TARGET, pointer: 28 });
-    expect(TOOLBAR_CONTROL_HEIGHT).toEqual({ xs: TOUCH_TARGET, md: 28 });
+    expect(TOOLBAR_CONTROL_SIZES).toEqual({ touch: 44, pointer: 28 });
+    expect(TOOLBAR_CONTROL_HEIGHT).toEqual({ xs: 44, md: 28 });
     // A filled toolbar control paints a 36pt disc inside its 44pt touch frame, and fills its
     // 28pt pointer frame exactly, so desktop is unchanged. Its glyph is the `md` glyph.
     expect(TOOLBAR_DISC_SIZES).toEqual({ touch: 36, pointer: TOOLBAR_CONTROL_SIZES.pointer });
@@ -249,10 +249,10 @@ describe("control geometry", () => {
     const borderWidth = theme.borderWidth[1];
 
     expect(geometry.fieldControlSm.minHeight).toEqual({ xs: 32, md: 28 });
-    // The default keeps a 44 touch target in the compact layout and is 32 from the md
+    // The default keeps a 48 touch target in the compact layout and is 32 from the md
     // breakpoint up.
-    expect(geometry.fieldControlMd.minHeight).toEqual({ xs: 44, md: 32 });
-    expect(geometry.fieldControlMd.paddingVertical).toEqual({ xs: 11, md: 5 });
+    expect(geometry.fieldControlMd.minHeight).toEqual({ xs: 48, md: 32 });
+    expect(geometry.fieldControlMd.paddingVertical).toEqual({ xs: 13, md: 5 });
     for (const compact of [true, false]) {
       expect(
         geometry.fieldTextSm.lineHeight +
@@ -304,19 +304,19 @@ describe("control geometry", () => {
     expect(geometry.segmentedPillsContainerSm.paddingHorizontal).toBe(0);
     expect(geometry.segmentedPillsContainerSm.paddingVertical).toBe(0);
     expect(geometry.segmentedSegmentSm.minHeight).toEqual({ xs: 28, md: 24 });
-    expect(geometry.segmentedSegmentMd.minHeight).toEqual({ xs: 40, md: 28 });
+    expect(geometry.segmentedSegmentMd.minHeight).toEqual({ xs: 44, md: 28 });
   });
 
   it("keeps one size contract across buttons, fields, and segmented controls", () => {
     const geometry = createControlGeometry(theme);
 
     expect(geometry.buttonSm.minHeight).toEqual({ xs: 32, md: 28 });
-    expect(geometry.buttonMd.minHeight).toEqual({ xs: 44, md: 32 });
+    expect(geometry.buttonMd.minHeight).toEqual({ xs: 48, md: 32 });
     expect(geometry.buttonSm.minHeight).toEqual(CONTROL_HEIGHTS.sm);
     expect(geometry.buttonMd.minHeight).toEqual(CONTROL_HEIGHTS.md);
     expect(geometry.fieldControlSm.minHeight).toEqual(CONTROL_HEIGHTS.sm);
     expect(geometry.fieldControlMd.minHeight).toEqual(CONTROL_HEIGHTS.md);
-    expect(controlHeightForLayout("md", true)).toBe(44);
+    expect(controlHeightForLayout("md", true)).toBe(48);
     expect(controlHeightForLayout("md", false)).toBe(32);
     expect(controlHeightForLayout("sm", true)).toBe(32);
     expect(controlHeightForLayout("sm", false)).toBe(28);
@@ -352,7 +352,7 @@ describe("control geometry", () => {
       trackHeight: 26,
       thumbSize: 22,
       thumbTravel: 18,
-      hitHeight: 44,
+      hitHeight: 48,
     });
     // Tight chrome keeps the pointer-sized track on every layout and takes presses over its row's control height.
     expect(switchGeometryForLayout("sm", true)).toMatchObject({

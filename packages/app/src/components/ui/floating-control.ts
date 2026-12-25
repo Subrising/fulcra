@@ -21,14 +21,17 @@ export const FLOATING_CONTROL_CONTENT_SIZE =
  * The distance between neighbouring glyph centres in a capsule, such as the phone sidebar's Search,
  * Settings and More. Each button is one pitch wide, so the buttons meet with no gap between them.
  */
-export const FLOATING_CAPSULE_PITCH = 40;
+// Fulcra: 48 (upstream 40), so that a button in a capsule is 48 square. It covers the hairline by 1pt.
+export const FLOATING_CAPSULE_PITCH = 48;
 
 /**
  * The padding at each end of a capsule. It puts the end glyphs half a control in from the chrome's
  * edge, centred in the round ends, like a floating button's glyph.
  */
-export const FLOATING_CAPSULE_END_INSET =
-  (FLOATING_CONTROL_CONTENT_SIZE - FLOATING_CAPSULE_PITCH) / 2;
+export const FLOATING_CAPSULE_END_INSET = Math.max(
+  0,
+  (FLOATING_CONTROL_CONTENT_SIZE - FLOATING_CAPSULE_PITCH) / 2,
+);
 
 /**
  * Expands a capsule button's vertical touch hit area to the capsule's full `46px` interior

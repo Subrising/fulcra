@@ -70,7 +70,8 @@ const ROW_META_LINES: SizingValue = { touch: SIDEBAR_ROW_META_LINE, pointer: 0 }
  * meta line; pointer-sized it is a tight row.
  */
 const ONE_LINE_ROW_HEIGHTS: SizingValue = {
-  touch: SIDEBAR_ROW_PADDING + SIDEBAR_ROW_TITLE_LINE + SIDEBAR_ROW_PADDING,
+  // Fulcra: a touch row is a full touch target (upstream: the padded title line, 36).
+  touch: TOUCH_TARGET,
   pointer: TIGHT_ROW_HEIGHTS.pointer,
 };
 
@@ -117,7 +118,8 @@ const ITEMS: Record<SidebarItemKind, ItemGeometry> = {
   groupHeader: oneLine({ touch: TOUCH_TARGET, pointer: 30 }, LEADING_GLYPH),
   // "Show 3 more", "New workspace": shorter than a row, so a link never reads as one more row.
   link: oneLine(
-    { touch: 36, pointer: 24 },
+    // Fulcra: a full touch target (upstream 36).
+    { touch: TOUCH_TARGET, pointer: 24 },
     { touch: SIDEBAR_TEXT_LINE, pointer: SIDEBAR_TEXT_LINE },
   ),
 };
