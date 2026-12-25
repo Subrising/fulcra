@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Redirect } from "expo-router";
+import { wasPluginPageShown } from "@/plugins/fulcra-start";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { buildPluginSurfaceRoute } from "@/plugins/routes";
@@ -16,6 +18,7 @@ import {
 
 export default function HostIndexRoute() {
   const serverId = useHostRouteServerId();
+  const [openStartPage] = useState(() => !wasPluginPageShown());
   const { settings, isLoading } = useAppSettings();
   const inbox = useInstalledPlugins().find(
     (plugin) => plugin.id === "fulcra-inbox" && plugin.serverId === serverId,
@@ -37,7 +40,7 @@ export default function HostIndexRoute() {
       <StartupSplashScreen />
       <Redirect
         href={
-          inbox?.surfaces.some((screen) => screen.id === settings.fulcraStart)
+          openStartPage && inbox?.surfaces.some((screen) => screen.id === settings.fulcraStart)
             ? buildPluginSurfaceRoute(serverId, inbox.id, {
                 kind: "surface",
                 id: settings.fulcraStart,

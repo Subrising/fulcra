@@ -306,7 +306,7 @@ features	M	1	1	packages/app/src/screens/workspace/workspace-route-state.ts
 features	M	12	0	packages/app/src/types/stream.ts
 image-retention	M	18	3	packages/server/src/server/agent/providers/provider-image-output.ts
 orchestration	M	132	0	packages/app/src/agent-stream/agent-stream-live-turn.browser.test.tsx
-orchestration	M	23	9	packages/app/src/app/h/[serverId]/index.tsx
+orchestration	M	26	9	packages/app/src/app/h/[serverId]/index.tsx
 orchestration	M	86	0	packages/app/src/composer/input/text-input.web.browser.test.tsx
 orchestration	M	3	0	packages/cli/src/commands/agent/run.ts
 orchestration	M	275	12	packages/cli/src/commands/agent/send.ts
@@ -352,12 +352,15 @@ plugin-host	A	12	0	packages/app/src/plugins/execution-approval/shipped-hashes.js
 plugin-host	A	144	0	packages/app/src/plugins/execution-approval/shipped.test.ts
 plugin-host	A	38	0	packages/app/src/plugins/execution-approval/shipped.ts
 plugin-host	M	57	3	packages/app/src/plugins/execution-approval/store.ts
+plugin-host	A	29	0	packages/app/src/plugins/fulcra-start.test.ts
+plugin-host	A	28	0	packages/app/src/plugins/fulcra-start.ts
 plugin-host	M	5	5	packages/app/src/plugins/gallery/plugin-sidebar.test.tsx
 plugin-host	M	2	2	packages/app/src/plugins/gallery/plugin-sidebar.tsx
 plugin-host	M	14	9	packages/app/src/plugins/registry.ts
 plugin-host	M	8	0	packages/app/src/plugins/sidebar-items/index.tsx
 plugin-host	M	14	0	packages/app/src/plugins/sidebar-view/index.tsx
 plugin-host	M	48	2	packages/app/src/plugins/sidebar-view/picker.tsx
+plugin-host	M	16	6	packages/app/src/plugins/surface-screen.tsx
 plugin-host	M	2	0	packages/server/src/server/plugins/builtin/index.ts
 plugin-host	M	8	2	packages/server/src/server/plugins/compiler-build.ts
 plugin-host	M	7	1	packages/server/src/server/plugins/compiler-esbuild.ts

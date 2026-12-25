@@ -3,8 +3,8 @@ import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import X from "lucide-react-native/icons/x";
-import { useCallback, useMemo, type ComponentType } from "react";
-import { Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, type ComponentType } from "react";
+import { BackHandler, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
@@ -18,9 +18,11 @@ import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isNative } from "@/constants/platform";
 import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { closePluginPage, markPluginPageShown } from "./fulcra-start";
 import { usePluginHostNavigation } from "./host-navigation";
 import { usePluginOpenScreen } from "./navigation";
 import { PluginIconView } from "./icons";
@@ -338,11 +340,19 @@ export function PluginSurfaceScreen() {
     if (contributionKind !== "sidebar" && contributionKind !== "surface") return null;
     return { kind: contributionKind, id: contributionId };
   }, [contributionId, contributionKind]);
-  const close = useCallback(() => {
-    if (router.canGoBack()) router.back();
-    else router.replace(`/h/${encodeURIComponent(serverId)}`);
-  }, [serverId]);
+  const close = useCallback(() => closePluginPage(router, serverId), [serverId]);
   const focused = useIsFocused();
+  useEffect(markPluginPageShown, []);
+  useEffect(() => {
+    // With no history, Android's own Back closes the app. Go to the menu page as the arrow does.
+    if (!focused || !isNative) return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (router.canGoBack()) return false;
+      close();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [close, focused]);
 
   return (
     <PluginSurfaceScreenView
