@@ -122,6 +122,7 @@ import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
+  assertReceiverNotArchived,
 } from "./agent/agent-prompt.js";
 import {
   resolveCreateAgentTitles,
@@ -11603,8 +11604,9 @@ export class Session {
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
       const enqueue = async () => {
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const event = forwardedEvent(msg, agentId, this.lineServerId);
+        if (!event) await assertReceiverNotArchived(this.agentStorage, agentId);
+        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           holdForIdle: holdForwardedFinish(event, msg.text),

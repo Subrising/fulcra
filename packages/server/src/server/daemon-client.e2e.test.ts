@@ -1294,7 +1294,7 @@ test("interrupts a running agent before archiving", async () => {
   }
 }, 60000);
 
-test("send_agent_message auto-unarchives archived agents", async () => {
+test("send_agent_message refuses an archived agent", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
@@ -1305,19 +1305,18 @@ test("send_agent_message auto-unarchives archived agents", async () => {
     });
 
     await ctx.client.archiveAgent(created.id);
-    await ctx.client.sendMessage(created.id, "Say hello and nothing else");
-    const finalState = await ctx.client.waitForFinish(created.id, 120000);
-    expect(finalState.status).toBe("idle");
+    await expect(ctx.client.sendMessage(created.id, "Say hello and nothing else")).rejects.toThrow(
+      "The receiver is archived. Restore it first.",
+    );
 
     const refreshed = await ctx.client.fetchAgent({ agentId: created.id });
-    expect(refreshed).not.toBeNull();
-    expect(refreshed?.agent.archivedAt).toBeNull();
+    expect(refreshed?.agent.archivedAt).toBeTruthy();
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
 }, 180000);
 
-test("send_agent_message leaves an archived agent archived when its directory is gone", async () => {
+test("send_agent_message leaves an archived agent archived when its directory is gone, too", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
@@ -1330,7 +1329,7 @@ test("send_agent_message leaves an archived agent archived when its directory is
     rmSync(cwd, { recursive: true, force: true });
 
     await expect(ctx.client.sendMessage(created.id, "hello")).rejects.toThrow(
-      "Working directory does not exist",
+      "The receiver is archived. Restore it first.",
     );
 
     const afterSend = await ctx.client.fetchAgent({ agentId: created.id });

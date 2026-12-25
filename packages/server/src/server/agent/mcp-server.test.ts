@@ -26,7 +26,6 @@ import { createAgentMcpServer as createAgentMcpServerWithDependencies } from "./
 import { WorkspaceInspectPayloadSchema } from "./discovery-projections.js";
 import { PaseoToolInputError } from "./tools/types.js";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -4893,22 +4892,15 @@ describe("send_agent_prompt MCP tool", () => {
     },
   );
 
-  it.each([
-    { activeTurnBehavior: "interrupt", history: "closed" },
-    { activeTurnBehavior: "steer", history: "closed" },
-    { activeTurnBehavior: "queue", history: "closed" },
-    { activeTurnBehavior: "interrupt", history: "open" },
-    { activeTurnBehavior: "interrupt", history: "restoring" },
-  ] as const)(
-    "an agent-scoped $activeTurnBehavior send starts a turn on an archived agent (history: $history)",
-    async ({ activeTurnBehavior, history }) => {
+  // Fulcra: a send never restores an archived chat (as Fulcra 0.2.48). Upstream delivers it (#10611).
+  it.each(["interrupt", "steer", "queue"] as const)(
+    "an agent-scoped %s send to an archived agent is refused and leaves it archived",
+    async (activeTurnBehavior) => {
       const workdir = await mkdtemp(join(tmpdir(), "mcp-send-archived-"));
       const storage = new AgentStorage(join(workdir, "agents"), logger);
       const client = new HeldTurnAgentClient("codex", true);
       const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
       let mcpClient: Client | undefined;
-      let restore: Promise<boolean> | undefined;
-      let releaseHistoryClose: (() => void) | undefined;
       try {
         const sender = await manager.createAgent(
           { provider: "codex", cwd: existingCwd },
@@ -4921,13 +4913,6 @@ describe("send_agent_prompt MCP tool", () => {
           { workspaceId: "wks_parent" },
         );
         await manager.archiveAgent(recipient.id);
-        if (history !== "closed") {
-          await ensureAgentLoaded(recipient.id, {
-            agentManager: manager,
-            agentStorage: storage,
-            logger,
-          });
-        }
         const openedSessions = client.sessions.length;
 
         const server = await createAgentMcpServer({
@@ -4938,39 +4923,17 @@ describe("send_agent_prompt MCP tool", () => {
           logger,
         });
         mcpClient = await connectInMemoryMcpClient(server);
-        if (history === "restoring") {
-          const closing = client.sessions.at(-1)!.holdClose();
-          releaseHistoryClose = closing.release;
-          restore = manager.unarchiveSnapshot(recipient.id);
-          await closing.started;
-        }
         const response = await mcpClient.callTool({
           name: "send_agent_prompt",
-          arguments: {
-            agentId: recipient.id,
-            prompt: "Start work",
-            activeTurnBehavior,
-          },
+          arguments: { agentId: recipient.id, prompt: "Start work", activeTurnBehavior },
         });
-        expect(response.structuredContent).toMatchObject({
-          success: true,
-          deliveryStatus: "queued",
-          activeTurnBehavior,
-        });
-        const dispatch = serverDeliveries
-          .get(server)!
-          .waitForDispatch(recipient.id, AbortSignal.timeout(5_000));
-        releaseHistoryClose?.();
-        await Promise.all([restore, dispatch]);
-        expect((await storage.get(recipient.id))?.archivedAt).toBeNull();
-        expect(manager.getAgent(recipient.id)?.lifecycle).toBe("running");
-        expect(client.sessions).toHaveLength(openedSessions + 1);
-        expect(client.sessions.at(-1)?.prompts.map(parseAgentMessage)).toEqual([
-          expect.objectContaining({ text: "Start work" }),
-        ]);
+        expect(response.isError).toBe(true);
+        expect(JSON.stringify(response.content)).toContain(
+          "The receiver is archived. Restore it first.",
+        );
+        expect((await storage.get(recipient.id))?.archivedAt).toBeTruthy();
+        expect(client.sessions).toHaveLength(openedSessions);
       } finally {
-        releaseHistoryClose?.();
-        await restore?.catch(() => undefined);
         await mcpClient?.close();
         await removeAgentStateDir(manager, storage, workdir);
       }

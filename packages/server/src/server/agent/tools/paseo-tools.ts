@@ -117,7 +117,11 @@ import {
   serializeSnapshotWithMetadata,
   toScheduleSummary,
 } from "../mcp-shared.js";
-import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
+import {
+  assertReceiverNotArchived,
+  sendPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
@@ -2597,12 +2601,7 @@ function createToolCatalog(
         await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
       }
       const messageId = callerAgentId ? randomUUID() : undefined;
-      const subscribed = callerAgentId
-        ? (options.agentSubscriptions?.().isSubscribed({
-            subscriberAgentId: callerAgentId,
-            targetAgentId: agentId,
-          }) ?? false)
-        : false;
+      const subscribed = isCallerSubscribed(agentId);
       function formatQueuedResponse(receipt: AgentMessageReceipt) {
         const baseGuidance = callerAgentId ? receipt.guidance : TOP_LEVEL_QUEUED_PROMPT_GUIDANCE;
         const guidance = callerAgentId
@@ -2623,6 +2622,7 @@ function createToolCatalog(
       }
 
       if (useQueue) {
+        await assertReceiverNotArchived(agentStorage, agentId);
         const receipt = await agentMessages().enqueue({
           recipientId: agentId,
           messageId,
@@ -2685,6 +2685,12 @@ function createToolCatalog(
       return response;
     },
   );
+
+  function isCallerSubscribed(targetAgentId: string): boolean {
+    if (!callerAgentId) return false;
+    const query = { subscriberAgentId: callerAgentId, targetAgentId };
+    return options.agentSubscriptions?.().isSubscribed(query) ?? false;
+  }
 
   function isLocalSubscribeTargetActive(
     agentId: string,

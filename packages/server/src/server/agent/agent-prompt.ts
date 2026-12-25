@@ -191,13 +191,13 @@ async function startAgentRunWithPluginRecovery(
   }
 }
 
-export async function startAgentRun(
+function traceStartRequest(
   agentManager: AgentRunController,
   agentId: string,
   prompt: AgentPromptInput,
   logger: Logger,
   options?: StartAgentRunOptions,
-): Promise<PromptDispatchResult> {
+): void {
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
@@ -211,6 +211,16 @@ export async function startAgentRun(
     },
     "agent.session.start_stream.request",
   );
+}
+
+export async function startAgentRun(
+  agentManager: AgentRunController,
+  agentId: string,
+  prompt: AgentPromptInput,
+  logger: Logger,
+  options?: StartAgentRunOptions,
+): Promise<PromptDispatchResult> {
+  traceStartRequest(agentManager, agentId, prompt, logger, options);
   // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn. The
   // intercept lives at this layer so it covers every prompt entrypoint.
@@ -532,37 +542,34 @@ export async function sendPromptToAgent(
   );
 }
 
+export async function assertReceiverNotArchived(
+  storage: Pick<AgentStorage, "get">,
+  agentId: string,
+): Promise<void> {
+  if ((await storage.get(agentId))?.archivedAt) {
+    throw new Error("The receiver is archived. Restore it first.");
+  }
+}
+
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
 export async function sendPreparedPromptToAgent(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
 ): Promise<PromptDispatchResult> {
-  const unarchive = params.unarchive ?? true;
-
-  const record = await params.agentStorage.get(params.agentId);
-  let archivedAtToRestore: string | null = null;
-  if (record?.archivedAt) {
-    if (!unarchive) {
+  // FULCRA(orchestration): a send never restores an archived chat (as Fulcra 0.2.48). A chat that only
+  // sleeps (closed, not archived) is loaded below and takes the send. `unarchive: false` stays silent.
+  if (params.unarchive === false) {
+    if ((await params.agentStorage.get(params.agentId))?.archivedAt) {
       return { disposition: "turn_started", started: Promise.resolve() };
     }
-    if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
-      archivedAtToRestore = record.archivedAt;
-    }
+  } else {
+    await assertReceiverNotArchived(params.agentStorage, params.agentId);
   }
 
-  try {
-    await ensureAgentLoaded(params.agentId, {
-      agentManager: params.agentManager,
-      agentStorage: params.agentStorage,
-      logger: params.logger,
-    });
-  } catch (error) {
-    // A send that could not load the agent leaves it where it was: still archived.
-    // Concurrent sends share this load, so none of them holds a live session.
-    if (archivedAtToRestore) {
-      await params.agentManager.archiveSnapshot(params.agentId, archivedAtToRestore);
-    }
-    throw error;
-  }
+  await ensureAgentLoaded(params.agentId, {
+    agentManager: params.agentManager,
+    agentStorage: params.agentStorage,
+    logger: params.logger,
+  });
 
   if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);

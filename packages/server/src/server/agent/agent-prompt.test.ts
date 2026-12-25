@@ -306,3 +306,39 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("a send to an archived chat is refused and leaves it archived; a sleeping chat wakes", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-archived-"));
+  const logger = createTestLogger();
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: { codex: new StrictModeClient() },
+    registry: agentStorage,
+    logger,
+  });
+  const snapshot = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const send = () =>
+    sendPreparedPromptToAgent({
+      agentManager,
+      agentStorage,
+      agentId: snapshot.id,
+      prompt: "hello",
+      logger,
+    });
+  try {
+    await agentManager.archiveAgent(snapshot.id);
+    await expect(send()).rejects.toThrow("The receiver is archived. Restore it first.");
+    expect((await agentStorage.get(snapshot.id))?.archivedAt).toBeTruthy();
+    expect(agentManager.getAgent(snapshot.id)).toBeNull();
+
+    // The same chat, restored and not loaded: it only sleeps.
+    await agentManager.unarchiveSnapshot(snapshot.id);
+    await expect(send()).resolves.toBeDefined();
+    expect(agentManager.getAgent(snapshot.id)).not.toBeNull();
+  } finally {
+    await agentManager.closeAgent(snapshot.id).catch(() => {});
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
