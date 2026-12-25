@@ -642,6 +642,15 @@ type ClaudeThinkingOption =
   | typeof CLAUDE_DISABLED_THINKING_OPTION_ID
   | typeof CLAUDE_ULTRACODE_THINKING_OPTION_ID;
 
+// FULCRA(accounts): every Claude cache write uses the 1-hour TTL (as Fulcra 0.2.48, FU-484). Claude Code's own
+// settings still win, and a value that is already set is kept.
+function claudePromptCacheTtlDefault(
+  sources: Array<Record<string, string | undefined> | undefined>,
+): Record<string, string> | undefined {
+  const alreadySet = sources.some((source) => source?.ENABLE_PROMPT_CACHING_1H !== undefined);
+  return alreadySet ? undefined : { ENABLE_PROMPT_CACHING_1H: "1" };
+}
+
 function resolvePathEnvKey(): "Path" | "PATH" | null {
   if (process.env["Path"] !== undefined) return "Path";
   if (process.env["PATH"] !== undefined) return "PATH";
@@ -4594,6 +4603,7 @@ class ClaudeAgentSession implements AgentSession {
       baseEnv: process.env,
       runtimeSettings: this.runtimeSettings,
       overlays: [
+        claudePromptCacheTtlDefault([process.env, this.runtimeSettings?.env, this.launchEnv]),
         this.launchEnv,
         // Makes the CLI announce session_state_changed, whose "idle" is the safety net that closes
         // an autonomous turn (see consumeSessionStateChange).
