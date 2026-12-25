@@ -1,9 +1,9 @@
 patch	status	added	deleted	file
 accounts	M	9	3	packages/cli/src/cli.ts
-accounts	A	70	0	packages/cli/src/commands/account.ts
-accounts	A	257	0	packages/server/fulcra-accounts/accounts.d.mts
-accounts	A	1723	0	packages/server/fulcra-accounts/accounts.mjs
-accounts	A	1743	0	packages/server/fulcra-accounts/accounts.test.mjs
+accounts	A	71	0	packages/cli/src/commands/account.ts
+accounts	A	260	0	packages/server/fulcra-accounts/accounts.d.mts
+accounts	A	1749	0	packages/server/fulcra-accounts/accounts.mjs
+accounts	A	1794	0	packages/server/fulcra-accounts/accounts.test.mjs
 accounts	A	8	0	packages/server/fulcra-accounts/api-key-helper.d.mts
 accounts	A	147	0	packages/server/fulcra-accounts/api-key-helper.mjs
 accounts	A	92	0	packages/server/fulcra-accounts/api-process-tree.mjs
@@ -11,8 +11,10 @@ accounts	A	19	0	packages/server/fulcra-accounts/node-flags.mjs
 accounts	A	186	0	packages/server/fulcra-accounts/owned.mjs
 accounts	A	41	0	packages/server/fulcra-accounts/scratch-keychain.fixture.mjs
 accounts	A	9	0	packages/server/fulcra-accounts/summary.d.mts
-accounts	A	27	0	packages/server/fulcra-accounts/summary.mjs
+accounts	A	31	0	packages/server/fulcra-accounts/summary.mjs
 accounts	A	34	0	packages/server/src/server/agent/account-launch.ts
+accounts	A	110	0	packages/server/src/server/agent/account-refusal.test.ts
+accounts	A	78	0	packages/server/src/server/agent/account-refusal.ts
 accounts	A	89	0	packages/server/src/server/agent/pool-usage.test.ts
 accounts	A	102	0	packages/server/src/server/agent/pool-usage.ts
 accounts	A	257	0	packages/server/src/server/agent/providers/claude/claude-launch-credential.test.ts
@@ -23,9 +25,9 @@ accounts	A	1	0	packages/server/src/server/limit-resume/detect.ts
 accounts	A	115	0	packages/server/src/server/limit-resume/network.ts
 accounts	A	86	0	packages/server/src/server/limit-resume/parse-reset.test.ts
 accounts	A	1	0	packages/server/src/server/limit-resume/parse-reset.ts
-accounts	A	848	0	packages/server/src/server/limit-resume/service.test.ts
+accounts	A	849	0	packages/server/src/server/limit-resume/service.test.ts
 accounts	A	36	0	packages/server/src/server/limit-resume/service.ts
-accounts	A	133	0	packages/server/src/server/limit-resume/start.ts
+accounts	A	141	0	packages/server/src/server/limit-resume/start.ts
 admission	M	30	0	packages/cli/src/commands/agent/archive.test.ts
 admission	M	2	0	packages/server/src/server/authorization/operation-permissions.ts
 branding	A	118	0	docs/fulcra-upgrade.md
@@ -162,8 +164,8 @@ core-fixes	M	2	1	packages/server/src/server/session/agent-queue-source.ts
 core-fixes	A	96	0	packages/server/src/server/worker-watchdog.test.ts
 core-fixes	A	108	0	packages/server/src/server/worker-watchdog.ts
 core-fixes	A	52	0	packages/server/src/utils/child-output-limit.ts
-core-fixes	A	112	0	plugins/fulcra-inbox/centre.test.ts
-core-fixes	A	118	0	plugins/fulcra-inbox/client/centre.tsx
+core-fixes	A	141	0	plugins/fulcra-inbox/centre.test.ts
+core-fixes	A	120	0	plugins/fulcra-inbox/client/centre.tsx
 core-fixes	A	635	0	plugins/fulcra-inbox/client/for-you/card-view.tsx
 core-fixes	A	3	0	plugins/fulcra-inbox/client/for-you/finished-model.d.mts
 core-fixes	A	54	0	plugins/fulcra-inbox/client/for-you/finished-model.mjs
@@ -193,7 +195,7 @@ core-fixes	A	60	0	plugins/fulcra-inbox/server/for-you/store.d.mts
 core-fixes	A	183	0	plugins/fulcra-inbox/server/for-you/store.mjs
 core-fixes	A	52	0	plugins/fulcra-inbox/shared/cc/refs.d.mts
 core-fixes	A	208	0	plugins/fulcra-inbox/shared/cc/refs.mjs
-core-fixes	A	43	0	plugins/fulcra-inbox/shared/centre.ts
+core-fixes	A	44	0	plugins/fulcra-inbox/shared/centre.ts
 core-fixes	A	91	0	plugins/fulcra-inbox/shared/for-you/card.d.mts
 core-fixes	A	221	0	plugins/fulcra-inbox/shared/for-you/card.mjs
 core-fixes	A	146	0	plugins/fulcra-inbox/shared/for-you/card.test.mjs

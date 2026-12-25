@@ -126,6 +126,9 @@ export function rotate(
   },
   now?: number,
 ): Promise<Rotation | null>;
+export function isRefusedAccountLine(text: unknown): boolean;
+export function isPlanRefusal(reason: unknown): boolean;
+export function accountStatusText(status: { state: string; reason?: string }): string;
 export function markAccountRevoked(
   root: string,
   accountId: string,

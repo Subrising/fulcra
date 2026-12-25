@@ -1,4 +1,4 @@
-import { readAccountsAsync, readUsageAsync, accountStatus } from "./accounts.mjs";
+import { readAccountsAsync, readUsageAsync, accountStatus, isPlanRefusal } from "./accounts.mjs";
 
 export async function poolSummary(root) {
   try {
@@ -13,10 +13,14 @@ export async function poolSummary(root) {
       const weekly = usage[account.id];
       if (account.provider !== "claude" && account.provider !== "codex")
         throw new Error("Invalid provider");
+      const status = accountStatus(account);
       return {
         slot: index + 1,
         provider: account.provider,
-        status: accountStatus(account).state,
+        status: status.state,
+        ...(status.state === "revoked" && isPlanRefusal(status.reason)
+          ? { planRefused: true }
+          : {}),
         sessions: counts.get(account.id) ?? 0,
         weekly: Number.isFinite(weekly) && weekly >= 0 && weekly <= 100 ? weekly : null,
       };

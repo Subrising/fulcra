@@ -9,7 +9,7 @@ const statusText = {
   ok: "Ready",
   limited: "At limit",
   disabled: "Disabled",
-  revoked: "Revoked",
+  revoked: "Not usable: token revoked, add its token again",
   "auth-expired": "Sign-in expired",
   "signing-in": "Signing in",
 };
@@ -72,7 +72,9 @@ export function Centre(props: PluginScreenProps) {
               <View key={account.slot} style={row}>
                 <Text style={styles.label}>
                   {account.provider === "claude" ? "Claude" : "Codex"} · {account.slot} ·{" "}
-                  {statusText[account.status]}
+                  {account.planRefused
+                    ? "Not usable: its plan ended or a payment is due"
+                    : statusText[account.status]}
                 </Text>
                 <Text style={muted}>
                   {account.sessions} {account.sessions === 1 ? "session" : "sessions"} ·{" "}

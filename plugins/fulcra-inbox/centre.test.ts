@@ -21,6 +21,35 @@ function fixture() {
   };
 }
 
+it("says that a plan refusal is the cause, and shows no text of the reason", async () => {
+  const { root, save } = fixture();
+  save("accounts", {
+    v: 1,
+    accounts: [
+      {
+        id: "a",
+        provider: "claude",
+        enabled: true,
+        name: "private",
+        revoked: { reason: "Claude Code can't use your Claude subscription, private" },
+      },
+    ],
+    assignments: {},
+  });
+  const rows = await poolSummary(root);
+  expect(rows).toEqual([
+    {
+      slot: 1,
+      provider: "claude",
+      status: "revoked",
+      planRefused: true,
+      sessions: 0,
+      weekly: null,
+    },
+  ]);
+  expect(() => centreRpc.output.parse({ accounts: rows, sessions: [] })).not.toThrow();
+});
+
 it("exposes only the state and counts, and omits expired or invalid usage", async () => {
   const { root, save } = fixture();
   save("accounts", {

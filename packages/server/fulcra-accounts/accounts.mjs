@@ -717,6 +717,32 @@ export async function sessionEnded(root, sessionId) {
     return null;
   });
 }
+// FU-112 and FU-898: the whole single line that ends a Claude turn when the account itself cannot work: a revoked or
+// invalid token, or a refused plan (plan ended, payment due, 403). Prose that mentions one of these never counts.
+const REVOKED_LINE =
+  /^(?:Failed to authenticate\b|API Error: 401\b|(?:Invalid|Expired) (?:bearer )?token\b|OAuth token (?:has been )?(?:revoked|expired|invalid)\b)[^\n]{0,300}$/i;
+const REVOKED_WORDS = /revoked|invalid|expired|authentication_error|401|unauthori[sz]ed|\/login/i;
+// "Claude Code couldn't read your organization's settings or policy" is NOT here: a new start may help.
+const REFUSED_LINE =
+  /^(?:Claude Code can(?:'|’)t use your Claude subscription\b[^\n]{0,300}|(?:Failed to authenticate\. )?API Error: 403\b[^\n]{0,200}(?:oauth_not_allowed_for_organization|OAuth authentication is currently not allowed for this organization)[^\n]{0,150})$/i;
+export function isRefusedAccountLine(text) {
+  if (typeof text !== "string") return false;
+  const line = text.trim();
+  if (line.length > 400) return false;
+  return REFUSED_LINE.test(line) || (REVOKED_LINE.test(line) && REVOKED_WORDS.test(line));
+}
+/** The saved reason of a "revoked" account says that the plan or a payment is the cause, not the token. */
+export const isPlanRefusal = (reason) =>
+  /can(?:'|’)t use your Claude subscription|oauth_not_allowed_for_organization|OAuth authentication is currently not allowed/i.test(
+    String(reason ?? ""),
+  );
+/** What a person reads for an account state. A revoked account is "not usable", with the cause. */
+export function accountStatusText(status) {
+  if (status.state !== "revoked") return status.state;
+  return isPlanRefusal(status.reason)
+    ? "not usable: its plan ended or a payment is due"
+    : "not usable: token revoked, add its token again";
+}
 // A revoked or invalid token seen on a one-shot call (`fulcra ask`): no session, so the account is marked directly.
 // `fresh` is true only for the call that changed the account, so the owner is told once per account (FU-112).
 export async function markAccountRevoked(root, accountId, { note = null } = {}, now = Date.now()) {

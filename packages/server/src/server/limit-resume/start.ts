@@ -8,6 +8,7 @@ import {
   LIMIT_RESUME_OPT_OUT_LABEL,
   RESUME_PROMPT,
 } from "./service.js";
+import { startAccountRefusal } from "../agent/account-refusal.js";
 
 export function startLimitResume(input: {
   agentManager: AgentManager;
@@ -108,6 +109,13 @@ export function startLimitResume(input: {
       input.onNetworkStop?.(id, key, "refusal", reason);
     },
   });
+  // A refused or revoked account leaves the pool even when usage recovery is off.
+  const stopRefusal = startAccountRefusal({ agentManager: manager, home: input.paseoHome, logger });
+  const stopService = service.stop.bind(service);
+  service.stop = () => {
+    stopRefusal();
+    stopService();
+  };
   if (process.env.FULCRA_LIMIT_RESUME === "off") return service;
   // Network stops still need a lead notice when automatic usage recovery is disabled.
   if (enabled()) service.start();

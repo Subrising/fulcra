@@ -353,7 +353,8 @@ describe("LimitResumeService", () => {
         onNetworkStop: notify,
       } as unknown as Parameters<typeof startLimitResume>[0]);
       try {
-        expect(subscribe).toHaveBeenCalledTimes(1);
+        // One subscription for usage recovery and one that takes a refused account out of the pool.
+        expect(subscribe).toHaveBeenCalledTimes(2);
         await svc.onAgentEvent(failed("a", "ECONNRESET", "n"));
         expect(notify).toHaveBeenCalledWith("a", "a:n", "failed");
         expect(svc.pendingResumeAt("a")).toBeNull();

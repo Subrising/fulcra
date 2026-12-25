@@ -40,6 +40,57 @@ import {
 } from "./accounts.mjs";
 import { markAccountRevoked, accountStatus } from "./accounts.mjs";
 
+import { isRefusedAccountLine, accountStatusText } from "./accounts.mjs";
+
+// FU-898: the exact last answer of the sessions on 22 and 25 Dec 2026.
+const PLAN_ENDED =
+  "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)";
+const FORBIDDEN =
+  'API Error: 403 {"type":"error","error":{"type":"permission_error","message":"OAuth authentication is currently not allowed for this organization.","details":{"error_code":"oauth_not_allowed_for_organization"}}}';
+
+test("a refused plan or a revoked token is an account that is down", () => {
+  for (const line of [
+    PLAN_ENDED,
+    PLAN_ENDED.replace("can't", "can’t"),
+    `  ${PLAN_ENDED}\n`,
+    FORBIDDEN,
+    `Failed to authenticate. ${FORBIDDEN}`,
+    "API Error: 401 · Please run /login",
+    "Failed to authenticate: OAuth token revoked.",
+  ])
+    assert.equal(isRefusedAccountLine(line), true, line.slice(0, 60));
+});
+
+test("other refusals and prose are not read as a refused account", () => {
+  for (const line of [
+    "Failed to resume session: This session is in Code Mode (experimental), which isn't available right now: Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help).",
+    'API Error: 403 {"type":"error","error":{"type":"permission_error","message":"Your organization does not have access to this model."}}',
+    "API Error: 403 <html>Request blocked</html>",
+    `The worker said: ${PLAN_ENDED}`,
+    `${PLAN_ENDED}\nI told the lead.`,
+    "The API returned 403 oauth_not_allowed_for_organization, so I switched the account.",
+    "You've hit your weekly limit · resets 2am (Australia/Brisbane)",
+    "Claude Code can't use your Claude subscription " + "x".repeat(400),
+    null,
+  ])
+    assert.equal(isRefusedAccountLine(line), false, String(line).slice(0, 60));
+});
+
+test("a revoked account is shown as not usable, with the real cause", () => {
+  const text = (reason) => accountStatusText({ state: "revoked", reason });
+  const plan = "not usable: its plan ended or a payment is due";
+  assert.equal(text(PLAN_ENDED), plan);
+  assert.equal(
+    text("Account check: HTTP 403 permission_error oauth_not_allowed_for_organization"),
+    plan,
+  );
+  assert.equal(
+    text("Failed to authenticate: OAuth token revoked."),
+    "not usable: token revoked, add its token again",
+  );
+  assert.equal(accountStatusText({ state: "ok" }), "ok");
+});
+
 // Pool state tests inject a fresh confirmation.
 const rotate = (root, session, provider, options = {}, now) =>
   rotateAccount(

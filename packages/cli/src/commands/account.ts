@@ -2,6 +2,7 @@ import path from "node:path";
 import { Command } from "commander";
 import {
   accountStatus,
+  accountStatusText,
   publicAccountText,
   readAccountsAsync,
   sessionAccounts,
@@ -30,7 +31,7 @@ export function createAccountCommand() {
         ? sessionAccounts(state, agent, provider).accounts
         : state.accounts.map((entry) => ({ name: entry.name, status: accountStatus(entry) }));
       for (const entry of accounts) {
-        console.log(publicAccountText(entry.name, "Unnamed"), entry.status.state);
+        console.log(publicAccountText(entry.name, "Unnamed"), accountStatusText(entry.status));
       }
     });
   cmd

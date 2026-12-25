@@ -20,6 +20,7 @@ export const centreRpc = defineContract({
                 "auth-expired",
                 "signing-in",
               ]),
+              planRefused: z.boolean().optional(),
               sessions: z.number().int().nonnegative(),
               weekly: z.number().min(0).max(100).nullable(),
             })
