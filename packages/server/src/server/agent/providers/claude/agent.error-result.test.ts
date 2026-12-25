@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { isRefusedAccountLine } from "@getpaseo/server/fulcra-accounts";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 import { ClaudeAgentClient } from "./agent.js";
@@ -248,4 +249,19 @@ test.each([
   expect(assistantTexts(failed)).toEqual(["Running the command."]);
   expect(terminal(next)).toMatchObject({ type: "turn_completed" });
   expect(assistantTexts(next)).toEqual(["Done."]);
+});
+
+// FU-898: the pool reads the error of a failed turn. The provider code must hand on the line unchanged.
+test.each([
+  "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)",
+  "Failed to authenticate: OAuth token revoked.",
+])("FU-898 a refused account reaches the pool from a real result shape (%s)", async (line) => {
+  for (const before of [undefined, "I start the work."]) {
+    const [events] = await runTurns([{ isError: true, errorReply: line, before }]);
+    const failed = terminal(events);
+    expect(failed?.type).toBe("turn_failed");
+    const error = failed?.type === "turn_failed" ? failed.error : "";
+    expect(error).toBe(line);
+    expect(isRefusedAccountLine(error)).toBe(true);
+  }
 });

@@ -354,7 +354,7 @@ plugin-host	M	7	1	packages/server/src/server/plugins/compiler-esbuild.ts
 session-launch	M	4	0	packages/server/src/server/agent/agent-prompt.ts
 session-launch	M	46	0	packages/server/src/server/agent/create-agent/create.test.ts
 session-launch	M	28	7	packages/server/src/server/agent/create-agent/create.ts
-session-launch	M	27	2	packages/server/src/server/agent/providers/claude/agent.error-result.test.ts
+session-launch	M	43	2	packages/server/src/server/agent/providers/claude/agent.error-result.test.ts
 session-launch	M	63	2	packages/server/src/server/agent/providers/claude/agent.prompt-snapshot.test.ts
 session-launch	M	33	10	packages/server/src/server/agent/providers/claude/agent.ts
 session-launch	A	212	0	packages/server/src/server/agent/providers/claude/api-key-runtime.ts
