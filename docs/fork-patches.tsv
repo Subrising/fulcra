@@ -35,7 +35,7 @@ accounts	M	5	5	packages/server/src/server/mcp-server/internal/http-server.ts
 accounts	M	1	1	packages/server/src/server/mcp-server/internal/oauth.ts
 admission	M	30	0	packages/cli/src/commands/agent/archive.test.ts
 admission	M	2	0	packages/server/src/server/authorization/operation-permissions.ts
-branding	A	134	0	docs/fulcra-upgrade.md
+branding	A	136	0	docs/fulcra-upgrade.md
 branding	A	0	0	packages/app/.vitest-attachments/0acc204fb3c1e96bea6a560efd4984147c64eeb9.png
 branding	A	0	0	packages/app/.vitest-attachments/732503044a1d1322f7d49ebc330abf63b96ea801.png
 branding	A	0	0	packages/app/.vitest-attachments/8301cff3d981e097f899cc7794e6c2da10c8b6c7.png

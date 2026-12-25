@@ -102,6 +102,8 @@ code from the host at run time.
 The list holds this release and at most four releases before it, so a newer app does not ask about an older host. An older
 app with a newer host asks. After a change to one of the two plugins, their shared code or the esbuild version, run
 `node packages/server/scripts/builtin-plugin-hashes.mjs --write` with a built server. The server build fails on an old list.
+The list has one entry for each version in `packages/app/package.json`. Each Fulcra release must change that version,
+or its entry replaces the entry of the release before it.
 The `tsconfig.json` and `package.json` in the two plugin folders keep the code equal in every folder: do not remove them.
 `alwaysStrict` is off there because esbuild ignores a `tsconfig.json` below `node_modules`, as in a packed install.
 
