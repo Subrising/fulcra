@@ -160,6 +160,7 @@ core-fixes	A	289	0	packages/server/src/server/compat-send-route.test.ts
 core-fixes	A	273	0	packages/server/src/server/compat-send-route.ts
 core-fixes	M	1	1	packages/server/src/server/connected-clients.test.ts
 core-fixes	M	1	1	packages/server/src/server/connected-clients.ts
+core-fixes	M	7	8	packages/server/src/server/daemon-client.e2e.test.ts
 core-fixes	A	110	0	packages/server/src/server/fulcra-migration.test.ts
 core-fixes	A	411	0	packages/server/src/server/host-memory-guard.test.ts
 core-fixes	A	413	0	packages/server/src/server/host-memory-guard.ts
@@ -326,7 +327,7 @@ orchestration	M	47	0	packages/server/src/server/agent/agent-subscriptions/agent-
 orchestration	M	140	10	packages/server/src/server/agent/agent-subscriptions/index.ts
 orchestration	M	263	2	packages/server/src/server/agent/agent-subscriptions/integration.test.ts
 orchestration	M	2	0	packages/server/src/server/agent/lifecycle-command.ts
-orchestration	M	92	0	packages/server/src/server/agent/mcp-server.test.ts
+orchestration	M	103	48	packages/server/src/server/agent/mcp-server.test.ts
 orchestration	M	106	1	packages/server/src/server/agent/paseo-tool-policy.ts
 orchestration	M	103	0	packages/server/src/server/agent/restart-recovery/index.test.ts
 orchestration	M	42	15	packages/server/src/server/agent/restart-recovery/index.ts
@@ -335,7 +336,7 @@ orchestration	M	4	7	packages/server/src/server/agent/timeline/internal/memory-ba
 orchestration	M	7	0	packages/server/src/server/agent/timeline/internal/source-row.ts
 orchestration	M	6	5	packages/server/src/server/agent/timeline/internal/sqlite-backend.ts
 orchestration	M	94	0	packages/server/src/server/session.test.ts
-orchestration	M	146	15	packages/server/src/server/session.ts
+orchestration	M	148	15	packages/server/src/server/session.ts
 pairing	A	19	0	packages/app/plugins/with-personal-device-ios.js
 pairing	A	102	0	packages/cli/src/commands/agent/relay-send.test.ts
 pairing	M	4	0	packages/relay/package.json
@@ -368,12 +369,14 @@ plugin-host	A	72	0	packages/server/src/server/plugins/shipped-hashes.test.ts
 session-launch	M	5	1	packages/app/src/plugins/catalog-sync-model.ts
 session-launch	M	28	3	packages/app/src/plugins/catalog-sync.test.ts
 session-launch	M	3	1	packages/app/src/plugins/catalog-sync.ts
-session-launch	M	4	0	packages/server/src/server/agent/agent-prompt.ts
+session-launch	M	36	0	packages/server/src/server/agent/agent-prompt.test.ts
+session-launch	M	36	25	packages/server/src/server/agent/agent-prompt.ts
 session-launch	M	46	0	packages/server/src/server/agent/create-agent/create.test.ts
 session-launch	M	28	7	packages/server/src/server/agent/create-agent/create.ts
+session-launch	M	2	0	packages/server/src/server/agent/providers/claude/agent.env.test.ts
 session-launch	M	43	2	packages/server/src/server/agent/providers/claude/agent.error-result.test.ts
 session-launch	M	63	2	packages/server/src/server/agent/providers/claude/agent.prompt-snapshot.test.ts
-session-launch	M	33	10	packages/server/src/server/agent/providers/claude/agent.ts
+session-launch	M	43	10	packages/server/src/server/agent/providers/claude/agent.ts
 session-launch	A	212	0	packages/server/src/server/agent/providers/claude/api-key-runtime.ts
 session-launch	A	155	0	packages/server/src/server/agent/providers/claude/api-key-settings.ts
 session-launch	M	26	10	packages/server/src/server/agent/providers/claude/model-manifest.ts
@@ -381,7 +384,7 @@ session-launch	M	6	0	packages/server/src/server/agent/providers/claude/models.te
 session-launch	M	48	13	packages/server/src/server/agent/providers/claude/query.ts
 session-launch	A	38	0	packages/server/src/server/agent/providers/image-retention.test.ts
 session-launch	A	54	0	packages/server/src/server/agent/providers/image-retention.ts
-session-launch	M	114	13	packages/server/src/server/agent/tools/paseo-tools.ts
+session-launch	M	127	20	packages/server/src/server/agent/tools/paseo-tools.ts
 session-launch	M	6	0	packages/server/src/server/agent/tools/tool-metadata.ts
 session-launch	M	12	0	packages/server/src/server/agent/tools/tool-registry.test.ts
 session-launch	M	1	0	packages/server/src/server/agent/tools/types.ts
