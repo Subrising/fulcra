@@ -64,10 +64,19 @@ const validZone = (zone) => {
 const REVOKED_LINE =
   /^(?:Failed to authenticate\b|API Error: 401\b|(?:Invalid|Expired) (?:bearer )?token\b|OAuth token (?:has been )?(?:revoked|expired|invalid)\b)[^\n]{0,300}$/i;
 const REVOKED_WORDS = /revoked|invalid|expired|authentication_error|401|unauthori[sz]ed|\/login/i;
+// FU-898: Anthropic refuses the account itself (25 Dec 2026, the plan had ended). The CLI ends the turn with "Claude Code
+// can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at ...",
+// or with an API Error 403 that names oauth_not_allowed_for_organization. Waiting does not help, so it is handled as a
+// revoked token. "Claude Code couldn't read your organization's settings or policy" is NOT here: the CLI says itself that
+// a new start may help, so it is no proof about the account.
+const REFUSED_LINE =
+  /^(?:Claude Code can(?:'|’)t use your Claude subscription\b[^\n]{0,300}|(?:Failed to authenticate\. )?API Error: 403\b[^\n]{0,200}(?:oauth_not_allowed_for_organization|OAuth authentication is currently not allowed for this organization)[^\n]{0,150})$/i;
 export function parseRevokedLine(text) {
   if (typeof text !== "string") return null;
   const line = text.trim();
-  if (line.length > 400 || !REVOKED_LINE.test(line) || !REVOKED_WORDS.test(line)) return null;
+  if (line.length > 400) return null;
+  if (!REFUSED_LINE.test(line) && !(REVOKED_LINE.test(line) && REVOKED_WORDS.test(line)))
+    return null;
   return { kind: "revoked", reset: null, zone: null, resetAt: null };
 }
 // Pure. Returns null when the text is not the CLI's limit line; otherwise { kind, reset, zone, resetAt } where resetAt

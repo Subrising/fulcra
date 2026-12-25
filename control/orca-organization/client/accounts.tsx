@@ -10,6 +10,7 @@ import {
   accountUpdateRpc,
   poolSettingsRpc,
   DEFAULT_ROLES,
+  isPlanRefusal,
   type AccountsView,
   type DefaultRole,
 } from "../shared/accounts";
@@ -79,7 +80,10 @@ export function statusText(s: AccountsView["accounts"][number]["status"]) {
     case "auth-expired":
       return "Signed out: add its token again";
     case "revoked":
-      return "Token revoked: add its token again";
+      // FU-898: a refused plan is not repaired by a new token, so the list names the real cause.
+      return isPlanRefusal(s.reason)
+        ? "Not usable: its plan ended or a payment is due"
+        : "Not usable: token revoked, add its token again";
     case "signing-in":
       return "Signing in…";
     default:

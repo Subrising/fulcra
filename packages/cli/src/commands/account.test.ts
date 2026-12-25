@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { listAccounts, statusReason, switchAccountSession } from "./account.js";
+import { listAccounts, statusLabel, statusReason, switchAccountSession } from "./account.js";
 
 function port(output: unknown) {
   const calls: Array<{ method: string; input: unknown }> = [];
@@ -93,6 +93,7 @@ describe("account commands", () => {
       "",
     ]);
     expect(statusReason({ state: "revoked" })).toBe("token revoked or invalid");
+    expect(rows.map((row) => statusLabel(row.status))).toEqual(["not usable", "limited", "ok"]);
   });
 });
 

@@ -135,6 +135,11 @@ export async function resolveRunAccount(
   return found.name;
 }
 
+/** FU-898: the table says plainly that a refused account cannot be used. JSON output keeps the state "revoked". */
+export function statusLabel(status: { state: string }): string {
+  return status.state === "revoked" ? "not usable" : status.state;
+}
+
 export function statusReason(status: { state: string; until?: string; reason?: string }): string {
   if (status.state === "revoked") return status.reason || "token revoked or invalid";
   if (status.state === "limited") return `limit until ${status.until ?? "unknown"}`;
@@ -146,7 +151,7 @@ const schema: OutputSchema<Account> = {
   columns: [
     { header: "ACCOUNT", field: "name" },
     { header: "PROVIDER", field: (row) => row.provider ?? "" },
-    { header: "STATUS", field: (row) => row.status.state },
+    { header: "STATUS", field: (row) => statusLabel(row.status) },
     { header: "SOURCE", field: (row) => row.status.source ?? "" },
     // Why an account is down: the CLI's own line for a revoked token, or the reset time of a usage limit.
     { header: "REASON", field: (row) => statusReason(row.status) },

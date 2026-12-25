@@ -781,6 +781,29 @@ test(
   },
 );
 
+// FU-898: 25 Dec 2026, the plan of an account had ended: status 403, no word about a token.
+test("an ask on an account whose plan ended marks it down and uses the next one", async () => {
+  const { root, a, b } = await pool();
+  const line =
+    "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)";
+  const used = [];
+  const r = await askOnce({
+    root,
+    keychain,
+    input: input(),
+    now: () => T0,
+    spawnClaude: async (o) => {
+      used.push(o.token);
+      return used.length === 1 ? { is_error: true, api_error_status: 403, result: line } : ok();
+    },
+  });
+  assert.deepEqual(used, [`sk-ant-oat01-${a.id}`, `sk-ant-oat01-${b.id}`]);
+  assert.equal(r.account, "Personal");
+  const stored = readAccounts(root).accounts.find((x) => x.id === a.id);
+  assert.match(stored.revoked.reason, /plan has ended/);
+  assert.equal(stored.limitedUntil, null, "not a usage limit: no reset time");
+});
+
 test("an ask for a named account with a revoked token says so and does not use another", async () => {
   const { root, a } = await pool();
   await rejects(
