@@ -17,6 +17,7 @@ import { pluginRegistry, useControllerInstallations } from "./registry";
 import { PluginInstallationProvider } from "./installation-provider";
 import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { getPreferredPluginContributionHost, WORKSPACES_PREFERENCE_KEY } from "./contribution-host";
+import { chooseHomeComputer, useMainAssistantHosts } from "./home-computer";
 import { useOrganizationIntakePreferences } from "@/stores/organization-intake-preferences-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useFetchQuery } from "@/data/query";
@@ -51,7 +52,20 @@ export function WorkspaceOrganizationSidebar(props: Props) {
   );
   const configured = useOrganizationIntakePreferences((state) => state.companyHost);
   const preferred = configured ?? getPreferredPluginContributionHost(WORKSPACES_PREFERENCE_KEY);
-  const plugin = selectOrganizationSource(installed, preferred);
+  // Until the saved choice is read, a missing company may still be a saved one, so no home computer is looked up.
+  const ready = useOrganizationIntakePreferences(
+    (state) => state.hydrated && !state.hydrationError,
+  );
+  const mainAssistantHosts = useMainAssistantHosts(
+    installed.map((candidate) => candidate.serverId),
+    ready && !preferred && installed.length > 1,
+  );
+  const home = chooseHomeComputer(
+    installed.map((candidate) => ({ plugin: candidate })),
+    { savedHost: preferred, mainAssistantHosts },
+  );
+  const plugin = selectOrganizationSource(installed, preferred, home);
+  const sourceId = preferred ?? plugin?.serverId;
   const client = useHostRuntimeClient(plugin?.serverId ?? "");
   const [cached, setCached] = useState<{ serverId: string; data: OrganizationState } | null>(null);
   const remember = useStableEvent((serverId: string, data: OrganizationState) =>
@@ -67,7 +81,7 @@ export function WorkspaceOrganizationSidebar(props: Props) {
         <OrganizationReader {...props} serverId={plugin.serverId} remember={remember} />
       </PluginInstallationProvider>
     );
-  if (cached && cached.serverId === preferred && cached.data.workspaces.length)
+  if (cached && cached.serverId === sourceId && cached.data.workspaces.length)
     return <OrganizationRows {...props} serverId={cached.serverId} data={cached.data} offline />;
   return props.fallback;
 }

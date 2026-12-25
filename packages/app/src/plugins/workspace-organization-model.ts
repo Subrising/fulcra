@@ -1,11 +1,19 @@
 import type { OrganizationProject } from "../../../../control/orca-organization/shared/workspace-organization";
-/** A saved company remains the source when unavailable; another host is never substituted. */
+import type { HomeChoice } from "./home-computer";
+/**
+ * A saved company remains the source when unavailable; another host is never substituted.
+ * With no saved company and several sources, the home computer is the source once it is known.
+ */
 export function selectOrganizationSource<T extends { serverId: string }>(
   sources: T[],
   preferred: string | null,
+  home?: HomeChoice<{ plugin: T }>,
 ): T | null {
   if (preferred) return sources.find((source) => source.serverId === preferred) ?? null;
-  return sources.length === 1 ? sources[0] : null;
+  if (sources.length === 1) return sources[0];
+  if (home?.kind !== "chosen") return null;
+  const homeId = home.target.plugin.serverId;
+  return sources.find((source) => source.serverId === homeId) ?? null;
 }
 export function organizationContextEntries<T extends { workspaceKey: string; serverId: string }>(
   project: Pick<OrganizationProject, "placements">,
