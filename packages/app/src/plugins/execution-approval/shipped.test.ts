@@ -74,6 +74,27 @@ describe("shipped plugin code", () => {
     expect(approvals.getEffectiveDecision("host", "fulcra-inbox")).toBe("declined");
   });
 
+  it("keeps a Block when the host leaves the shipped plugin out of its list", async () => {
+    const approvals = await store();
+    approvals.setDecision("host", "fulcra-inbox", "declined");
+    approvals.setDecision("host", "other", "declined");
+    approvals.pruneHostPlugins("host", []);
+    expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);
+    expect(approvals.getDecision("host", "other")).toBeNull();
+  });
+
+  it("asks when the saved decisions cannot be read", async () => {
+    const broken = {
+      ...memory(),
+      getItem: async () => {
+        throw new Error("storage is broken");
+      },
+    };
+    const approvals = new PluginExecutionApprovals(broken, () => true);
+    await approvals.load();
+    expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);
+  });
+
   it("does not run before the saved decisions are read", () => {
     const approvals = new PluginExecutionApprovals(memory(), () => true);
     expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);

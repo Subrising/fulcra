@@ -15,6 +15,11 @@ function sha256Text(text: string): string {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** True for a plugin id that can run without a question. */
+export function isShippedPluginId(pluginId: string): boolean {
+  return list.releases.some((release) => Object.hasOwn(release.plugins, pluginId));
+}
+
 /**
  * True only when `code`, the exact string that the app runs, is the code that ships under this plugin id.
  * The host's word is not used. A hash that cannot be made means false, so that the app asks.

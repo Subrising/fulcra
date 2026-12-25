@@ -7,7 +7,7 @@ import {
   type PluginExecutionDecision,
   type StoredPluginExecutionApprovals,
 } from "./storage";
-import { isShippedPluginCode } from "./shipped";
+import { isShippedPluginCode, isShippedPluginId } from "./shipped";
 
 export interface PluginExecutionApprovalRequest {
   /** Monotonic ID so an answer for an older prompt can never answer a newer one. */
@@ -66,6 +66,8 @@ export class PluginExecutionApprovals {
   private bypassPersistDirty = false;
   /** Installations whose code ships with Fulcra. Held in memory only, and never a saved decision. */
   private readonly shipped = new Set<string>();
+  /** True when storage could not be read, so a saved "Don't allow" can be unknown. */
+  private decisionsUnread = false;
 
   constructor(
     private readonly storage: PluginExecutionApprovalStorage,
@@ -88,8 +90,9 @@ export class PluginExecutionApprovals {
   isApprovedCode(serverId: string, pluginId: string, code: string): boolean {
     const genuine = this.noteCode(serverId, pluginId, code);
     if (this.isApproved(serverId, pluginId)) return true;
-    // Before storage is read, a saved "Don't allow" is not yet known.
-    return genuine && this.hydrated && this.getDecision(serverId, pluginId) === null;
+    // Until storage is read, a saved "Don't allow" is not known.
+    if (!genuine || !this.hydrated || this.decisionsUnread) return false;
+    return this.getDecision(serverId, pluginId) === null;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -297,7 +300,10 @@ export class PluginExecutionApprovals {
     const hostMap = this.decisions.get(serverId);
     if (hostMap) {
       for (const pluginId of hostMap.keys()) {
-        if (!installed.has(pluginId) && this.removeDecision(serverId, pluginId)) {
+        if (installed.has(pluginId)) continue;
+        // Shipped code runs without a question, so a host must not be able to erase its "Block".
+        if (isShippedPluginId(pluginId) && hostMap.get(pluginId) === "declined") continue;
+        if (this.removeDecision(serverId, pluginId)) {
           hadDecision = true;
         }
       }
@@ -342,6 +348,7 @@ export class PluginExecutionApprovals {
     const [loaded, loadedBypass] = await Promise.all([
       loadPluginExecutionApprovals(this.storage).catch((error) => {
         console.warn("[Plugins] Failed to load client execution approvals", error);
+        this.decisionsUnread = true;
         return {} as StoredPluginExecutionApprovals;
       }),
       loadPluginExecutionBypass(this.storage).catch((error) => {
