@@ -28,7 +28,9 @@ interface CatalogSyncInput {
     PluginExecutionApprovals,
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
   > &
-    Partial<Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins">>;
+    Partial<
+      Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins" | "noteCode">
+    >;
   onCatalogChanged?: () => void;
 }
 
@@ -98,6 +100,8 @@ export function syncPluginCatalog({
           .filter(
             (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
           )
+          // Code that ships with Fulcra is not asked about.
+          .filter((entry) => !approvals.noteCode?.(serverId, entry.id, entry.clientBundle ?? ""))
           .map((entry) => entry.id);
         approvals.reconcileHostPlugins(serverId, promptableIds);
       }

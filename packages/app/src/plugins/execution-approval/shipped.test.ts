@@ -1,0 +1,85 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { isShippedPluginCode } from "./shipped";
+import { PluginExecutionApprovals } from "./store";
+import type { PluginExecutionApprovalStorage } from "./storage";
+
+const CODE = "module.exports={default:()=>()=>{}}";
+const list = {
+  releases: [
+    { version: "1", esbuild: "0", plugins: { "fulcra-inbox": sha256("old") } },
+    { version: "2", esbuild: "0", plugins: { "fulcra-inbox": sha256(CODE) } },
+  ],
+};
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function memory(): PluginExecutionApprovalStorage {
+  const values = new Map<string, string>();
+  return {
+    getItem: async (key) => values.get(key) ?? null,
+    setItem: async (key, value) => void values.set(key, value),
+    removeItem: async (key) => void values.delete(key),
+  };
+}
+
+async function store() {
+  const approvals = new PluginExecutionApprovals(memory(), (id, code) =>
+    isShippedPluginCode(id, code, { list }),
+  );
+  await approvals.load();
+  return approvals;
+}
+
+describe("shipped plugin code", () => {
+  it("is genuine for this release and for an older one in the list", () => {
+    expect(isShippedPluginCode("fulcra-inbox", CODE, { list })).toBe(true);
+    expect(isShippedPluginCode("fulcra-inbox", "old", { list })).toBe(true);
+  });
+
+  it("is not genuine with one changed character or with another id", () => {
+    expect(isShippedPluginCode("fulcra-inbox", `${CODE};`, { list })).toBe(false);
+    expect(isShippedPluginCode("fulcra-inbox", CODE.replace("m", "n"), { list })).toBe(false);
+    expect(isShippedPluginCode("fulcra-leads", CODE, { list })).toBe(false);
+    expect(isShippedPluginCode("__proto__", CODE, { list })).toBe(false);
+  });
+
+  it("is not genuine when the hash cannot be made", () => {
+    const hash = () => {
+      throw new Error("no hash function");
+    };
+    expect(isShippedPluginCode("fulcra-inbox", CODE, { list, hash })).toBe(false);
+  });
+
+  it("runs without a question, saves nothing, and offers Block in Settings", async () => {
+    const approvals = await store();
+    expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(true);
+    expect(approvals.getDecision("host", "fulcra-inbox")).toBeNull();
+    expect(approvals.getEffectiveDecision("host", "fulcra-inbox")).toBe("approved");
+  });
+
+  it("asks again when the same installation sends other code", async () => {
+    const approvals = await store();
+    approvals.noteCode("host", "fulcra-inbox", CODE);
+    expect(approvals.isApprovedCode("host", "fulcra-inbox", "other")).toBe(false);
+    expect(approvals.getEffectiveDecision("host", "fulcra-inbox")).toBeNull();
+  });
+
+  it("lets Block win", async () => {
+    const approvals = await store();
+    approvals.setDecision("host", "fulcra-inbox", "declined");
+    expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);
+    expect(approvals.getEffectiveDecision("host", "fulcra-inbox")).toBe("declined");
+  });
+
+  it("does not run before the saved decisions are read", () => {
+    const approvals = new PluginExecutionApprovals(memory(), () => true);
+    expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);
+  });
+
+  it("has the built-in list in the app", () => {
+    expect(isShippedPluginCode("fulcra-inbox", CODE)).toBe(false);
+  });
+});

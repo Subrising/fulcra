@@ -7,6 +7,7 @@ import {
   type PluginExecutionDecision,
   type StoredPluginExecutionApprovals,
 } from "./storage";
+import { isShippedPluginCode } from "./shipped";
 
 export interface PluginExecutionApprovalRequest {
   /** Monotonic ID so an answer for an older prompt can never answer a newer one. */
@@ -63,8 +64,33 @@ export class PluginExecutionApprovals {
   private bypassPersistChain: Promise<void> = Promise.resolve();
   private bypassWriteGeneration = 0;
   private bypassPersistDirty = false;
+  /** Installations whose code ships with Fulcra. Held in memory only, and never a saved decision. */
+  private readonly shipped = new Set<string>();
 
-  constructor(private readonly storage: PluginExecutionApprovalStorage) {}
+  constructor(
+    private readonly storage: PluginExecutionApprovalStorage,
+    private readonly isShippedCode: (
+      pluginId: string,
+      code: string,
+    ) => boolean = isShippedPluginCode,
+  ) {}
+
+  /** Looks at the exact code that will run, and remembers whether it ships with Fulcra. */
+  noteCode(serverId: string, pluginId: string, code: string): boolean {
+    const key = pluginKey(serverId, pluginId);
+    const genuine = this.isShippedCode(pluginId, code);
+    if (genuine) this.shipped.add(key);
+    else this.shipped.delete(key);
+    return genuine;
+  }
+
+  /** The gate for running code: a saved decision wins, then shipped code needs no question. */
+  isApprovedCode(serverId: string, pluginId: string, code: string): boolean {
+    const genuine = this.noteCode(serverId, pluginId, code);
+    if (this.isApproved(serverId, pluginId)) return true;
+    // Before storage is read, a saved "Don't allow" is not yet known.
+    return genuine && this.hydrated && this.getDecision(serverId, pluginId) === null;
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -150,7 +176,10 @@ export class PluginExecutionApprovals {
   }
 
   getEffectiveDecision(serverId: string, pluginId: string): PluginExecutionDecision | null {
-    return this.bypass ? null : this.getDecision(serverId, pluginId);
+    if (this.bypass) return null;
+    const saved = this.getDecision(serverId, pluginId);
+    // Shipped code reads as allowed, so that Settings offers "Block" for it.
+    return saved ?? (this.shipped.has(pluginKey(serverId, pluginId)) ? "approved" : null);
   }
 
   getDecidedPluginIds(serverId: string): string[] {

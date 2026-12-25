@@ -43,7 +43,9 @@ export class PluginRegistry {
        * Required so no caller can omit the gate; pass `null` only in unit tests that
        * exercise unrelated registry mechanics.
        */
-      isExecutionApproved: ((serverId: string, pluginId: string) => boolean) | null;
+      isExecutionApproved:
+        | ((serverId: string, pluginId: string, clientBundle: string) => boolean)
+        | null;
     },
   ) {}
 
@@ -56,10 +58,13 @@ export class PluginRegistry {
     }
   }
 
-  private isAllowed(serverId: string, pluginId: string): boolean {
+  private isAllowed(
+    serverId: string,
+    plugin: { id: string; clientBundle?: string | null },
+  ): boolean {
     return this.dependencies.isExecutionApproved === null
       ? true
-      : this.dependencies.isExecutionApproved(serverId, pluginId);
+      : this.dependencies.isExecutionApproved(serverId, plugin.id, plugin.clientBundle ?? "");
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -124,7 +129,7 @@ export class PluginRegistry {
       .filter((plugin) => plugin.timelineTransformers.length > 0)
       .map((plugin) => `${plugin.id}\0${plugin.clientBundle}`);
     const preserved = catalog.flatMap((entry) => {
-      if (!this.isAllowed(serverId, entry.id)) return [];
+      if (!this.isAllowed(serverId, entry)) return [];
       const existing = previous.find(
         (plugin) =>
           plugin.id !== options.replacePluginId &&
@@ -177,8 +182,8 @@ export class PluginRegistry {
   pruneDisallowed(serverId: string): void {
     const previous = this.byHost.get(serverId);
     if (!previous || previous.length === 0) return;
-    const kept = previous.filter((plugin) => this.isAllowed(serverId, plugin.id));
-    const removed = previous.filter((plugin) => !this.isAllowed(serverId, plugin.id));
+    const kept = previous.filter((plugin) => this.isAllowed(serverId, plugin));
+    const removed = previous.filter((plugin) => !this.isAllowed(serverId, plugin));
     if (removed.length === 0) return;
     for (const plugin of removed) {
       this.evaluationErrors.delete(`${serverId}/${plugin.id}`);
@@ -230,7 +235,7 @@ export class PluginRegistry {
     try {
       if (!entry.clientBundle) return [];
       assertPluginCompatibility({ ...entry, version: this.dependencies.version, runtime: "app" });
-      if (!this.isAllowed(serverId, entry.id)) {
+      if (!this.isAllowed(serverId, entry)) {
         this.evaluationErrors.delete(key);
         return [];
       }
@@ -368,8 +373,8 @@ export const pluginRegistry = new PluginRegistry({
   },
   version: resolveAppVersion(),
   createRuntime: createPluginClientRuntime,
-  isExecutionApproved: (serverId, pluginId) =>
-    pluginExecutionApprovals.isApproved(serverId, pluginId),
+  isExecutionApproved: (serverId, pluginId, clientBundle) =>
+    pluginExecutionApprovals.isApprovedCode(serverId, pluginId, clientBundle),
 });
 
 export function useInstalledPlugins(): InstalledPlugin[] {

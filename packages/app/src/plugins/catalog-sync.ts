@@ -30,7 +30,9 @@ export interface PluginCatalogSyncDeps {
     PluginExecutionApprovals,
     "load" | "reconcileHostPlugins" | "clearHostPending" | "subscribe"
   > &
-    Partial<Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins">>;
+    Partial<
+      Pick<PluginExecutionApprovals, "getDecidedPluginIds" | "pruneHostPlugins" | "noteCode">
+    >;
   onCatalogChanged(serverId: string): void;
 }
 

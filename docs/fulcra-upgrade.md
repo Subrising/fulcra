@@ -63,19 +63,19 @@ Keep the sandbox restrictions in force. Confirm the listening address belongs to
 
 ## Controls for the release lead
 
-| Control | Effect |
-| --- | --- |
-| `fulcraStart` | Defaults to `for-you`. Select `home` for Home and Inbox. |
-| `fulcraLayout` | Defaults to `compact`. Select `detailed` for more labels. Leads stay first. |
-| `fulcraContext` | Defaults to `hide`. Select `show` for context from the loaded chat. |
-| `sendBehavior` | Defaults to `steer`. Check the saved preference. |
-| `agents.resumeOnStartup` | Enable after the copy checks. At most two agents resume at once. |
-| `agents.idleRuntimeCleanup` | Check that idle cleanup leaves agents with background work alone. |
-| `fulcra.autoResumeOnLimit` | Set to false to stop limit recovery. The environment switch can also stop recovery. |
-| `fulcra.recoverIdleTurns` | Off by default. Only eligible pool workers can continue. |
-| `fulcra.autoArchiveFinishedWorkers` | Off by default. At most one eligible worker per pass. No deletion. |
-| `fulcra.ledgerDispatchEnabled` | Also requires `FULCRA_LEDGER_DISPATCH=1` and a POSIX lease. Keep off during copy tests. |
-| `FULCRA_ROLLOUT_SENDS=1` | Allows the temporary remote notice route for a verified reporting line. Inspect uncertain receipts before any retry. |
+| Control                             | Effect                                                                                                               |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `fulcraStart`                       | Defaults to `for-you`. Select `home` for Home and Inbox.                                                             |
+| `fulcraLayout`                      | Defaults to `compact`. Select `detailed` for more labels. Leads stay first.                                          |
+| `fulcraContext`                     | Defaults to `hide`. Select `show` for context from the loaded chat.                                                  |
+| `sendBehavior`                      | Defaults to `steer`. Check the saved preference.                                                                     |
+| `agents.resumeOnStartup`            | Enable after the copy checks. At most two agents resume at once.                                                     |
+| `agents.idleRuntimeCleanup`         | Check that idle cleanup leaves agents with background work alone.                                                    |
+| `fulcra.autoResumeOnLimit`          | Set to false to stop limit recovery. The environment switch can also stop recovery.                                  |
+| `fulcra.recoverIdleTurns`           | Off by default. Only eligible pool workers can continue.                                                             |
+| `fulcra.autoArchiveFinishedWorkers` | Off by default. At most one eligible worker per pass. No deletion.                                                   |
+| `fulcra.ledgerDispatchEnabled`      | Also requires `FULCRA_LEDGER_DISPATCH=1` and a POSIX lease. Keep off during copy tests.                              |
+| `FULCRA_ROLLOUT_SENDS=1`            | Allows the temporary remote notice route for a verified reporting line. Inspect uncertain receipts before any retry. |
 
 ## Security review and phone continuity
 
@@ -90,6 +90,22 @@ It rejects new pairing and logs use. Direct compatibility also requires relay ac
 Before switching any host, prove the old client can reconnect without user action.
 Check phone chat and dictation. Keep the previous working host available while testing another host.
 Keep existing routes during the transition. Verify each connected host before retiring its old route.
+
+### Shipped plugins run without a question
+
+The app asks before it runs the client code of a plugin from a host. It does not ask for `fulcra-inbox` and `fulcra-leads`
+when the SHA-256 of the exact code that it runs is in the list in the app, under the same plugin id. The host's word
+"built-in" and a hash from the host are not used. A saved "Don't allow" or "Block" wins, and no decision is saved for
+shipped code. If the app cannot make the hash, it asks. The rule covers client code only; these two plugins load no more
+code from the host at run time.
+
+The list holds this release and at most four releases before it, so a newer app does not ask about an older host. An older
+app with a newer host asks. After a change to one of the two plugins, their shared code or the esbuild version, run
+`node packages/server/scripts/builtin-plugin-hashes.mjs --write` with a built server. The server build fails on an old list.
+The `tsconfig.json` and `package.json` in the two plugin folders keep the code equal in every folder: do not remove them.
+`alwaysStrict` is off there because esbuild ignores a `tsconfig.json` below `node_modules`, as in a packed install.
+
+Known limit: a host that a person paired can send the genuine code and put its own data on those screens.
 
 ## Changes that affect recovery
 

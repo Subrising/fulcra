@@ -236,11 +236,14 @@ afterEach(() => {
   for (const cleanup of cleanups.splice(0).toReversed()) cleanup();
 });
 
-function createHarness(initialApprovals?: Record<string, Record<string, "approved" | "declined">>) {
+function createHarness(
+  initialApprovals?: Record<string, Record<string, "approved" | "declined">>,
+  isShippedCode?: (pluginId: string, code: string) => boolean,
+) {
   const hosts = new FakeHostStore();
   const features = new FakeFeatureStore();
   const audio = createPluginAudioOutput();
-  const approvals = new PluginExecutionApprovals(memoryStorage(initialApprovals));
+  const approvals = new PluginExecutionApprovals(memoryStorage(initialApprovals), isShippedCode);
   let evaluations = 0;
   let disposals = 0;
   const removedHosts: string[] = [];
@@ -250,7 +253,8 @@ function createHarness(initialApprovals?: Record<string, Record<string, "approve
   const registry = new PluginRegistry({
     localeSource: { getLocale: () => "en", subscribe: () => () => {} },
     version: appPackage.version,
-    isExecutionApproved: (serverId, pluginId) => approvals.isApproved(serverId, pluginId),
+    isExecutionApproved: (serverId, pluginId, clientBundle) =>
+      approvals.isApprovedCode(serverId, pluginId, clientBundle),
     createRuntime(installation) {
       evaluations += 1;
       return {
@@ -709,4 +713,25 @@ it("forwards plugin playAudio through late-bound audio output across engine swap
   detach2();
 
   expect(played).toEqual(["engine-1", "engine-2"]);
+});
+
+it("runs shipped code without a question and still asks about all other code", async () => {
+  const genuine = probeCatalog("alpha")[0]!;
+  const h = createHarness(
+    undefined,
+    (pluginId, code) => pluginId === "alpha" && code === genuine.clientBundle,
+  );
+  const client = new FakeDaemonClient("a");
+  // "beta" sends the same bytes as "alpha": the right code under the wrong id.
+  client.catalog = [genuine, probeCatalog("beta")[0]!];
+  h.hosts.setHost("host-a", { client, connected: true });
+  h.features.setServerInfo("host-a", serverInfo("host-a", true));
+
+  h.start();
+  await expect.poll(() => h.approvals.getQueueState().current?.pluginId).toBe("beta");
+  expect(h.approvals.getQueueState().totalInBatch).toBe(1);
+  expect(h.registry.getSnapshot().map((item) => item.id)).toEqual(["alpha"]);
+
+  h.approvals.setDecision("host-a", "alpha", "declined");
+  await expect.poll(() => h.registry.getSnapshot()).toEqual([]);
 });
