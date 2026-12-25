@@ -208,8 +208,10 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           // runtime imports still go through normal dependency resolution below.
           if (typeOnly && specifier.startsWith("@getpaseo/protocol/")) continue;
           // Host modules have separately enforced SDK boundaries and need no local installation.
+          // Their declarations are not plugin modules: a built-in plugin in a built or installed
+          // server package is inside the directory of that package.
           if (
-            (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
+            (SERVER_HOST_MODULES as readonly string[]).includes(specifier) ||
             /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
             isNodeSpecifier(specifier) ||
             packageSpecifier === "@types/node"

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import test from "node:test";
@@ -24,7 +24,7 @@ async function findEntry(directory, names) {
   return null;
 }
 
-test("built output compiles and starts every listed built-in", async () => {
+test("built output compiles and starts every listed built-in", async (t) => {
   assert.equal(resolveBuiltinPluginsRoot(), packagedRoot);
   const { version } = JSON.parse(
     await readFile(path.join(repoRoot, "packages/server/package.json"), "utf8"),
@@ -58,26 +58,41 @@ test("built output compiles and starts every listed built-in", async () => {
     },
   });
   try {
+    const shipped = await readdir(packagedRoot, { withFileTypes: true });
+    assert.deepEqual(
+      shipped.flatMap((entry) => (entry.isDirectory() ? [entry.name] : [])).sort(),
+      [...builtinPlugins].sort(),
+      "the built folder and the built-in list must name the same plugins",
+    );
+    // One subtest for each plugin, so that one failure does not hide the next one.
     for (const id of builtinPlugins) {
-      const directory = path.join(packagedRoot, id);
-      assert.equal((await readPluginManifest(directory)).id, id);
-      const bundles = await compilePlugin({
-        server: await findEntry(directory, ["index.server.ts", "index.server.tsx"]),
-        client: await findEntry(directory, ["index.client.ts", "index.client.tsx"]),
-      });
-      assert.ok(bundles.serverBundle, `${id} must compile a server bundle`);
-      await runtime.startBuiltinPlugin({ id, directory });
-      assert.ok(runtime.catalog().some((plugin) => plugin.id === id));
-      if (id.endsWith("-usage-source")) {
-        const sourceId = id.slice(0, -"-usage-source".length);
-        assert.ok(
-          runtime.getUsageSourceRegistrations(id).some((source) => source.id === sourceId),
-          `${id} must register usage source ${sourceId}`,
-        );
-      }
+      await t.test(id, () =>
+        loadBuiltin(runtime, id).catch((error) => {
+          throw new Error(`built-in plugin ${id} did not load: ${error.message}`, { cause: error });
+        }),
+      );
     }
   } finally {
     await runtime.stopAll();
     await rm(settingsDirectory, { recursive: true, force: true });
   }
 });
+
+async function loadBuiltin(runtime, id) {
+  const directory = path.join(packagedRoot, id);
+  assert.equal((await readPluginManifest(directory)).id, id);
+  const bundles = await compilePlugin({
+    server: await findEntry(directory, ["index.server.ts", "index.server.tsx"]),
+    client: await findEntry(directory, ["index.client.ts", "index.client.tsx"]),
+  });
+  assert.ok(bundles.serverBundle, `${id} must compile a server bundle`);
+  await runtime.startBuiltinPlugin({ id, directory });
+  assert.ok(runtime.catalog().some((plugin) => plugin.id === id));
+  if (id.endsWith("-usage-source")) {
+    const sourceId = id.slice(0, -"-usage-source".length);
+    assert.ok(
+      runtime.getUsageSourceRegistrations(id).some((source) => source.id === sourceId),
+      `${id} must register usage source ${sourceId}`,
+    );
+  }
+}
