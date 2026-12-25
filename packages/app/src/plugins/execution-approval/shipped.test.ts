@@ -84,8 +84,11 @@ describe("shipped plugin code", () => {
   });
 
   it("asks when the saved decisions cannot be read", async () => {
+    const writes: string[] = [];
     const broken = {
       ...memory(),
+      setItem: async (key: string) => void writes.push(key),
+      removeItem: async (key: string) => void writes.push(key),
       getItem: async () => {
         throw new Error("storage is broken");
       },
@@ -93,6 +96,9 @@ describe("shipped plugin code", () => {
     const approvals = new PluginExecutionApprovals(broken, () => true);
     await approvals.load();
     expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);
+    approvals.setDecision("host", "other", "approved");
+    await approvals.flushPersistence();
+    expect(writes).toEqual([]);
   });
 
   it("does not run before the saved decisions are read", () => {

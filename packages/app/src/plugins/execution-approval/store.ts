@@ -443,7 +443,8 @@ export class PluginExecutionApprovals {
   }
 
   private schedulePersist(): void {
-    if (!this.hydrated || this.persistPending) return;
+    // A save over a record that could not be read can remove a stored "Don't allow".
+    if (!this.hydrated || this.decisionsUnread || this.persistPending) return;
     this.persistPending = true;
     this.persistChain = this.persistChain
       .then(async () => {

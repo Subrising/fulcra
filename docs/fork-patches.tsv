@@ -349,9 +349,9 @@ pairing	A	175	0	packages/server/src/server/websocket/existing-device.ts
 pairing	M	190	1	packages/server/src/server/websocket/secure-relay-ingress.test.ts
 pairing	M	200	32	packages/server/src/server/websocket/secure-relay-ingress.ts
 plugin-host	A	12	0	packages/app/src/plugins/execution-approval/shipped-hashes.json
-plugin-host	A	106	0	packages/app/src/plugins/execution-approval/shipped.test.ts
+plugin-host	A	112	0	packages/app/src/plugins/execution-approval/shipped.test.ts
 plugin-host	A	38	0	packages/app/src/plugins/execution-approval/shipped.ts
-plugin-host	M	39	3	packages/app/src/plugins/execution-approval/store.ts
+plugin-host	M	41	4	packages/app/src/plugins/execution-approval/store.ts
 plugin-host	M	5	5	packages/app/src/plugins/gallery/plugin-sidebar.test.tsx
 plugin-host	M	2	2	packages/app/src/plugins/gallery/plugin-sidebar.tsx
 plugin-host	M	14	9	packages/app/src/plugins/registry.ts
