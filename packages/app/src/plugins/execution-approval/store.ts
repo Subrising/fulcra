@@ -80,7 +80,8 @@ export class PluginExecutionApprovals {
   /** Looks at the exact code that will run, and remembers whether it ships with Fulcra. */
   noteCode(serverId: string, pluginId: string, code: string): boolean {
     const key = pluginKey(serverId, pluginId);
-    const genuine = this.isShippedCode(pluginId, code);
+    // With saved choices unread, shipped code is asked about like all other code.
+    const genuine = !this.decisionsUnread && this.isShippedCode(pluginId, code);
     if (genuine) this.shipped.add(key);
     else this.shipped.delete(key);
     return genuine;
@@ -91,7 +92,7 @@ export class PluginExecutionApprovals {
     const genuine = this.noteCode(serverId, pluginId, code);
     if (this.isApproved(serverId, pluginId)) return true;
     // Until storage is read, a saved "Don't allow" is not known.
-    if (!genuine || !this.hydrated || this.decisionsUnread) return false;
+    if (!genuine || !this.hydrated) return false;
     return this.getDecision(serverId, pluginId) === null;
   }
 
@@ -443,13 +444,13 @@ export class PluginExecutionApprovals {
   }
 
   private schedulePersist(): void {
-    // A save over a record that could not be read can remove a stored "Don't allow".
-    if (!this.hydrated || this.decisionsUnread || this.persistPending) return;
+    if (!this.hydrated || this.persistPending) return;
     this.persistPending = true;
     this.persistChain = this.persistChain
       .then(async () => {
         while (this.persistPending) {
           this.persistPending = false;
+          if (this.decisionsUnread) await this.keepStoredBlocks();
           await savePluginExecutionApprovals(this.storage, this.serializeDecisions());
         }
         return undefined;
@@ -457,6 +458,22 @@ export class PluginExecutionApprovals {
       .catch((error) => {
         console.warn("[Plugins] Failed to save client execution approvals", error);
       });
+  }
+
+  /**
+   * A save must not remove a "Don't allow" that could not be read at start. If the record still cannot
+   * be read, this throws, the record stays as it is, and the next change tries again.
+   */
+  private async keepStoredBlocks(): Promise<void> {
+    const stored = await loadPluginExecutionApprovals(this.storage);
+    for (const [serverId, entries] of Object.entries(stored)) {
+      for (const [pluginId, decision] of Object.entries(entries)) {
+        if (decision !== "declined" || this.getDecision(serverId, pluginId) !== null) continue;
+        this.writeDecisionToMap(serverId, pluginId, decision);
+      }
+    }
+    this.decisionsUnread = false;
+    this.publish();
   }
 
   private publish(): void {

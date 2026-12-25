@@ -96,9 +96,41 @@ describe("shipped plugin code", () => {
     const approvals = new PluginExecutionApprovals(broken, () => true);
     await approvals.load();
     expect(approvals.isApprovedCode("host", "fulcra-inbox", CODE)).toBe(false);
+    // Not exempt from the question either, or the plugin would be neither asked about nor run.
+    expect(approvals.noteCode("host", "fulcra-inbox", CODE)).toBe(false);
     approvals.setDecision("host", "other", "approved");
     await approvals.flushPersistence();
     expect(writes).toEqual([]);
+  });
+
+  it("keeps a stored Block when the first read fails and a later save succeeds", async () => {
+    const storage = memory();
+    const first = new PluginExecutionApprovals(storage, () => true);
+    await first.load();
+    first.setDecision("host", "fulcra-inbox", "declined");
+    await first.flushPersistence();
+
+    let fail = true;
+    const approvals = new PluginExecutionApprovals(
+      {
+        ...storage,
+        getItem: async (key) => {
+          if (fail) throw new Error("storage is busy");
+          return storage.getItem(key);
+        },
+      },
+      () => true,
+    );
+    await approvals.load();
+    fail = false;
+    approvals.setDecision("host", "other", "approved");
+    await approvals.flushPersistence();
+
+    expect(approvals.getDecision("host", "fulcra-inbox")).toBe("declined");
+    const next = new PluginExecutionApprovals(storage, () => true);
+    await next.load();
+    expect(next.getDecision("host", "fulcra-inbox")).toBe("declined");
+    expect(next.getDecision("host", "other")).toBe("approved");
   });
 
   it("does not run before the saved decisions are read", () => {
