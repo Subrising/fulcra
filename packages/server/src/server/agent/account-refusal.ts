@@ -10,16 +10,11 @@ import type { AgentManager } from "./agent-manager.js";
 
 type Manager = Pick<
   AgentManager,
-  | "subscribe"
-  | "getAgent"
-  | "getLastAssistantMessage"
-  | "matchesDispatchAccount"
-  | "hasInFlightRun"
-  | "reloadAgentSession"
+  "subscribe" | "getAgent" | "matchesDispatchAccount" | "hasInFlightRun" | "reloadAgentSession"
 >;
 
 /**
- * FU-112 and FU-898: a turn that ends with a revoked token or a refused plan takes its account out of the pool.
+ * FU-112 and FU-898: a turn that fails with a revoked token or a refused plan takes its account out of the pool.
  * When another account is ready, the idle session is opened again, so that its next turn uses that account.
  * The stopped turn is not sent again.
  */
@@ -63,15 +58,11 @@ export function startAccountRefusal(input: {
       }
       if (event.type !== "agent_stream") return;
       const { agentId, event: turn } = event;
-      if (turn.type === "turn_failed") {
-        const line = turn.error.trim();
-        if (isRefusedAccountLine(line)) void refused(agentId, line).catch(failed);
-      } else if (turn.type === "turn_completed" && turn.turnId) {
-        void manager
-          .getLastAssistantMessage(agentId, turn.turnId)
-          .then((text) => (isRefusedAccountLine(text) ? refused(agentId, text!.trim()) : undefined))
-          .catch(failed);
-      }
+      // Only a failed turn counts: the Claude program raises it for an error of the service. The text of an
+      // answer is written by the model, so it is never proof about an account.
+      if (turn.type !== "turn_failed") return;
+      const line = turn.error.trim();
+      if (isRefusedAccountLine(line)) void refused(agentId, line).catch(failed);
     },
     { replayState: false },
   );

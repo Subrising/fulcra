@@ -1,6 +1,8 @@
 patch	status	added	deleted	file
 accounts	M	9	3	packages/cli/src/cli.ts
 accounts	A	71	0	packages/cli/src/commands/account.ts
+accounts	M	1	1	packages/desktop/src/integrations/cli-install/install.ts
+accounts	M	1	1	packages/desktop/src/integrations/cli-install/shell-rc.ts
 accounts	A	260	0	packages/server/fulcra-accounts/accounts.d.mts
 accounts	A	1749	0	packages/server/fulcra-accounts/accounts.mjs
 accounts	A	1794	0	packages/server/fulcra-accounts/accounts.test.mjs
@@ -13,8 +15,8 @@ accounts	A	41	0	packages/server/fulcra-accounts/scratch-keychain.fixture.mjs
 accounts	A	9	0	packages/server/fulcra-accounts/summary.d.mts
 accounts	A	31	0	packages/server/fulcra-accounts/summary.mjs
 accounts	A	34	0	packages/server/src/server/agent/account-launch.ts
-accounts	A	110	0	packages/server/src/server/agent/account-refusal.test.ts
-accounts	A	78	0	packages/server/src/server/agent/account-refusal.ts
+accounts	A	121	0	packages/server/src/server/agent/account-refusal.test.ts
+accounts	A	69	0	packages/server/src/server/agent/account-refusal.ts
 accounts	A	89	0	packages/server/src/server/agent/pool-usage.test.ts
 accounts	A	102	0	packages/server/src/server/agent/pool-usage.ts
 accounts	A	257	0	packages/server/src/server/agent/providers/claude/claude-launch-credential.test.ts
@@ -28,6 +30,8 @@ accounts	A	1	0	packages/server/src/server/limit-resume/parse-reset.ts
 accounts	A	849	0	packages/server/src/server/limit-resume/service.test.ts
 accounts	A	36	0	packages/server/src/server/limit-resume/service.ts
 accounts	A	141	0	packages/server/src/server/limit-resume/start.ts
+accounts	M	5	5	packages/server/src/server/mcp-server/internal/http-server.ts
+accounts	M	1	1	packages/server/src/server/mcp-server/internal/oauth.ts
 admission	M	30	0	packages/cli/src/commands/agent/archive.test.ts
 admission	M	2	0	packages/server/src/server/authorization/operation-permissions.ts
 branding	A	118	0	docs/fulcra-upgrade.md
@@ -143,6 +147,7 @@ core-fixes	A	127	0	packages/server/src/server/compat-finish.test.ts
 core-fixes	A	157	0	packages/server/src/server/compat-finish.ts
 core-fixes	A	289	0	packages/server/src/server/compat-send-route.test.ts
 core-fixes	A	273	0	packages/server/src/server/compat-send-route.ts
+core-fixes	M	1	1	packages/server/src/server/connected-clients.ts
 core-fixes	A	110	0	packages/server/src/server/fulcra-migration.test.ts
 core-fixes	A	411	0	packages/server/src/server/host-memory-guard.test.ts
 core-fixes	A	413	0	packages/server/src/server/host-memory-guard.ts
@@ -223,6 +228,8 @@ desktop-runtime	A	63	0	packages/desktop/src/daemon/boot-policy.ts
 desktop-runtime	M	7	3	packages/desktop/src/daemon/daemon-manager.ts
 desktop-runtime	M	45	33	packages/desktop/src/daemon/desktop-packaging.test.ts
 desktop-runtime	M	10	3	packages/desktop/src/main.ts
+desktop-runtime	M	1	1	packages/desktop/src/window/window-manager.test.ts
+desktop-runtime	M	1	1	packages/desktop/src/window/window-manager.ts
 desktop-runtime	M	3	1	packages/server/src/server/bootstrap.smoke.test.ts
 desktop-runtime	M	287	30	packages/server/src/server/bootstrap.ts
 desktop-runtime	M	18	2	packages/server/src/server/config.test.ts
@@ -231,6 +238,8 @@ desktop-runtime	M	7	1	packages/server/src/server/daemon-worker.ts
 desktop-runtime	A	33	0	packages/server/src/server/dictation/common-words.ts
 desktop-runtime	A	102	0	packages/server/src/server/dictation/names.test.ts
 desktop-runtime	A	175	0	packages/server/src/server/dictation/names.ts
+desktop-runtime	M	1	1	packages/server/src/server/session/daemon/daemon-self-updater.test.ts
+desktop-runtime	M	1	1	packages/server/src/server/session/daemon/daemon-self-updater.ts
 desktop-runtime	M	15	1	packages/server/src/server/speech/speech-settings.ts
 durability	M	10	6	packages/app/src/agent-stream/chat-outline/use-chat-outline.ts
 durability	M	18	1	packages/server/src/server/agent/activity-curator.test.ts
@@ -264,8 +273,12 @@ features	M	1	1	packages/app/src/composer/actions.ts
 features	M	2	0	packages/app/src/composer/editing-session/index.tsx
 features	M	49	2	packages/app/src/composer/input/input.tsx
 features	A	116	0	packages/app/src/composer/input/name-marks.tsx
+features	M	1	1	packages/app/src/diagnostics/app-diagnostic-report.ts
+features	M	1	1	packages/app/src/hooks/use-agent-autocomplete.ts
 features	M	29	0	packages/app/src/hooks/use-settings/storage.test.ts
 features	M	9	0	packages/app/src/hooks/use-settings/storage.ts
+features	M	1	1	packages/app/src/mcp-server/connect-apps.ts
+features	M	1	1	packages/app/src/screens/workspace/workspace-route-state.ts
 features	M	12	0	packages/app/src/types/stream.ts
 image-retention	M	18	3	packages/server/src/server/agent/providers/provider-image-output.ts
 orchestration	M	132	0	packages/app/src/agent-stream/agent-stream-live-turn.browser.test.tsx
@@ -305,11 +318,13 @@ pairing	M	4	0	packages/relay/package.json
 pairing	A	19	0	packages/relay/src/existing-devices/base64.ts
 pairing	A	222	0	packages/relay/src/existing-devices/crypto.ts
 pairing	A	657	0	packages/relay/src/existing-devices/encrypted-channel.ts
+pairing	M	5	5	packages/server/src/server/mcp-server/internal/pages.ts
 pairing	M	13	1	packages/server/src/server/websocket-server.ts
 pairing	A	72	0	packages/server/src/server/websocket/existing-device.test.ts
 pairing	A	175	0	packages/server/src/server/websocket/existing-device.ts
 pairing	M	190	1	packages/server/src/server/websocket/secure-relay-ingress.test.ts
 pairing	M	200	32	packages/server/src/server/websocket/secure-relay-ingress.ts
+plugin-host	M	2	2	packages/app/src/plugins/gallery/plugin-sidebar.tsx
 plugin-host	M	8	0	packages/app/src/plugins/sidebar-items/index.tsx
 plugin-host	M	14	0	packages/app/src/plugins/sidebar-view/index.tsx
 plugin-host	M	48	2	packages/app/src/plugins/sidebar-view/picker.tsx

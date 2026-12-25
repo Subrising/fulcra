@@ -67,12 +67,23 @@ describe("account refusal", () => {
     expect(account.limitedUntil ?? null).toBeNull();
   });
 
-  it("reads the last answer of a turn that completed", async () => {
+  it("never takes the text of an answer as proof about an account", async () => {
     const t = await setup(true);
-    t.state.last = "Failed to authenticate: OAuth token revoked.";
+    t.state.last = PLAN;
     t.stream({ type: "turn_completed", provider: "claude", turnId: "t1" });
+    await settle();
+    expect((await t.stored()).revoked ?? null).toBeNull();
+    expect(t.reload).not.toHaveBeenCalled();
+  });
+
+  it("takes a revoked token out of the pool too", async () => {
+    const t = await setup(true);
+    t.stream({
+      type: "turn_failed",
+      provider: "claude",
+      error: "Failed to authenticate: OAuth token revoked.",
+    });
     await vi.waitFor(() => expect(t.reload).toHaveBeenCalledTimes(1));
-    expect((await t.stored()).revoked).toBeTruthy();
   });
 
   it("waits until the turn is over before it opens the session again", async () => {
