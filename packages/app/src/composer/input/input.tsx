@@ -12,6 +12,7 @@ import {
   type ComposerEditingSession,
 } from "@/composer/editing-session";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { TouchArea } from "@/components/ui/touch-area";
 import {
   View,
   Platform,
@@ -962,6 +963,7 @@ function SendButtonTooltip({
             glyph={glyph}
           />
         </View>
+        <TouchArea />
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
         <SendTooltipBody label={sendTooltipLabel} sendKeys={sendKeys} />
@@ -2241,24 +2243,30 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const renderAttachButtonIcon = useCallback(
       ({ hovered }: { hovered?: boolean }) => (
-        <AttachButtonIcon
-          hovered={Boolean(hovered)}
-          onAttachButtonRef={onAttachButtonRef}
-          glyph={toolbarGlyph}
-        />
+        <>
+          <AttachButtonIcon
+            hovered={Boolean(hovered)}
+            onAttachButtonRef={onAttachButtonRef}
+            glyph={toolbarGlyph}
+          />
+          <TouchArea />
+        </>
       ),
       [onAttachButtonRef, toolbarGlyph],
     );
 
     const renderVoiceButtonIcon = useCallback(
       ({ hovered }: { hovered?: boolean }) => (
-        <VoiceButtonIcon
-          hovered={Boolean(hovered)}
-          isDictating={isDictating}
-          isMutedRealtime={Boolean(isRealtimeVoiceForCurrentAgent && voice?.isMuted)}
-          glyph={toolbarGlyph}
-          discGlyphSize={discGlyphSize}
-        />
+        <>
+          <VoiceButtonIcon
+            hovered={Boolean(hovered)}
+            isDictating={isDictating}
+            isMutedRealtime={Boolean(isRealtimeVoiceForCurrentAgent && voice?.isMuted)}
+            glyph={toolbarGlyph}
+            discGlyphSize={discGlyphSize}
+          />
+          <TouchArea />
+        </>
       ),
       [isDictating, isRealtimeVoiceForCurrentAgent, voice?.isMuted, toolbarGlyph, discGlyphSize],
     );

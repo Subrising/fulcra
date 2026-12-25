@@ -5,6 +5,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
+import { TouchArea } from "@/components/ui/touch-area";
 import type { ComboboxProps } from "@/components/ui/combobox";
 import {
   AdaptiveModalSheet,
@@ -504,6 +505,7 @@ function ModelSelectorTrigger({
       <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
         {labels.triggerLabel}
       </Text>
+      <TouchArea />
     </ComboboxTrigger>
   );
 }

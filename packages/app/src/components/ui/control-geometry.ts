@@ -111,10 +111,10 @@ export const TOOLBAR_DISC_SIZES = { touch: 36, pointer: 28 } satisfies SizingVal
 export const TOOLBAR_DISC_SIZE = bySizing(TOOLBAR_DISC_SIZES);
 
 /**
- * The space between adjacent toolbar controls. Touch-sized there is none: each control lays out at
- * its fully rounded highlight, so neighbouring highlights touch and never overlap.
+ * The space between adjacent toolbar controls. Each control lays out at its fully rounded highlight.
  */
-export const TOOLBAR_CONTROL_GAPS = { touch: 0, pointer: 4 } satisfies SizingValue;
+// FULCRA: touch-sized, a disc is 36 and its touch area 48, so 12 keeps neighbouring areas apart (upstream 0).
+export const TOOLBAR_CONTROL_GAPS = { touch: 12, pointer: 4 } satisfies SizingValue;
 export const TOOLBAR_CONTROL_GAP = bySizing(TOOLBAR_CONTROL_GAPS);
 
 /** A labelled toolbar control's padding on each side of its content. */

@@ -4,6 +4,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { ComboboxTrigger, type ComboboxTriggerState } from "@/components/ui/combobox-trigger";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
+import { bySizing } from "@/components/ui/control-sizing";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
@@ -200,6 +201,14 @@ export const FieldTrigger = forwardRef<View, FieldTriggerProps>(function FieldTr
 
 // Height of a badge. The desktop row sizes from it.
 export const FIELD_BADGE_HEIGHT = CONTROL_HEIGHTS.sm;
+// FULCRA: on touch screens a badge presses over 48, but keeps upstream's place in the layout. It grows mostly
+// upward (12 up, 4 down), because the composer starts just below. The top padding keeps the text where it was.
+const BADGE_REACH = {
+  height: CONTROL_HEIGHTS.md,
+  marginTop: bySizing({ touch: -12, pointer: 0 }),
+  marginBottom: bySizing({ touch: -4, pointer: 0 }),
+  paddingTop: bySizing({ touch: 8, pointer: 0 }),
+};
 // Height of a compact field: label line plus value line. The compact stack reserves rows from it.
 export const FIELD_HEIGHT = 56;
 
@@ -207,7 +216,7 @@ const styles = StyleSheet.create((theme) => ({
   badge: {
     flexDirection: "row",
     alignItems: "center",
-    height: FIELD_BADGE_HEIGHT,
+    ...BADGE_REACH,
     maxWidth: 240,
     overflow: "hidden",
     paddingHorizontal: theme.spacing[2],

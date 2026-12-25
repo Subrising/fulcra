@@ -11,6 +11,7 @@ import Svg, { Circle } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { TouchArea } from "@/components/ui/touch-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -240,6 +241,7 @@ export function ContextWindowMeter({
         >
           {ring}
           {percentageLabel}
+          <TouchArea />
         </Pressable>
         <DetailsSheet open={isSheetOpen} onClose={closeSheet} title={t("contextWindow.title")}>
           <ContextWindowDetails
@@ -274,6 +276,7 @@ export function ContextWindowMeter({
           >
             {ring}
             {percentageLabel}
+            <TouchArea />
           </Pressable>
         </TooltipTrigger>
         <TooltipContent

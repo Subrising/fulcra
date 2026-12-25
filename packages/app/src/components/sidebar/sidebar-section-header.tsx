@@ -10,6 +10,7 @@ import {
 } from "@/components/sidebar/sidebar-group-header";
 import { controlSizingForLayout } from "@/components/ui/control-geometry";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import {
   SIDEBAR_CONTENT_END_INSET,
   SIDEBAR_TRAILING_CONTROL_GAP,
@@ -87,6 +88,11 @@ export function SidebarSectionHeader({
 
   const sizing = controlSizingForLayout(useIsCompactFormFactor());
   const hitSlop = useMemo(() => sectionHeaderHitSlop(sizing), [sizing]);
+  // FULCRA: the web ignores hitSlop, so the press target itself reaches the same height.
+  const webReach = useMemo(
+    () => (isWeb ? { top: -hitSlop.top, bottom: -hitSlop.bottom } : undefined),
+    [hitSlop],
+  );
   const chevronAfterTitle = chevron === "afterTitle" && (hovered || revealsWithoutHover);
   const actionSlot = useMemo(
     () =>
@@ -127,6 +133,7 @@ export function SidebarSectionHeader({
       aria-expanded={!collapsed}
       onPress={onToggle}
       hitSlop={hitSlop}
+      pressTargetStyle={webReach}
       onHoverIn={handleHoverIn}
       onHoverOut={handleHoverOut}
       highlightStyle={sidebarGroupStyles.headerPressed}

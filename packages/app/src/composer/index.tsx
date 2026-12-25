@@ -8,6 +8,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { TouchArea } from "@/components/ui/touch-area";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { ReplaceTextOptions } from "@/components/ui/text-input";
@@ -808,17 +809,20 @@ function ComposerVoiceModeButton({
           ? iconForegroundMapping
           : iconForegroundMutedMapping;
       return (
-        <View style={styles.voiceModeDisc}>
-          {isVoiceSwitching ? (
-            <LoadingSpinner size="small" color="white" />
-          ) : (
-            <ThemedAudioLines
-              size={glyph.size}
-              strokeWidth={glyph.strokeWidth}
-              uniProps={colorMapping}
-            />
-          )}
-        </View>
+        <>
+          <View style={styles.voiceModeDisc}>
+            {isVoiceSwitching ? (
+              <LoadingSpinner size="small" color="white" />
+            ) : (
+              <ThemedAudioLines
+                size={glyph.size}
+                strokeWidth={glyph.strokeWidth}
+                uniProps={colorMapping}
+              />
+            )}
+          </View>
+          <TouchArea />
+        </>
       );
     },
     [glyph, isVoiceSwitching],

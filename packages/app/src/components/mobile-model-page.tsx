@@ -8,6 +8,7 @@ import Layers from "lucide-react-native/icons/layers";
 import type { AgentProfilePickerRow } from "@/agent-profiles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { IndependentScrollBoundary } from "@/components/ui/independent-scroll-boundary";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import { focusedModelBrowserControlOwnsEnter } from "@/components/model-browser-focus";
 import {
   MODEL_PICKER_HEADING_HEIGHT,
@@ -71,7 +72,8 @@ export const MOBILE_EXPANDED_PROVIDER_HEIGHT = 220;
 /** Theme-free: the sheet scrollers drop a themed contentContainerStyle on web (docs/unistyles.md). */
 const LIST_CONTENT = { paddingBottom: 4 };
 const SHEET_LIST_CARD_LIST = { flexGrow: 0, flexShrink: 1, minHeight: 0 };
-const SECTION_HEADER_HEIGHT = 44;
+// FULCRA: a full touch target on touch screens (upstream 44).
+const SECTION_HEADER_HEIGHT = bySizing({ touch: TOUCH_TARGET, pointer: 44 });
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
 const ThemedChevronDown = withUnistyles(ChevronDown);

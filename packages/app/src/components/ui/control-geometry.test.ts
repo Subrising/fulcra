@@ -138,9 +138,17 @@ describe("control sizing gate", () => {
 });
 
 describe("toolbar glyphs and spacing", () => {
-  it("lays touch toolbar controls out at their highlight with no gap and keeps the pointer's 4px gap", () => {
-    expect(TOOLBAR_CONTROL_GAPS).toEqual({ touch: 0, pointer: 4 });
-    expect(TOOLBAR_CONTROL_GAP).toEqual({ xs: 0, md: 4 });
+  it("makes a new-workspace picker a full touch target and leaves the pointer height", () => {
+    // Fulcra: the badge takes the md control height (48 touch, 32 pointer).
+    expect(controlHeightForLayout("md", true)).toBe(48);
+    expect(controlHeightForLayout("md", false)).toBe(32);
+  });
+
+  it("keeps touch toolbar controls a touch area apart and keeps the pointer's 4px gap", () => {
+    // Fulcra: the 36 disc plus this gap keeps two 48 touch areas apart.
+    expect(TOOLBAR_CONTROL_GAPS).toEqual({ touch: 12, pointer: 4 });
+    expect(TOOLBAR_DISC_SIZES.touch + TOOLBAR_CONTROL_GAPS.touch).toBeGreaterThanOrEqual(48);
+    expect(TOOLBAR_CONTROL_GAP).toEqual({ xs: 12, md: 4 });
     expect(toolbarSlot()).toEqual({ width: TOOLBAR_DISC_SIZE, height: TOOLBAR_DISC_SIZE });
   });
 

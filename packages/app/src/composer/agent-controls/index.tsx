@@ -14,6 +14,7 @@ import Settings2 from "lucide-react-native/icons/settings-2";
 import { readSelectOption, type ComposerOptionControls } from "@/agent-controls/option-controls";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
+import { bySizing } from "@/components/ui/control-sizing";
 import {
   buildProviderSelectorProviders,
   buildSelectableProviderSelectorProviders,
@@ -1947,6 +1948,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: TOOLBAR_CONTROL_GAP,
     // Clips pickers that run out of room.
     overflow: "hidden",
+    // FULCRA: the clip box is 48 high on touch, so that it does not cut a picker's touch area. The margin
+    // takes the same height back, so nothing moves.
+    paddingVertical: bySizing({ touch: 6, pointer: 0 }),
+    marginVertical: bySizing({ touch: -6, pointer: 0 }),
   },
   modelControl: {
     minWidth: 0,

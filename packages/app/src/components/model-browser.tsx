@@ -54,6 +54,7 @@ import {
   type SheetKeyboard,
 } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { TouchArea } from "@/components/ui/touch-area";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRevealActiveFlatListRow, useRevealActiveItem } from "@/components/ui/scroll-reveal";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -180,6 +181,7 @@ function IconActionButton({
         testID={testID}
       >
         {children}
+        <TouchArea />
       </ModelBrowserPressable>
     );
   }

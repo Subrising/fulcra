@@ -253,7 +253,7 @@ describe("composer control layout", () => {
         icon: { size: 20, strokeWidth: 1.75, tone: "foreground" },
         label: { size: 20, strokeWidth: 1.75, tone: "muted" },
       },
-      controlGap: 0,
+      controlGap: 12,
       labelPadding: 8,
     });
   });

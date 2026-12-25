@@ -11,6 +11,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
+import { TouchArea } from "@/components/ui/touch-area";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { TailEllipsisText } from "@/components/ui/tail-ellipsis-text";
 import { useProviderIcon } from "@/components/provider-icons";
@@ -311,6 +312,7 @@ function ModelSheetTrigger({
             ) : null}
           </View>
         ) : null}
+        <TouchArea />
       </ComboboxTrigger>
       {!iconOnly && thinkingLabel ? (
         <View
