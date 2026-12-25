@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { JSDOM } from "jsdom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AccountsSurface } from "./accounts";
+import { AccountsSurface, statusText } from "./accounts";
 import { SwitchAccountPanel, registerAccountSwitch, SWITCH_PANEL } from "./switch-account";
 import { setHandler, calls } from "./ui-test-adapters.mjs";
 const dom = new JSDOM("<html><body></body></html>", { url: "http://component.test" });
@@ -850,4 +850,22 @@ test("a fresh API account starts with no reporting date or cap", async () => {
   assert.equal((await screen.findByLabelText("Top-up date for Work")).value, "");
   assert.equal(screen.getByRole("button", { name: "Clear top-up date for Work" }).disabled, true);
   assert.equal(screen.queryByText(/API budget/), null);
+});
+
+test("FU-898: a refused account is shown as not usable, with the real cause", () => {
+  const text = (reason) => statusText({ state: "revoked", reason });
+  const plan = "Not usable: its plan ended or a payment is due";
+  assert.equal(
+    text("Claude Code can't use your Claude subscription, usually because your plan has ended"),
+    plan,
+  );
+  // The reason that the host's hourly account check writes.
+  assert.equal(
+    text("Account check: HTTP 403 permission_error oauth_not_allowed_for_organization"),
+    plan,
+  );
+  assert.equal(
+    text("Failed to authenticate: OAuth token revoked."),
+    "Not usable: token revoked, add its token again",
+  );
 });

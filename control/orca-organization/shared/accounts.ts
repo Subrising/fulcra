@@ -14,6 +14,11 @@ export const DEFAULT_ROLES = [
   "light",
 ] as const;
 export type DefaultRole = (typeof DEFAULT_ROLES)[number];
+/** FU-898: the saved reason of a "revoked" account says that the plan or a payment is the cause, not the token. */
+export const isPlanRefusal = (reason: string) =>
+  /can(?:'|’)t use your Claude subscription|oauth_not_allowed_for_organization|OAuth authentication is currently not allowed/i.test(
+    reason,
+  );
 const provider = z.enum(POOL_PROVIDERS);
 const status = z.union([
   z.object({ state: z.literal("ok") }).strict(),

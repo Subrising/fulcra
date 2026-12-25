@@ -919,4 +919,12 @@ test("FU-112: ordinary text that mentions a token or a 401 is never read as a re
   });
   assert.deepEqual([stop.kind, stop.resetAt, stop.line], ["revoked", null, LOGGED]);
   assert.equal(parseRevokedLine("API Error: 401 · Please run /login").kind, "revoked");
+  // FU-898: the exact last answer of 25 Dec 2026, an account whose plan had ended.
+  const PLAN =
+    "Claude Code can't use your Claude subscription, usually because your plan has ended or a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly)";
+  const ended = detectStop({
+    ...tail(),
+    entries: [entry(7, { type: "assistant_message", text: PLAN, messageId: "m-plan" })],
+  });
+  assert.deepEqual([ended.kind, ended.resetAt, ended.line], ["revoked", null, PLAN]);
 });
