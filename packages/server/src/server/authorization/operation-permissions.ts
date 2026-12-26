@@ -99,8 +99,9 @@ const INBOUND_PERMISSION = {
   create_agent_request: ["workspace.write", "hub.execute"],
   // A one-shot model call spends an account, as a new session does.
   "daemon.run_account.check.request": "workspace.write",
-  "daemon.ask.start.request": "workspace.write",
-  "daemon.ask.result.request": "workspace.write",
+  // FULCRA(ask): the grant of the owner, as in 0.2.48. A paired device does not have it.
+  "daemon.ask.start.request": "access.manage",
+  "daemon.ask.result.request": "access.manage",
   "agent.create.request": ["workspace.write", "hub.execute"],
   "creation.subscribe.request": "workspace.read",
   create_paseo_worktree_request: "workspace.manage",
@@ -404,8 +405,8 @@ const OUTBOUND_PERMISSION = {
   "daemon.get_pairing_offer.response": "access.manage",
   "daemon.list_paired_devices.response": "access.manage",
   "daemon.run_account.check.response": "workspace.write",
-  "daemon.ask.start.response": "workspace.write",
-  "daemon.ask.result.response": "workspace.write",
+  "daemon.ask.start.response": "access.manage",
+  "daemon.ask.result.response": "access.manage",
   "daemon.revoke_paired_device.response": "access.manage",
   "daemon.get_status.response": "daemon.read",
   "daemon.tailscale.set.response": "daemon.manage",

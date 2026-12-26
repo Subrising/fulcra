@@ -149,6 +149,19 @@ describe("SessionAuthorization", () => {
     ).toBe(true);
   });
 
+  // As in 0.2.48: a model call on a pooled account needs a grant of the owner.
+  test("requires access.manage for daemon.ask", () => {
+    const paired = new SessionAuthorization(
+      OWNER_PERMISSIONS.filter((permission) => permission !== "access.manage"),
+    );
+    const owner = new SessionAuthorization(OWNER_PERMISSIONS);
+    for (const type of ["daemon.ask.start", "daemon.ask.result"] as const) {
+      expect(paired.allowsInbound(inboundMessage(`${type}.request`))).toBe(false);
+      expect(paired.allowsOutbound(outboundMessage(`${type}.response`))).toBe(false);
+      expect(owner.allowsInbound(inboundMessage(`${type}.request`))).toBe(true);
+    }
+  });
+
   test("permission parsing validates against the shared registry and removes duplicates", () => {
     expect(parseDaemonPermissions(["hub.execute", "hub.execute"])).toEqual(["hub.execute"]);
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
