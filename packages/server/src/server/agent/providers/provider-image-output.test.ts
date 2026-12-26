@@ -445,8 +445,14 @@ test("publishing small distinct images stays within eight event-loop turns per i
     probe = setImmediate(tick);
   });
   const images: string[] = [];
-  hook.enable();
   try {
+    // Exclude one-time attachment folder creation and listing from the turn count.
+    const warmup = await materializeProviderImage({
+      data: Buffer.from("warmup attachment").toString("base64"),
+      mimeType: "image/png",
+    });
+    images.push(warmup.path);
+    hook.enable();
     await materializing.run(true, async () => {
       for (let index = 0; index < count; index++) {
         const data = Buffer.from(`small attachment ${index}`).toString("base64");
