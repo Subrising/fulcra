@@ -400,6 +400,8 @@ export function createHostResolver(input: {
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
   callerPolicy: Pick<AgentCallerPolicy, "assertMutableLabels">;
   lockedCwd?: string;
+  /** Records a chat that this caller made on another computer, so that it can report back. */
+  onRemoteChild?: (child: { serverId: string; agentId: string }) => Promise<void>;
 }) {
   return {
     directory: () => input.hosts().directory(),
@@ -448,6 +450,8 @@ export function createHostResolver(input: {
               initialPrompt: parsed.initialPrompt,
               idempotencyKey: parsed.idempotencyKey,
             });
+            if (!detached)
+              await input.onRemoteChild?.({ serverId: destination, agentId: snapshot.id });
             return result({
               agentId: snapshot.id,
               type: snapshot.provider,

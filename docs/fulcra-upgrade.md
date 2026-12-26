@@ -79,6 +79,12 @@ Keep the sandbox restrictions in force. Confirm the listening address belongs to
 
 ## Security review and phone continuity
 
+Also review the report line between computers. A chat made on another computer reports to its parent only when
+the parent's computer has its own record (`remote-children.json` in the Fulcra home) and that computer is still paired.
+Labels give no such right. Known limits: the receiving computer trusts the sender stamp from the paired connection;
+`fulcra.reports-to` and `fulcra.direct-link` are labels that the command line can write; a detach on the other
+computer does not remove the record. A chat made by 0.2.48 or with `--label` has no record.
+
 Review the existing-device bridge, host forwarding, account and plugin permissions, work tools and automatic archive together.
 The work tools take the caller from the authenticated session. Only the local owner path may perform owner actions.
 

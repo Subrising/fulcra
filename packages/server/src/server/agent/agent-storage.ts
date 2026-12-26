@@ -250,6 +250,10 @@ export interface AgentStorageOptions {
   writeRecord?: (filePath: string, record: StoredAgentRecord) => Promise<void>;
 }
 
+function remoteChildKey(parentId: string, serverId: string, childId: string): string {
+  return JSON.stringify([parentId, serverId, childId]);
+}
+
 export class AgentStorage {
   private cache: Map<string, StoredAgentRecord> = new Map();
   private readonly recordChangeListeners = new Set<AgentRecordChangeListener>();
@@ -265,6 +269,8 @@ export class AgentStorage {
   private readonly promptTimeByAgent = new Map<string, string>();
   private readonly promptTimes = new Map<string, string>();
   private loaded = false;
+  private remoteChildren: Set<string> | null = null;
+  private remoteChildrenWrite: Promise<void> = Promise.resolve();
   private baseDir: string;
   private loadPromise: Promise<void> | null = null;
   private logger: Logger;
@@ -304,6 +310,49 @@ export class AgentStorage {
         this.logger.error({ err: error, agentId }, "Agent record change listener failed");
       }
     }
+  }
+
+  /**
+   * The chats that a chat here made on another computer. Only the create path writes this file, so it
+   * is proof of the parent. A label is not proof: any client can change a label.
+   */
+  async recordRemoteChild(parentId: string, serverId: string, childId: string): Promise<void> {
+    const key = remoteChildKey(parentId, serverId, childId);
+    const write = this.remoteChildrenWrite.then(() => this.addRemoteChild(key));
+    this.remoteChildrenWrite = write.catch(() => undefined);
+    await write;
+  }
+
+  async hasRemoteChild(parentId: string, serverId: string, childId: string): Promise<boolean> {
+    await this.remoteChildrenWrite;
+    const children = await this.loadRemoteChildren();
+    return children.has(remoteChildKey(parentId, serverId, childId));
+  }
+
+  private async addRemoteChild(key: string): Promise<void> {
+    const children = await this.loadRemoteChildren();
+    children.add(key);
+    await writeJsonFileAtomic(this.remoteChildrenPath(), [...children]);
+  }
+
+  private remoteChildrenPath(): string {
+    return path.join(path.dirname(this.baseDir), "remote-children.json");
+  }
+
+  /** A missing file means no children. A damaged file also gives none, and stays for a person to read. */
+  private async loadRemoteChildren(): Promise<Set<string>> {
+    if (this.remoteChildren) return this.remoteChildren;
+    try {
+      const raw: unknown = JSON.parse(await fs.readFile(this.remoteChildrenPath(), "utf8"));
+      this.remoteChildren = new Set(z.array(z.string()).parse(raw));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.logger.warn({ err: error }, "The list of chats made on other computers is damaged");
+        await fs.rename(this.remoteChildrenPath(), `${this.remoteChildrenPath()}.damaged`);
+      }
+      this.remoteChildren = new Set();
+    }
+    return this.remoteChildren;
   }
 
   getCached(id: string): StoredAgentRecord | null {

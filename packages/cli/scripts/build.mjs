@@ -11,11 +11,18 @@ import { build } from "esbuild";
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const defaultOutDir = path.join(packageRoot, "dist");
 
+const BUNDLED_SERVER_MODULES = new Set([
+  "@getpaseo/server/daemon-files",
+  "@getpaseo/server/compat-send-route",
+]);
+
 const externalServerExceptDaemonFiles = {
   name: "external-server-except-daemon-files",
   setup(buildContext) {
     buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-      if (args.path === "@getpaseo/server/daemon-files") {
+      // `send` reads its routes through compat-send-route, a small module like daemon-files. Bundled, so
+      // that `send` runs from a bundle that has no installed server package (the server tests do this).
+      if (BUNDLED_SERVER_MODULES.has(args.path)) {
         return null;
       }
       return { path: args.path, external: true };

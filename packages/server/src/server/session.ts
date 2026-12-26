@@ -981,6 +981,7 @@ export class Session {
 
   private agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly connectedHosts: ConnectedHosts | undefined;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly agentDirectory: AgentDirectory;
@@ -1228,6 +1229,7 @@ export class Session {
     });
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    this.connectedHosts = options.connectedHosts;
     this.projectRegistry = projectRegistry;
     this.workspaceRegistry = workspaceRegistry;
     this.directorySync = resolveDirectorySync(directorySync);
@@ -11507,7 +11509,7 @@ export class Session {
     msg: Extract<SessionInboundMessage, { type: "agent.message.route_check.request" }>,
   ): Promise<void> {
     const { input, requestId } = msg;
-    const store = lineStoreOf({ agentManager: this.agentManager, agentStorage: this.agentStorage });
+    const store = this.lineStore();
     const localServerId = this.lineServerId;
     if (!localServerId) throw new Error("Host identity unavailable.");
     let output: Extract<
@@ -11540,6 +11542,15 @@ export class Session {
       }
     }
     this.emit({ type: "agent.message.route_check.response", payload: { requestId, output } });
+  }
+
+  private lineStore() {
+    return lineStoreOf({
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      pairedServers: async () =>
+        (await this.connectedHosts?.list())?.hosts.flatMap((host) => host.serverId ?? []) ?? [],
+    });
   }
 
   private async resolveMessageSender(
@@ -11591,7 +11602,7 @@ export class Session {
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
-    const lines = lineStoreOf({ agentManager: this.agentManager, agentStorage: this.agentStorage });
+    const lines = this.lineStore();
     const resolved =
       (await resolveRoleTarget(lines, msg.agentId)) ??
       (await this.resolveAgentIdentifier(msg.agentId));

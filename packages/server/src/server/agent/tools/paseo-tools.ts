@@ -936,6 +936,9 @@ function createToolCatalog(
     caller: () => resolveCallerAgent(),
     callerPolicy,
     lockedCwd: callerContext?.lockedCwd,
+    onRemoteChild: callerAgentId
+      ? (child) => agentStorage.recordRemoteChild(callerAgentId, child.serverId, child.agentId)
+      : undefined,
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
       return options.hosts();

@@ -1728,7 +1728,7 @@ test(
     cleanup.push(() => mcp.close());
     await mcp.connect(mcpTransport(a, parent.id));
     const result = await mcp.callTool({ name: "list_hosts", arguments: {} });
-    expect(result.isError).not.toBe(true);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
       self: { serverId: directory.self.serverId },
       hosts: [
@@ -1902,6 +1902,29 @@ test(
         )
         .toBe(previous + 1);
     }
+
+    // The chat that the parent made on B can report to that parent, and to no other chat here.
+    await bApi.paseo.hosts.add({ connection: `127.0.0.1:${a.port}` });
+    await online(bApi.paseo);
+    const childMcp = new Client({ name: "fleet-child", version: "1" });
+    cleanup.push(() => childMcp.close());
+    await childMcp.connect(mcpTransport(b, String(remote.agentId)));
+    const report = async (agentId: string) =>
+      childMcp.callTool({
+        name: "send_agent_prompt",
+        arguments: { serverId: directory.self.serverId, agentId, prompt: "CHILD_REPORT" },
+      });
+    expect((await report(parent.id)).isError).not.toBe(true);
+    const other = await workspace.agents.create({
+      config: { provider: "claude/claude-test", modeId: "bypassPermissions" },
+      title: "Not the parent",
+    });
+    await bApi.client.updateAgent(String(remote.agentId), {
+      labels: { "paseo.parent-agent-id": other.id },
+    });
+    expect((await report(other.id)).isError).toBe(true);
+    await paseo.hosts.remove(directory.hosts[0]!.registrationId);
+    expect((await report(parent.id)).isError).toBe(true);
   },
 );
 
@@ -2023,6 +2046,9 @@ test(
       title: "Batch child",
       labels: { "paseo.parent-agent-id": parent.id, "paseo.parent-server-id": aId },
     });
+    // Labels alone are no proof of a parent. This is the record that create_agent writes; the fleet
+    // test above covers the create path itself.
+    await a.daemon.agentStorage.recordRemoteChild(parent.id, bId, child.id);
     const caller = async (host: TestPaseoDaemon, agentId: string) => {
       const mcp = new Client({ name: "batching-agent", version: "1" });
       await mcp.connect(mcpTransport(host, agentId));
@@ -2081,7 +2107,8 @@ test(
         "--json",
       ],
       {
-        env: { ...process.env, PASEO_AGENT_ID: parent.id },
+        // As in a real chat: the daemon sets both, and the CLI checks that it sends to its own daemon.
+        env: { ...process.env, PASEO_AGENT_ID: parent.id, PASEO_HOME: a.paseoHome },
         timeout: 20000,
       },
     );
@@ -2418,6 +2445,8 @@ test(
     const unrelated = await remoteWorkspace.agents.create({
       config: { provider: "codex/gpt-5.4", modeId: "auto" },
       title: "Remote codex",
+      // Our reporting line: from another computer, only an owner-facing chat or an own chat is reachable.
+      labels: { "fulcra.reports-to": "owner" },
     });
     const sent = await mcp.callTool({
       name: "send_agent_prompt",
@@ -3022,6 +3051,8 @@ test.each([false, true])(
     const child = await remoteWorkspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
       title: "Closed target",
+      // Our reporting line: from another computer, only an owner-facing chat or an own chat is reachable.
+      labels: { "fulcra.reports-to": "owner" },
     });
     if (archived) await child.archive();
     else await b.daemon.agentManager.closeAgent(child.id);
@@ -3029,11 +3060,21 @@ test.each([false, true])(
     const mcp = new Client({ name: "closed-target-caller", version: "1" });
     await mcp.connect(mcpTransport(a, parent.id));
     cleanup.push(() => mcp.close());
+    // FULCRA: a send does not restore an archived chat (as in 0.2.48). The send is refused.
+    if (archived) {
+      const refused = await mcp.callTool({
+        name: "send_agent_prompt",
+        arguments: { serverId: remoteId, agentId: child.id, prompt: "Finish the new task" },
+      });
+      expect(JSON.stringify(refused)).toContain("The receiver is archived. Restore it first.");
+      expect((await destination.client.fetchAgent(child.id))?.agent.status).toBe("closed");
+      return;
+    }
     const result = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: { serverId: remoteId, agentId: child.id, prompt: "Finish the new task" },
     });
-    expect(result.isError).not.toBe(true);
+    expect(result.isError, JSON.stringify(result)).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
       deliveryStatus: "queued",
       status: "closed",
@@ -3288,6 +3329,8 @@ test(
     const child = await remoteWorkspace.agents.create({
       config: { provider: "claude/claude-test", modeId: "full-access" },
       title: "ShortId remote child",
+      // Our reporting line: from another computer, only an owner-facing chat or an own chat is reachable.
+      labels: { "fulcra.reports-to": "owner" },
     });
     const shortId = child.id.slice(0, 7);
 
