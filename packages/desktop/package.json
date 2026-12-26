@@ -1,6 +1,10 @@
 {
   "name": "@getpaseo/desktop",
+<<<<<<< HEAD
   "version": "0.15.0",
+=======
+  "version": "0.20.3",
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
   "private": true,
   "description": "Fulcra desktop app",
   "homepage": "https://github.com/Subrising/fulcra",
@@ -35,7 +39,11 @@
   },
   "dependencies": {
     "@getpaseo/cli": "*",
+<<<<<<< HEAD
     "@getpaseo/plugin": "0.15.0",
+=======
+    "@getpaseo/client": "*",
+>>>>>>> refs/remotes/upstream/tags/v0.20.3
     "@getpaseo/server": "*",
     "electron-log": "^5.4.3",
     "electron-updater": "^6.6.2",
@@ -48,7 +56,6 @@
     "@types/node": "24.6.0",
     "@types/ws": "^8.5.14",
     "electron": "44.2.0",
-    "electron-builder": "26.8.1",
     "typescript": "5.9.3",
     "unzip-crx-3": "^0.2.0",
     "vitest": "^4.1.6",
