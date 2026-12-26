@@ -3,7 +3,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { startDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
+<<<<<<< HEAD
 import { packagedInspectorFlags } from "@getpaseo/server/inspector-flavour";
+=======
+import { sourceLoaderExecArgv } from "@getpaseo/server/source-loader";
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
 const require = createRequire(import.meta.url);
 function resolveServerRunnerFromDir(currentDir: string): string | null {
   const packageJsonPath = path.join(currentDir, "package.json");
@@ -61,7 +65,11 @@ export async function launchLocalDaemon(options: {
     return await startDaemonInstance({
       home: resolvePaseoHome({ PASEO_HOME: options.home }),
       command: process.execPath,
+<<<<<<< HEAD
       args: daemonRunnerArgs(entry),
+=======
+      args: [...sourceLoaderExecArgv(entry), entry],
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
       env: process.env,
       mode: options.foreground ? "deployment" : "managed",
       foreground: options.foreground,

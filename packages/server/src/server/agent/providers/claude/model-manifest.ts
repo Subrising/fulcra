@@ -17,6 +17,8 @@ interface ClaudeModelManifestEntry {
   defaultThinkingOptionId?: ClaudeEffortLevel;
   supportsThinkingDisabled?: boolean;
   supportsFastMode?: boolean;
+  /** A previous release. Pickers fold it behind the current models. */
+  legacy?: boolean;
 }
 
 const CLAUDE_EFFORT_LEVELS = {
@@ -44,9 +46,21 @@ export const CLAUDE_MODEL_MANIFEST = [
   // compaction, effortLevels decides which thinking options render) and guessing them produces a
   // model entry that looks right and behaves wrong.
   {
+    id: "claude-opus-5-6",
+    label: "Opus 5.6",
+    description: "Opus 5.6 · Latest release",
+    defaultPriority: 4,
+    minimumClaudeCodeVersion: "2.1.354",
+    defaultThinkingOptionId: "medium",
+    contextWindowMaxTokens: 1_000_000,
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+    supportsFastMode: true,
+  },
+  {
     id: "claude-opus-5-5",
+    legacy: true,
     label: "Opus 5.5",
-    description: "Opus 5.5 · Latest release",
+    description: "Opus 5.5 · Previous release",
     defaultPriority: 3,
     minimumClaudeCodeVersion: "2.1.280",
     // Upstream's own entry (#5200). Our earlier hand-added 5.5 omitted this field because the
@@ -59,6 +73,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-5",
+    legacy: true,
     label: "Opus 5",
     description: "Opus 5 · Previous release",
     defaultPriority: 2,
@@ -69,7 +84,19 @@ export const CLAUDE_MODEL_MANIFEST = [
     supportsFastMode: true,
   },
   {
+    id: "claude-mythos-5-2",
+    label: "Mythos 5.2",
+    requiresDiscovery: true,
+    description: "Mythos 5.2 · Requires verified access",
+    minimumClaudeCodeVersion: "2.1.321",
+    defaultThinkingOptionId: "medium",
+    contextWindowMaxTokens: 1_000_000,
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+    supportsFastMode: true,
+  },
+  {
     id: "claude-mythos-5-1",
+    legacy: true,
     label: "Mythos 5.1",
     requiresDiscovery: true,
     description: "Mythos 5.1 · Requires verified access",
@@ -88,6 +115,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-fable-5-1",
+    legacy: true,
     label: "Fable 5.1",
     description: "Fable 5.1 · Previous release",
     contextWindowMaxTokens: 1_000_000,
@@ -95,6 +123,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-fable-5",
+    legacy: true,
     // COMPAT(claudeFable5OneMillionId): added in v0.3.0, remove after 2027-02-06 once pre-v0.3.0 app preferences are outside support.
     aliases: ["claude-fable-5[1m]"],
     label: "Fable 5",
@@ -105,6 +134,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-4-8[1m]",
+    legacy: true,
     label: "Opus 4.8 1M",
     description: "Opus 4.8 with 1M context window",
     contextWindowMaxTokens: 1_000_000,
@@ -114,6 +144,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-4-8",
+    legacy: true,
     label: "Opus 4.8",
     description: "Opus 4.8 · Previous release",
     defaultPriority: 1,
@@ -123,12 +154,26 @@ export const CLAUDE_MODEL_MANIFEST = [
     supportsFastMode: true,
   },
   {
+    id: "claude-sonnet-5-6",
+    label: "Sonnet 5.6",
+    description: "Sonnet 5.6 · Best for everyday tasks",
+    minimumClaudeCodeVersion: "2.1.354",
+    defaultThinkingOptionId: "medium",
+    contextWindowMaxTokens: 1_000_000,
+    effortLevels: CLAUDE_EFFORT_LEVELS.xhigh,
+  },
+  {
     id: "claude-sonnet-5-5",
+    legacy: true,
     label: "Sonnet 5.5",
+<<<<<<< HEAD
     description: "Sonnet 5.5 · Best for everyday tasks",
     // FULCRA(default-model): a worker that a chat starts without naming a model gets this one. A new chat made by
     // the owner keeps the default (Opus 5.5). An explicit model always wins. Read from the model's metadata.
     workerDefault: true,
+=======
+    description: "Sonnet 5.5 · Previous release",
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
     minimumClaudeCodeVersion: "2.1.284",
     defaultThinkingOptionId: "medium",
     contextWindowMaxTokens: 1_000_000,
@@ -136,6 +181,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-sonnet-5",
+    legacy: true,
     label: "Sonnet 5",
     description: "Sonnet 5 · Previous release",
     contextWindowMaxTokens: 200_000,
@@ -144,6 +190,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-sonnet-5[1m]",
+    legacy: true,
     label: "Sonnet 5 1M",
     description: "Sonnet 5 with 1M context window",
     contextWindowMaxTokens: 1_000_000,
@@ -152,6 +199,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-4-7[1m]",
+    legacy: true,
     label: "Opus 4.7 1M",
     description: "Opus 4.7 with 1M context window",
     contextWindowMaxTokens: 1_000_000,
@@ -161,6 +209,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-4-7",
+    legacy: true,
     label: "Opus 4.7",
     description: "Opus 4.7 · Previous release",
     contextWindowMaxTokens: 200_000,
@@ -170,6 +219,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-4-6[1m]",
+    legacy: true,
     label: "Opus 4.6 1M",
     description: "Opus 4.6 with 1M context window",
     contextWindowMaxTokens: 1_000_000,
@@ -179,6 +229,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-opus-4-6",
+    legacy: true,
     label: "Opus 4.6",
     description: "Opus 4.6 · Most capable for complex work",
     contextWindowMaxTokens: 200_000,
@@ -188,6 +239,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-sonnet-4-6[1m]",
+    legacy: true,
     label: "Sonnet 4.6 1M",
     description: "Sonnet 4.6 with 1M context window",
     contextWindowMaxTokens: 1_000_000,
@@ -196,6 +248,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-sonnet-4-6",
+    legacy: true,
     label: "Sonnet 4.6",
     description: "Sonnet 4.6 · Best for everyday tasks",
     contextWindowMaxTokens: 200_000,
@@ -214,6 +267,7 @@ export const CLAUDE_MODEL_MANIFEST = [
   },
   {
     id: "claude-haiku-4-5",
+    legacy: true,
     label: "Haiku 4.5",
     description: "Haiku 4.5 · Previous release",
     contextWindowMaxTokens: 200_000,
@@ -224,29 +278,32 @@ function getDefaultThinkingOptionId(model: ClaudeModelManifestEntry): ClaudeEffo
   return model.defaultThinkingOptionId ?? CLAUDE_DEFAULT_THINKING_OPTION_ID;
 }
 
+<<<<<<< HEAD
 export function buildClaudeThinkingOptions(
   effortLevels: readonly ClaudeEffortLevel[] | undefined,
+=======
+function buildThinkingOptions(
+  effortLevels: readonly ClaudeEffortLevel[],
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
   supportsThinkingDisabled: boolean,
   defaultThinkingOptionId: ClaudeEffortLevel,
-): AgentSelectOption[] | undefined {
-  if (!effortLevels) {
-    return undefined;
-  }
-
-  const options: AgentSelectOption[] = [
+  independentUltracode: boolean,
+): AgentSelectOption[] {
+  return [
     ...(supportsThinkingDisabled ? [{ id: CLAUDE_DISABLED_THINKING_OPTION_ID, label: "Off" }] : []),
     ...effortLevels.map((id) => ({
       id,
       label: CLAUDE_EFFORT_LABELS[id],
       ...(id === defaultThinkingOptionId ? { isDefault: true } : {}),
+      // COMPAT(claudeUltracodeThinkingOption): added in v0.17.0, remove after 2027-05-18.
+      ...(independentUltracode && id === "xhigh"
+        ? { metadata: { replacesThinkingOptionId: CLAUDE_ULTRACODE_THINKING_OPTION_ID } }
+        : {}),
     })),
+    ...(!independentUltracode && effortLevels.includes("xhigh")
+      ? [{ id: CLAUDE_ULTRACODE_THINKING_OPTION_ID, label: "Ultra Code" }]
+      : []),
   ];
-
-  if (effortLevels.includes("xhigh")) {
-    options.push({ id: CLAUDE_ULTRACODE_THINKING_OPTION_ID, label: "Ultra Code" });
-  }
-
-  return options;
 }
 
 export function getClaudeManifestModels(
@@ -268,11 +325,14 @@ export function getClaudeManifestModels(
 
   const definitions: AgentModelDefinition[] = [];
   for (const model of availableModels) {
+<<<<<<< HEAD
     const thinkingOptions = buildClaudeThinkingOptions(
       model.effortLevels,
       model.supportsThinkingDisabled === true,
       getDefaultThinkingOptionId(model),
     );
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
     const definition: AgentModelDefinition = {
       provider: "claude",
       id: model.id,
@@ -284,6 +344,9 @@ export function getClaudeManifestModels(
     }
     if (model === defaultModel) {
       definition.isDefault = true;
+    } else if (model.legacy) {
+      // An older Claude Code can default to a previous release; the default stays current.
+      definition.legacy = true;
     }
     if (model.workerDefault === true) {
       definition.metadata = { ...definition.metadata, workerDefault: true };
@@ -291,8 +354,13 @@ export function getClaudeManifestModels(
     if (model.contextWindowMaxTokens !== undefined) {
       definition.contextWindowMaxTokens = model.contextWindowMaxTokens;
     }
-    if (thinkingOptions) {
-      definition.thinkingOptions = thinkingOptions;
+    if (model.effortLevels) {
+      definition.thinkingOptions = buildThinkingOptions(
+        model.effortLevels,
+        model.supportsThinkingDisabled === true,
+        getDefaultThinkingOptionId(model),
+        supportsIndependentClaudeUltracode(claudeCodeVersion),
+      );
       definition.defaultThinkingOptionId = getDefaultThinkingOptionId(model);
     }
     definitions.push(definition);
@@ -345,6 +413,29 @@ export function parseClaudeCodeVersion(value: string): [number, number, number] 
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
+export function supportsIndependentClaudeUltracode(version: string | undefined): boolean {
+  return version === undefined || compareVersions(version, "2.1.284") >= 0;
+}
+
+/**
+ * The Claude Code version bundled with the Agent SDK release that documents
+ * `mcpServersDelivery: "initialize"`. The SDK only guarantees that delivery for
+ * the bundled Claude Code or newer: an older binary exits on an unknown flag or
+ * has its session ended by the SDK.
+ */
+export const CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION = "2.1.326";
+
+/**
+ * Allow stdin delivery when a wrapper reports no Claude Code version.
+ * Refuse only versions known to predate stdin support.
+ */
+export function supportsClaudeMcpServersViaInitialize(version: string | undefined): boolean {
+  return (
+    version === undefined ||
+    compareVersions(version, CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION) >= 0
+  );
+}
+
 export interface ClaudeDisabledThinkingResolution {
   supported: boolean;
   fallbackThinkingOptionId: string | undefined;
@@ -384,6 +475,18 @@ export function claudeManifestModelSupportsFastMode(modelId: string | null | und
       "supportsFastMode" in model &&
       model.supportsFastMode === true,
   );
+}
+
+export function claudeManifestModelSupportsUltracode(modelId: string | null | undefined): boolean {
+  return supportsExtraHighEffort(modelId);
+}
+
+function supportsExtraHighEffort(modelId: string | null | undefined): boolean {
+  const normalized = normalizeClaudeRuntimeModelId(modelId);
+  const model: ClaudeModelManifestEntry | undefined = CLAUDE_MODEL_MANIFEST.find(
+    (candidate) => candidate.id === normalized,
+  );
+  return model?.effortLevels?.includes("xhigh") === true;
 }
 
 /**
@@ -429,11 +532,15 @@ export function normalizeClaudeManifestModelId(value: string | null | undefined)
 /**
  * Normalize a Claude Code runtime/config model string to a known manifest ID.
  * Runtime metadata may include provider prefixes such as Bedrock model IDs; feature
+<<<<<<< HEAD
  * gates should use normalizeClaudeManifestModelId instead. The prefixed matches are
  * unanchored, so major-minor runs first: "claude-opus-5-5" would otherwise stop at the
  * "claude-opus-5" entry. A string that names a minor release the manifest does not know is not
  * normalized at all: returning the family ("claude-opus-5-6" as "claude-opus-5") mislabels a newer
  * model as an older one, so callers get null and keep the raw id.
+=======
+ * gates should use normalizeClaudeManifestModelId instead.
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
  */
 export function normalizeClaudeRuntimeModelId(value: string | null | undefined): string | null {
   const normalizedManifestModelId = normalizeClaudeManifestModelId(value);
@@ -441,11 +548,11 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
     return normalizedManifestModelId;
   }
 
-  const trimmed = typeof value === "string" ? value.trim() : "";
-  if (!trimmed) {
+  if (typeof value !== "string") {
     return null;
   }
 
+<<<<<<< HEAD
   // A minor is one or two digits; a longer run is a date stamp on a single-segment id.
   const runtimeMatch = trimmed.match(
     /claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)[-.](\d{1,2})(?!\d)(\[1m\])?/i,
@@ -463,22 +570,26 @@ export function normalizeClaudeRuntimeModelId(value: string | null | undefined):
     /claude[-_ ](mythos|fable|opus|sonnet|haiku)[-_ ]+(\d+)(\[1m\])?/i,
   );
   if (!singleSegmentMatch) {
+=======
+  // Keep the numeric suffix intact so the manifest decides whether it dates a release.
+  const runtimeId = value.match(
+    /claude[-_ ](?:mythos|fable|opus|sonnet|haiku)[-_ ]+\d+(?:[-.]\d+)?/i,
+  )?.[0];
+  if (!runtimeId) {
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
     return null;
   }
 
-  return normalizeSingleSegmentClaudeModelId(
-    singleSegmentMatch[1],
-    singleSegmentMatch[2],
-    trimmed.toLowerCase().includes("[1m]"),
+  return normalizeClaudeManifestModelId(
+    value.toLowerCase().includes("[1m]") ? runtimeId + "[1m]" : runtimeId,
   );
 }
 
-export function getClaudeCustomModelThinkingOptions(): AgentSelectOption[] {
-  return CLAUDE_EFFORT_LEVELS.standard.map((id) => {
-    const option: AgentSelectOption = { id, label: CLAUDE_EFFORT_LABELS[id] };
-    if (id === CLAUDE_DEFAULT_THINKING_OPTION_ID) option.isDefault = true;
-    return option;
-  });
+export function getClaudeCustomModelThinkingOptions(modelId: string): AgentSelectOption[] {
+  const levels = supportsExtraHighEffort(modelId)
+    ? CLAUDE_EFFORT_LEVELS.xhigh
+    : CLAUDE_EFFORT_LEVELS.standard;
+  return buildThinkingOptions(levels, false, CLAUDE_DEFAULT_THINKING_OPTION_ID, true);
 }
 
 function normalizeSingleSegmentClaudeModelId(

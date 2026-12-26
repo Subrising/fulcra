@@ -13,6 +13,7 @@ import {
   type StructuredGenerationDaemonConfig,
 } from "../../agent/structured-generation-providers.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import type { ProjectConfigStore } from "../../../utils/paseo-config-file.js";
 import {
   buildMetadataPrompt,
   type MetadataConfigKey,
@@ -94,12 +95,15 @@ interface PromptForDiffInput {
 
 export function createGitMetadataGenerator(deps: {
   workspaceGitService: GitMetadataDiffSource;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   generation: StructuredTextGeneration;
   /** Deliberate suggestions do not read project instructions or substitute fallback wording. */
   strictDraft?: { assertCurrent: () => void };
   logger: GitMetadataLogger;
+  readHostInstructions?: () => string | undefined;
 }): GitMetadataGenerator {
-  const { workspaceGitService, generation, logger } = deps;
+  const { workspaceGitService, projectConfigStore, generation, logger, readHostInstructions } =
+    deps;
 
   async function generateOrFallback<T>(
     request: StructuredTextGenerationRequest<T>,
@@ -136,7 +140,13 @@ export function createGitMetadataGenerator(deps: {
     const patch = truncatePatch(diff.diff, input.maxPatchChars);
     return buildMetadataPrompt({
       cwd: input.cwd,
+<<<<<<< HEAD
       workspaceGitService: deps.strictDraft ? undefined : workspaceGitService,
+=======
+      workspaceGitService,
+      projectConfigStore,
+      hostInstructions: readHostInstructions?.(),
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
       contract: input.contract,
       styles: [{ configKey: input.styleConfigKey, default: input.styleDefault }],
       after: [

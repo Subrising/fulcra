@@ -14,27 +14,33 @@ interface FakeSubAgentActivity {
   callId: string;
   threadId: string;
   agentPath: string;
-  kind: "started" | "interacted" | "interrupted";
+  kind: "started" | "interacted" | "interrupted" | "completed";
   parentThreadId?: string;
 }
-interface FakeLegacyCommand {
+interface FakeCommand {
   threadId: string;
   callId: string;
   command: string;
+}
+interface FakeLegacyCommand extends FakeCommand {
   output: string;
 }
+<<<<<<< HEAD
 interface FakeSilentCommand {
   turnId?: string;
   threadId: string;
   callId: string;
   command: string;
+=======
+interface FakeSilentCommand extends FakeCommand {
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
   cwd: string;
 }
 interface FakeTerminalCommand {
   threadId: string;
   turnId: string;
   itemId: string;
-  processId: string;
+  processId?: string;
   command: string;
 }
 interface FakeTerminalInput {
@@ -44,11 +50,25 @@ interface FakeTerminalInput {
   processId: string;
   text: string;
 }
+interface FakeFileChange {
+  threadId: string;
+  turnId: string;
+  callId: string;
+  path: string;
+  diff: string;
+}
 interface FakeLegacyPatch {
   threadId: string;
   callId: string;
   path: string;
   diff: string;
+}
+interface FakeHookCompletion {
+  threadId: string;
+  turnId: string | null;
+  eventName: string;
+  status: string;
+  entries: Array<{ kind: string; text: string }>;
 }
 type CodexAppServerChildProcess = ChildProcessWithoutNullStreams & {
   stdin: PassThrough;
@@ -61,18 +81,35 @@ export interface FakeCodexAppServer {
   readonly recordedRollbacks: JsonObject[];
   requests(): readonly JsonObject[];
   assertNoErrors(): void;
-  waitForTurnStart(): Promise<JsonObject>;
+  waitForTurnStart(occurrence?: number): Promise<JsonObject>;
   waitForRequest(method: string): Promise<JsonObject>;
+  waitForInterruptRejection(): Promise<void>;
   disconnect(): void;
   nextResponse(): Promise<string>;
   startsTurn(params: { threadId: string; turnId?: string }): void;
   startsCompaction(params: { threadId: string; itemId: string }): void;
   updatesPlan(params: { threadId: string; steps: string[] }): void;
+  acceptsUserMessage(params: {
+    threadId: string;
+    turnId: string;
+    itemId: string;
+    text: string;
+  }): void;
+  addsHookContext(params: { threadId: string; turnId: string; itemId: string; text: string }): void;
+  completesHook(params: FakeHookCompletion): void;
   completeTurn(params?: {
     threadId?: string;
     status?: "completed" | "failed" | "interrupted";
-    error?: { message: string } | null;
+    error?: { message: string; codexErrorInfo?: unknown } | null;
   }): void;
+  reportsTurnError(params: {
+    threadId: string;
+    turnId: string;
+    message: string;
+    additionalDetails?: string;
+    willRetry: boolean;
+  }): void;
+  warns(params: { threadId: string | null; message: string }): void;
   startsSubAgent(params: {
     callId: string;
     threadId: string;
@@ -88,12 +125,17 @@ export interface FakeCodexAppServer {
   beginsSubAgentActivity(params: FakeSubAgentActivity): void;
   completesSubAgentActivity(params: FakeSubAgentActivity): void;
   completesCompaction(params: { threadId: string; itemId: string }): void;
+  startsLegacyCommand(params: FakeCommand): void;
   runsLegacyCommand(params: FakeLegacyCommand): void;
+  startsFileChange(params: FakeFileChange): void;
   appliesLegacyPatch(params: FakeLegacyPatch): void;
   completesCommand(params: FakeLegacyCommand): void;
   completesSilentCommand(params: FakeSilentCommand): void;
   completesSilentLegacyCommand(params: FakeSilentCommand): void;
   startsTerminalCommand(params: FakeTerminalCommand): void;
+  /** Codex settles a command or file change the user denied as `declined`. */
+  declinesCommand(params: FakeTerminalCommand): void;
+  declinesFileChange(params: FakeFileChange): void;
   typesIntoTerminal(params: FakeTerminalInput): void;
   says(params: { threadId: string; itemId?: string; text: string; chunks?: string[] }): void;
   requestCommandApproval(params: {
@@ -126,10 +168,17 @@ export interface FakeCodexAppServer {
     serverName: string;
     message: string;
     requestedSchema: Record<string, unknown>;
+<<<<<<< HEAD
     _meta?: unknown;
   }): number;
   waitForMcpElicitationDecision(requestId?: number): Promise<unknown>;
   resolvesMcpElicitation(requestId?: number): void;
+=======
+    _meta?: Record<string, unknown>;
+  }): void;
+  waitForMcpElicitationDecision(): Promise<unknown>;
+  resolvesMcpElicitation(): void;
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
 }
 
 export function createCodexAppServerChildProcess(): CodexAppServerChildProcess {
@@ -140,6 +189,10 @@ export function createCodexAppServerChildProcess(): CodexAppServerChildProcess {
     exitCode: null,
     signalCode: null,
   }) as CodexAppServerChildProcess;
+  // A real ChildProcess closes its stdio after exit, then emits close.
+  child.once("exit", (code, signal) => {
+    queueMicrotask(() => child.emit("close", code, signal));
+  });
   child.kill = ((signal?: NodeJS.Signals | number) => {
     queueMicrotask(() => child.emit("exit", null, signal ?? null));
     return true;
@@ -152,8 +205,16 @@ export function createFakeCodexAppServer(
 ): FakeCodexAppServer {
   const child = createCodexAppServerChildProcess();
   const recordedRollbacks: JsonObject[] = [];
+  let nextTurnId = 1;
+  let activeTurnId: string | null = null;
+  let rejectedInterrupt!: () => void;
+  const interruptRejection = new Promise<void>((resolve) => {
+    rejectedInterrupt = resolve;
+  });
+  const pendingInterrupts: Array<{ id: number }> = [];
+  const PENDING_RESPONSE = Symbol("pending");
   const responseHandlers: Record<string, FakeCodexAppServerHandler> = {
-    initialize: () => ({}),
+    initialize: () => ({ userAgent: "codex/0.150.0" }),
     "collaborationMode/list": () => ({ data: [] }),
     "config/read": () => ({ config: {} }),
     getUserSavedConfig: () => ({ config: {} }),
@@ -169,8 +230,33 @@ export function createFakeCodexAppServer(
     "skills/list": () => ({ data: [] }),
     "thread/start": () => ({ thread: { id: "thread-1" } }),
     "thread/loaded/list": () => ({ data: [] }),
+    "thread/backgroundTerminals/list": () => ({ data: [], nextCursor: null }),
     "thread/resume": () => ({}),
-    "turn/start": () => ({}),
+    "thread/inject_items": () => ({}),
+    "turn/start": () => ({ turn: { id: `fake-turn-${nextTurnId++}` } }),
+    "turn/interrupt": (params) => {
+      const turnId = toJsonObject(params).turnId;
+      if (turnId === "") {
+        return {};
+      }
+      if (typeof turnId === "string" && activeTurnId !== null && activeTurnId !== turnId) {
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: `expected active turn id ${turnId} but found ${activeTurnId}`,
+          },
+        };
+      }
+      if (activeTurnId === null || activeTurnId !== turnId) {
+        return {
+          __jsonRpcError: {
+            code: -32600,
+            message: "no active turn to interrupt",
+          },
+        };
+      }
+      return PENDING_RESPONSE;
+    },
     "thread/fork": (params) => ({
       thread: {
         id: "forked-thread",
@@ -243,13 +329,21 @@ export function createFakeCodexAppServer(
     }
     Promise.resolve(response)
       .then((result) => {
+        if (result === PENDING_RESPONSE) {
+          pendingInterrupts.push({ id: message.id as number });
+          return undefined;
+        }
         if (result === OVERSIZED_RESPONSE) {
           writeOversizedResponse(message.id as number);
           return undefined;
         }
         const rpcError = toJsonObject(result).__jsonRpcError;
         if (rpcError) {
-          child.stdout.write(`${JSON.stringify({ id: message.id, error: rpcError })}\n`);
+          child.stdout.write(`${JSON.stringify({ id: message.id, error: rpcError })}\n`, () => {
+            // The in-memory stream delivers the response synchronously. Drain the
+            // client's rejection continuations before releasing the late event.
+            if (message.method === "turn/interrupt") setImmediate(rejectedInterrupt);
+          });
           return undefined;
         }
         child.stdout.write(`${JSON.stringify({ id: message.id, result })}\n`);
@@ -351,6 +445,14 @@ export function createFakeCodexAppServer(
     writeNotification(method, { threadId, msg });
   }
 
+  function startsLegacyCommand(params: FakeCommand): void {
+    writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
+      type: "exec_command_begin",
+      call_id: params.callId,
+      command: params.command,
+    });
+  }
+
   return {
     child,
     recordedRollbacks,
@@ -362,11 +464,13 @@ export function createFakeCodexAppServer(
         throw errors[0];
       }
     },
-    async waitForTurnStart() {
-      const message = await waitForMessage(
-        (candidate) => candidate.method === "turn/start",
-        "turn start request",
-      );
+    async waitForTurnStart(occurrence = 1) {
+      let starts = 0;
+      const message = await waitForMessage((candidate) => {
+        if (candidate.method !== "turn/start") return false;
+        starts += 1;
+        return starts === occurrence;
+      }, "turn start request");
       return toJsonObject(message.params);
     },
     async waitForRequest(method) {
@@ -376,6 +480,7 @@ export function createFakeCodexAppServer(
       );
       return toJsonObject(message.params);
     },
+    waitForInterruptRejection: () => interruptRejection,
     disconnect() {
       child.emit("exit", null, "SIGTERM");
     },
@@ -385,12 +490,14 @@ export function createFakeCodexAppServer(
       });
     },
     startsTurn(params) {
+      const turnId = params.turnId ?? `turn-${params.threadId}`;
+      activeTurnId = turnId;
       child.stdout.write(
         `${JSON.stringify({
           method: "turn/started",
           params: {
             threadId: params.threadId,
-            turn: { id: params.turnId ?? `turn-${params.threadId}` },
+            turn: { id: turnId },
           },
         })}\n`,
       );
@@ -412,7 +519,34 @@ export function createFakeCodexAppServer(
         })}\n`,
       );
     },
+    acceptsUserMessage({ threadId, turnId, itemId, text }) {
+      const params = {
+        threadId,
+        turnId,
+        item: { type: "userMessage", id: itemId, content: [{ type: "text", text }] },
+      };
+      writeNotification("item/started", params);
+      writeNotification("item/completed", params);
+    },
+    addsHookContext({ threadId, turnId, itemId, text }) {
+      const params = {
+        threadId,
+        turnId,
+        item: { type: "hookPrompt", id: itemId, fragments: [{ text, hookRunId: "hook-run" }] },
+      };
+      writeNotification("item/started", params);
+      writeNotification("item/completed", params);
+    },
+    completesHook({ threadId, turnId, ...run }) {
+      writeNotification("hook/completed", { threadId, turnId, run });
+    },
     completeTurn(params = {}) {
+      activeTurnId = null;
+      // Mirror codex-rs bespoke_event_handling: reply to pending turn/interrupt
+      // requests on TurnAborted, then immediately emit turn/completed.
+      for (const pending of pendingInterrupts.splice(0)) {
+        child.stdout.write(`${JSON.stringify({ id: pending.id, result: {} })}\n`);
+      }
       child.stdout.write(
         `${JSON.stringify({
           method: "turn/completed",
@@ -425,6 +559,21 @@ export function createFakeCodexAppServer(
           },
         })}\n`,
       );
+    },
+    reportsTurnError(params) {
+      writeNotification("error", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        willRetry: params.willRetry,
+        error: {
+          message: params.message,
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+          additionalDetails: params.additionalDetails ?? null,
+        },
+      });
+    },
+    warns(params) {
+      writeNotification("warning", { threadId: params.threadId, message: params.message });
     },
     startsSubAgent(params) {
       writeSubAgentActivity("item/completed", { ...params, kind: "started" });
@@ -450,12 +599,9 @@ export function createFakeCodexAppServer(
     completesCompaction(params) {
       completeItem(params.threadId, { type: "contextCompaction", id: params.itemId });
     },
+    startsLegacyCommand,
     runsLegacyCommand(params) {
-      writeLegacyEvent(params.threadId, "codex/event/exec_command_begin", {
-        type: "exec_command_begin",
-        call_id: params.callId,
-        command: params.command,
-      });
+      startsLegacyCommand(params);
       writeLegacyEvent(params.threadId, "codex/event/exec_command_output_delta", {
         type: "exec_command_output_delta",
         call_id: params.callId,
@@ -467,6 +613,20 @@ export function createFakeCodexAppServer(
         command: params.command,
         exit_code: 0,
         success: true,
+      });
+    },
+    startsFileChange(params) {
+      writeNotification("item/started", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "inProgress",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
+        },
       });
     },
     appliesLegacyPatch(params) {
@@ -535,6 +695,34 @@ export function createFakeCodexAppServer(
           status: "inProgress",
           command: params.command,
           processId: params.processId,
+        },
+      });
+    },
+    declinesCommand(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "commandExecution",
+          id: params.itemId,
+          status: "declined",
+          command: params.command,
+          aggregatedOutput: null,
+          exitCode: null,
+        },
+      });
+    },
+    declinesFileChange(params) {
+      writeNotification("item/completed", {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        item: {
+          type: "fileChange",
+          id: params.callId,
+          status: "declined",
+          changes: [
+            { path: params.path, kind: { type: "update", move_path: null }, diff: params.diff },
+          ],
         },
       });
     },
@@ -632,9 +820,13 @@ export function createFakeCodexAppServer(
           id: requestId,
           method: "mcpServer/elicitation/request",
           params: {
-            ...params,
             mode: "openai/form",
+<<<<<<< HEAD
             _meta: params._meta ?? null,
+=======
+            _meta: null,
+            ...params,
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
           },
         })}\n`,
       );
@@ -672,16 +864,17 @@ type StreamEventOfType<TType extends StreamEventType> = Extract<AgentStreamEvent
 
 export function waitForNextEvent<TType extends StreamEventType>(
   session: AgentSession,
-  type: TType,
+  type: TType | readonly TType[],
   accepts?: (event: StreamEventOfType<TType>) => boolean,
 ): Promise<StreamEventOfType<TType>> {
+  const types: readonly StreamEventType[] = typeof type === "string" ? [type] : type;
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
       unsubscribe();
-      reject(new Error(`Timed out waiting for ${type}`));
+      reject(new Error(`Timed out waiting for ${types.join(" or ")}`));
     }, 1000);
     const unsubscribe = session.subscribe((event) => {
-      if (event.type !== type) {
+      if (!types.includes(event.type)) {
         return;
       }
       const typedEvent = event as StreamEventOfType<TType>;
@@ -693,6 +886,10 @@ export function waitForNextEvent<TType extends StreamEventType>(
       resolve(typedEvent);
     });
   });
+}
+
+export function waitForNextTurnCompletion(session: AgentSession) {
+  return waitForNextEvent(session, ["turn_completed", "turn_failed", "turn_canceled"]);
 }
 
 type TimelineEvent = StreamEventOfType<"timeline">;

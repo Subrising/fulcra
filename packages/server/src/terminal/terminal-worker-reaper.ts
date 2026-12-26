@@ -6,8 +6,10 @@ import { connectTerminalWorker } from "./terminal-worker-client.js";
 import { pruneTerminalWorkerRuntimes } from "./terminal-worker-runtime.js";
 import {
   classifyTerminalProgramProcess,
-  classifyTerminalWorkerProcess,
+  identifyTerminalWorker,
+  authorizeTerminalWorkerTermination,
   type ProcessOwnership,
+  type WorkerOwnership,
 } from "./terminal-worker-ownership.js";
 import {
   collectDescendants,
@@ -26,23 +28,36 @@ import {
   type TerminalWorkerTerminalEntry,
 } from "./terminal-worker-record.js";
 
+import {
+  TerminalCleanupNotConfirmedError,
+  type UnreadableTerminalWorkerRecord,
+} from "./terminal-cleanup-error.js";
+
 // The one kill path for terminal workers outside a connected daemon, and the one the daemon
 // uses for its own kill stop. Every kill intent (stop, quit, --force, a kill restart whose
 // shutdown hung, a dead or stopped worker, a program that ignores HUP) ends here:
 //
-// 1. Classify the worker and every terminal program of each record on its own, by birth time.
-//    A record from an earlier boot names only processes the reboot ended: retire it unsignaled.
-//    Descendants of owned programs (and, on Linux, members of their sessions) join the
-//    candidates from one process-table snapshot taken before anything is signaled. Once a
-//    program is gone, its session id can belong to a later session, so a member of a gone
-//    program's session joins only when its environment carries that terminal's id. When the
-//    table cannot be read, nothing in the record is signaled: ending a program would reparent
-//    the children only the table can find, and a retry could never reach them again.
-// 2. An owned worker gets an authenticated `shutdown`: it kills each terminal and waits for it.
-// 3. After `gracefulMs`, SIGKILL whatever owned process is left, re-inspecting right before
-//    each signal.
-// 4. Succeed only when every candidate is gone or proven unrelated. Otherwise keep a record of
-//    the unresolved entries, marked closing, in a cleanup record no worker rewrites, and throw
+// 1. Classify each record's worker by its pid, socket, and (when a live pid's socket is
+//    refused) process identity, and every terminal program on its own, by birth time (Windows
+//    records none; its programs end with their worker's console). A record from an earlier boot
+//    names only processes the reboot ended: retire it unsignaled. Descendants of owned programs
+//    (and, on Linux, members of their sessions) join the candidates from one process-table
+//    snapshot taken before anything is signaled. Once a program is gone, its session id can
+//    belong to a later session, so a member of a gone program's session joins only when its
+//    environment carries that terminal's id. When the table cannot be read, nothing in the
+//    record is signaled: ending a program would reparent the children only the table can find,
+//    and a retry could never reach them again.
+// 2. A worker whose socket accepts (`owned`) gets an authenticated `shutdown`: it kills each
+//    terminal and waits for it. A process-verified worker whose socket is already refused
+//    (`stranded`) skips the unreachable shutdown request.
+// 3. After `gracefulMs`, SIGKILL whatever owned/stranded worker and owned program is left,
+//    re-checking authorization before each signal (skipping a duplicate process query when a
+//    stranded worker with no terminal candidates was just verified). A live pid whose socket is
+//    refused and whose process inspection cannot prove ownership (`unverified`) is logged and
+//    retired unsignaled so broken process queries never block updates or terminal launches.
+// 4. Succeed only when every candidate is settled (gone, proven unrelated, or an unverified
+//    refused-socket worker retired with a warning). Otherwise keep a record of the unresolved
+//    entries, marked closing, in a cleanup record no worker rewrites, and throw
 //    TerminalCleanupNotConfirmedError. An unreadable record is never reported confirmed.
 
 const DEFAULT_GRACEFUL_MS = 5_000;
@@ -51,56 +66,6 @@ const POLL_INTERVAL_MS = 100;
 
 export interface UnresolvedTerminalProcess extends TerminalCleanupUnresolved {
   recordPath: string;
-}
-
-// What a cleanup could not confirm, as a caller reports it: read here, or from the daemon
-// status of a host the caller cannot read itself.
-export interface UnconfirmedTerminalProcess {
-  pid: number;
-  role: string;
-  reason: string;
-  detail: string;
-}
-
-export interface UnreadableTerminalWorkerRecord {
-  path: string;
-  error: string;
-}
-
-export class TerminalCleanupNotConfirmedError extends Error {
-  readonly code = "TERMINAL_CLEANUP_NOT_CONFIRMED";
-  readonly unresolved: UnconfirmedTerminalProcess[];
-  readonly unreadableRecords: UnreadableTerminalWorkerRecord[];
-
-  constructor(
-    unresolved: UnconfirmedTerminalProcess[],
-    unreadableRecords: UnreadableTerminalWorkerRecord[] = [],
-  ) {
-    super(
-      [
-        "Terminal cleanup was not confirmed.",
-        ...(unresolved.length > 0
-          ? [
-              "These processes may still be running:",
-              ...unresolved.map(
-                (entry) => `  pid ${entry.pid} (${entry.role}): ${entry.reason} (${entry.detail})`,
-              ),
-              "Their record is kept; the next `paseo daemon stop` retries the cleanup.",
-            ]
-          : []),
-        ...(unreadableRecords.length > 0
-          ? [
-              "These records cannot be read, so the processes they name cannot be checked:",
-              ...unreadableRecords.map((entry) => `  ${entry.path}: ${entry.error}`),
-              "Repair or remove each once you have checked its processes are gone.",
-            ]
-          : []),
-      ].join("\n"),
-    );
-    this.name = "TerminalCleanupNotConfirmedError";
-    this.unresolved = unresolved;
-    this.unreadableRecords = unreadableRecords;
-  }
 }
 
 /**
@@ -161,7 +126,7 @@ export interface ReapTerminalWorkersOptions {
 
 interface Candidate {
   pid: number;
-  startedAt: string;
+  startedAt: string | null;
   role: UnresolvedTerminalProcess["role"];
   terminalId: string;
   state: ProcessOwnership;
@@ -252,7 +217,7 @@ async function reapRecord(
     return { signaled: [], unresolved: [] };
   }
 
-  const worker = classifyTerminalWorkerProcess(record, await inspector.inspect(record.pid));
+  const worker = await identifyTerminalWorker(record, { inspector });
   const discovery = await collectCandidates(record, inspector, log);
   const tracked: TrackedProcesses = {
     record,
@@ -265,21 +230,28 @@ async function reapRecord(
     return await keepUnresolved(input, tracked, [], `not signaled: ${discovery.tableError}`);
   }
 
-  if (tracked.worker.status === "owned" && input.gracefulMs > 0) {
-    await requestWorkerShutdown(record, input.gracefulMs, log);
+  const shutdownMs = shutdownWindow(tracked.worker, input.gracefulMs);
+  if (shutdownMs > 0) {
+    await requestWorkerShutdown(record, shutdownMs, log);
+    await waitUntilSettled(tracked, Date.now() + shutdownMs);
   }
-  await waitUntilSettled(
-    tracked,
-    Date.now() + (tracked.worker.status === "owned" ? input.gracefulMs : 0),
-  );
 
   let signaled: number[] = [];
   if (!isSettled(tracked)) {
-    signaled = await forceKillOwned(tracked, recordPath, log);
+    const skipStrandedRecheck =
+      tracked.worker.status === "stranded" && tracked.candidates.length === 0;
+    signaled = await forceKillOwned(tracked, recordPath, log, { skipStrandedRecheck });
     await waitUntilSettled(tracked, Date.now() + input.confirmMs);
   }
 
   return await keepUnresolved(input, tracked, signaled, null);
+}
+
+// Only an accepting socket (`owned`) can receive a graceful shutdown request.
+function shutdownWindow(worker: WorkerOwnership, gracefulMs: number): number {
+  if (worker.status === "owned") return gracefulMs;
+
+  return 0;
 }
 
 // Retires the record when every process it names is settled; otherwise writes the cleanup
@@ -297,6 +269,16 @@ async function keepUnresolved(
   const recordPath = terminalCleanupRecordPath(input.paseoHome, record.recordId);
   const { unresolved, remaining } = collectUnresolved(tracked, recordPath, notSignaled);
   if (unresolved.length === 0) {
+    if (tracked.worker.status === "unverified") {
+      log(
+        "Cannot verify live terminal worker pid after refused socket; retiring record without signaling",
+        {
+          pid: record.pid,
+          recordPath: file.path,
+          reason: tracked.worker.reason,
+        },
+      );
+    }
     await retireTerminalWorkerRecord(file);
     log("Terminal worker record cleaned up", { recordPath: file.path, signaled });
     return { signaled, unresolved };
@@ -323,12 +305,12 @@ async function keepUnresolved(
 interface TrackedProcesses {
   record: TerminalWorkerRecord;
   inspector: TerminalWorkerProcessInspector;
-  worker: ProcessOwnership;
+  worker: WorkerOwnership;
   candidates: Candidate[];
 }
 
-function isOpen(state: ProcessOwnership): boolean {
-  return state.status === "owned" || state.status === "unknown";
+function isOpen(state: ProcessOwnership | WorkerOwnership): boolean {
+  return state.status === "owned" || state.status === "stranded" || state.status === "unknown";
 }
 
 function isSettled(tracked: TrackedProcesses): boolean {
@@ -337,10 +319,9 @@ function isSettled(tracked: TrackedProcesses): boolean {
 
 async function refreshTracked(tracked: TrackedProcesses): Promise<void> {
   if (isOpen(tracked.worker)) {
-    tracked.worker = classifyTerminalWorkerProcess(
-      tracked.record,
-      await tracked.inspector.inspect(tracked.record.pid),
-    );
+    tracked.worker = await identifyTerminalWorker(tracked.record, {
+      inspector: tracked.inspector,
+    });
   }
   for (const candidate of tracked.candidates) {
     if (isOpen(candidate.state)) {
@@ -360,17 +341,24 @@ async function waitUntilSettled(tracked: TrackedProcesses, deadline: number): Pr
   }
 }
 
-// SIGKILL every process still owned, re-inspecting each right before its signal.
+// SIGKILL every owned/stranded worker and owned program, re-checking authorization before
+// each signal. When a stranded worker with no terminal candidates was just verified, avoid a
+// back-to-back duplicate process query and check pid liveness directly before signaling.
 async function forceKillOwned(
   tracked: TrackedProcesses,
   recordPath: string,
   log: NonNullable<ReapTerminalWorkersOptions["log"]>,
+  options: { skipStrandedRecheck: boolean },
 ): Promise<number[]> {
   const { record, inspector } = tracked;
   const signaled: number[] = [];
-  if (tracked.worker.status === "owned") {
-    tracked.worker = classifyTerminalWorkerProcess(record, await inspector.inspect(record.pid));
-    if (tracked.worker.status === "owned") {
+  if (tracked.worker.status === "owned" || tracked.worker.status === "stranded") {
+    if (tracked.worker.status === "owned" || !options.skipStrandedRecheck) {
+      tracked.worker = await authorizeTerminalWorkerTermination(record, { inspector });
+    } else if (!isPidPresent(record.pid)) {
+      tracked.worker = { status: "gone" };
+    }
+    if (tracked.worker.status === "owned" || tracked.worker.status === "stranded") {
       await forceKillWorker(record.pid);
       signaled.push(record.pid);
       log("Force-killed terminal worker", { pid: record.pid, recordPath });
@@ -447,6 +435,7 @@ async function collectCandidates(
   log: NonNullable<ReapTerminalWorkersOptions["log"]>,
 ): Promise<CandidateDiscovery> {
   const candidates = new Map<number, Candidate>();
+  if (inspector.reportsBirthTimes === false) return { candidates: [], tableError: null };
   for (const entry of record.terminals) {
     candidates.set(entry.pid, {
       pid: entry.pid,
@@ -461,8 +450,12 @@ async function collectCandidates(
   // already gone: the kernel keeps a session id reserved while a member lives, so a job the
   // shell left behind is still found. A pid reused by another process (unrelated) leads someone
   // else's session and is never walked.
+  // A program recorded without a birth time is never walked: the worker could not read the
+  // process table when it started it, so the walk would only keep the cleanup unconfirmed.
   const roots = Array.from(candidates.values()).filter(
-    (c) => c.state.status === "owned" || (c.state.status === "gone" && inspector.reportsSessions),
+    (c) =>
+      c.state.status === "owned" ||
+      (c.state.status === "gone" && c.startedAt !== null && inspector.reportsSessions),
   );
   if (roots.length === 0) return { candidates: Array.from(candidates.values()), tableError: null };
 
@@ -564,7 +557,7 @@ async function requestWorkerShutdown(
       timeoutMs: Math.min(gracefulMs, 2_000),
     });
   } catch (error) {
-    // A worker that cannot be reached is escalated by birth time below; a failed connection
+    // A worker that cannot be reached is probed again below; a failed authentication
     // alone never authorizes a signal.
     log("Terminal worker did not accept a shutdown request", {
       pid: record.pid,
@@ -624,10 +617,19 @@ function signalIgnoringMissing(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
+function isPidPresent(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
 function describeUnresolved(input: {
   pid: number;
   role: UnresolvedTerminalProcess["role"];
-  state: ProcessOwnership;
+  state: ProcessOwnership | WorkerOwnership;
   recordPath: string;
   notSignaled: string | null;
 }): UnresolvedTerminalProcess {
