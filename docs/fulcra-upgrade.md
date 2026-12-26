@@ -109,6 +109,9 @@ For the review: the pairing gate is unchanged (claim and password). A wrong pass
 
 `relay://` and `#connect=` links carry no claim. They cannot pair a new device.
 
+Known limit (from upstream): the password pace is one for all callers. While a person in the network sends many
+wrong passwords, the correct password can be refused. A device with a paired key still gets in.
+
 ### Shipped plugins run without a question
 
 The app asks before it runs the client code of a plugin from a host. It does not ask for `fulcra-inbox` and `fulcra-leads`
@@ -153,6 +156,9 @@ Use the full home copy when you have one. If you do not, this step was proven wi
 1. Stop the daemon.
 2. Run `node scripts/restore-pre-0222-config.mjs <daemon home>`. It puts `config.json.before-0222` back without the
    `fulcra` block, which 0.2.48 refuses. It keeps the newer file as `config.json.after-0222`.
+   `daemon.auth` comes from the newer file. Read each WARNING line: it says if the password was removed, or if
+   `daemon.listen` or `daemon.cors.allowedOrigins` change back. The used copy gets a new name, so the next upgrade
+   makes a new copy. If the newer file cannot be read, the script changes nothing.
 3. Start 0.2.48.
 
 0.2.48 then reads the chats and history from before the upgrade, the schedules and the paired devices.
