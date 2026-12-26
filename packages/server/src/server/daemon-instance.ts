@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   getPidLockInfo,
@@ -17,6 +18,7 @@ import {
 import { daemonLaunchEnvironment } from "./config-environment.js";
 import { ensurePrivateDirectory } from "./private-files.js";
 import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
+import { assertNotInsideOwnDaemonSession } from "./own-session-guard.js";
 
 async function killTree(pid: number, signal: string): Promise<void> {
   const { default: treeKill } = await import("tree-kill");
@@ -134,6 +136,8 @@ export async function stopDaemonInstance(
     timeoutMs?: number;
     killTimeoutMs?: number;
     requestShutdown?: (instance: PidLockInfo & { listen: string }) => Promise<void>;
+    /** Only for an operator outside every session of this daemon. */
+    overrideSessionGuard?: boolean;
   } = {},
 ): Promise<{
   action: "stopped" | "not_running";
@@ -166,6 +170,13 @@ export async function stopDaemonInstance(
   }
   if (instance.pid <= 1 || instance.pid === process.pid)
     throw new Error("Refusing to stop invalid supervisor PID");
+  // The marker check also covers a caller that left the daemon's process tree (nohup, launchctl submit).
+  assertNotInsideOwnDaemonSession({
+    action: "stop",
+    serverId: await readServerId(home),
+    daemonPids: [instance.pid],
+    override: options.overrideSessionGuard,
+  });
   let { forced, usedLifecycleRpc } = await requestInstanceStop(home, instance, options);
   const waitForExit = async (waitMs: number) => {
     const exitDeadline = Date.now() + waitMs;
@@ -198,6 +209,13 @@ export async function stopDaemonInstance(
   await closeLeftoverTerminals(home, { keepTerminals: options.keepTerminals, forced });
   return { action: "stopped", pid: instance.pid, forced, usedLifecycleRpc };
 }
+
+async function readServerId(home: string): Promise<string | null> {
+  const value = await readFile(path.join(home, "server-id"), "utf8").catch(() => "");
+  return value.trim() || null;
+}
+
+export { assertNotInsideOwnDaemonSession };
 
 function assertStopOptions(options: { force?: boolean; keepTerminals?: boolean }): void {
   if (options.force && options.keepTerminals) {

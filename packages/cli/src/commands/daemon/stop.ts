@@ -3,7 +3,11 @@ import {
   requireTerminalKeepCapability,
   type DaemonClientCore as DaemonClient,
 } from "@getpaseo/client/internal/daemon-client-core";
-import { stopDaemonInstance, type DaemonInstance } from "@getpaseo/server/daemon-control";
+import {
+  assertNotInsideOwnDaemonSession,
+  stopDaemonInstance,
+  type DaemonInstance,
+} from "@getpaseo/server/daemon-control";
 import { connectToDaemon, type ConnectOptions } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
@@ -19,6 +23,10 @@ export function daemonStopCommand(): Command {
       "Leave terminals running; the next daemon started for this home takes them back",
     )
     .option("--kill-timeout <seconds>", "Forced exit deadline (default: 3)")
+    .option(
+      "--override-session-guard",
+      "For an operator outside every session of this daemon: skip the own-session refusal",
+    )
     .allowExcessArguments(false)
     .action(withOutput(runStopCommand));
 }
@@ -45,9 +53,15 @@ async function runStop(options: CommandOptions, deps: StopCommandDeps) {
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
   const keepTerminals = options.keepTerminals === true;
+  const override = options.overrideSessionGuard === true;
   const requestShutdown = async (instance?: DaemonInstance) => {
     const client = await deps.connectToDaemon({ target, timeout: remaining(), instance });
     try {
+      assertNotInsideOwnDaemonSession({
+        action: "stop",
+        serverId: client.getLastServerInfoMessage()?.serverId,
+        override,
+      });
       // Checked on the connection that carries the shutdown: a daemon without the capability
       // would close the terminals it was asked to keep.
       if (keepTerminals) requireTerminalKeepCapability(client, describeDaemonTarget(target));
@@ -82,6 +96,7 @@ async function runStop(options: CommandOptions, deps: StopCommandDeps) {
             timeoutMs,
             killTimeoutMs: parseTimeoutMs(options.killTimeout, 3_000),
             requestShutdown,
+            overrideSessionGuard: override,
           })),
           home: target.home,
         }

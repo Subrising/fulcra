@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import {
+  assertNotInsideOwnDaemonSession,
   readDaemonInstance,
   isSameDaemonInstance,
   DaemonInstanceError,
@@ -25,6 +26,10 @@ export function daemonRestartCommand(): Command {
     .allowExcessArguments(false)
     .option("--timeout <seconds>", "Replacement readiness deadline (default: 600)")
     .option("--kill-terminals", "Close every terminal instead of keeping them across the restart")
+    .option(
+      "--override-session-guard",
+      "For an operator outside every session of this daemon: skip the own-session refusal",
+    )
     .action(withOutput(runRestartCommand));
 }
 
@@ -74,6 +79,7 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
   try {
     workerPid = (await client.getDaemonStatus({ timeout: remaining() })).pid;
     await checkSupervisor();
+    guardOwnSession(options, serverId, instance, workerPid);
     try {
       await client.restartServer("cli_restart", undefined, {
         timeout: remaining(),
@@ -135,6 +141,21 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
     code: "RESTART_NOT_CONFIRMED",
     message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${String(lastError)}`,
   };
+}
+
+function guardOwnSession(
+  options: CommandOptions,
+  serverId: string | undefined,
+  instance: { pid: number } | null,
+  workerPid: number,
+): void {
+  assertNotInsideOwnDaemonSession({
+    action: "restart",
+    serverId,
+    // Process ids only mean something for a daemon on this computer.
+    daemonPids: options.daemonTarget.kind === "instance" ? [instance?.pid, workerPid] : [],
+    override: options.overrideSessionGuard === true,
+  });
 }
 
 function isReconnectFailure(error: unknown): boolean {

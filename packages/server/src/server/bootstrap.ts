@@ -224,6 +224,7 @@ import { daemonKeyFingerprint } from "./daemon-keypair.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { admitSecuredRelaySocket, existingDirectLogin } from "./websocket/secure-relay-ingress.js";
 import { loadStartupIdentity } from "./websocket/existing-device.js";
+import { DAEMON_SERVER_ID_ENV } from "./own-session-guard.js";
 import type { PushNotifications, PushNotificationSender } from "./push/index.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
@@ -754,6 +755,10 @@ function workerNoticeOptions(
   };
 }
 
+function createDownloadTokenStore(config: PaseoDaemonConfig): DownloadTokenStore {
+  return new DownloadTokenStore({ ttlMs: config.downloadTokenTtlMs ?? 60000 });
+}
+
 async function assemblePaseoDaemon({
   config,
   logger,
@@ -846,6 +851,8 @@ async function assemblePaseoDaemon({
     logger,
     config.fulcra?.existingDevices,
   );
+  // Agents and terminals inherit this, so `daemon stop` and `daemon restart` can refuse to end their own daemon.
+  process.env[DAEMON_SERVER_ID_ENV] = serverId;
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
   // Reconcile the helper-process ledger in the background so it never blocks the
   // daemon from coming up; terminating a live leftover can take a few seconds.
@@ -855,11 +862,7 @@ async function assemblePaseoDaemon({
   });
   let relayRuntime: RelayRuntime | null = null;
 
-  const downloadTokenTtlMs = config.downloadTokenTtlMs ?? 60000;
-
-  const downloadTokenStore = new DownloadTokenStore({
-    ttlMs: downloadTokenTtlMs,
-  });
+  const downloadTokenStore = createDownloadTokenStore(config);
 
   // Per-agent capability tokens authenticating local agent processes to the
   // Agent MCP endpoint (/_internal/mcp/agents). Random 256-bit tokens kept strictly in
