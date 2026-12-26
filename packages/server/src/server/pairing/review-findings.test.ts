@@ -86,9 +86,21 @@ describe("L2: wrong claims", () => {
     const known = await admit(home, A, claimOf(mintPairingClaim(home, START)));
     for (let i = 0; i < 10; i++) await admit(home, B, { id: "made-up", secret: "x" }, START + i);
     const next = claimOf(mintPairingClaim(home, START + 20));
-    expect(await admit(home, B, next, START + 30)).toBeNull();
-    expect(await admit(home, A, undefined, START + 40)).toEqual(known);
-    expect(await admit(home, B, next, START + 61_000)).not.toBeNull();
+    const before = statSync(store(home)).ino;
+    for (let i = 0; i < 20; i++) {
+      expect(await admit(home, B, { id: next.id, secret: "wrong" }, START + 30 + i)).toBeNull();
+    }
+    expect(statSync(store(home)).ino).toBe(before);
+    expect(await admit(home, A, undefined, START + 60)).toEqual(known);
+  });
+
+  test("never stop a correct link", async () => {
+    const home = tempHome();
+    for (let i = 0; i < 30; i++) await admit(home, B, { id: "made-up", secret: "x" }, START + i);
+    const next = claimOf(mintPairingClaim(home, START + 40));
+    for (let i = 0; i < 10; i++)
+      await admit(home, B, { id: "made-up", secret: "x" }, START + 50 + i);
+    expect(await admit(home, B, next, START + 70)).not.toBeNull();
   });
 });
 

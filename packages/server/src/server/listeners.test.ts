@@ -211,3 +211,21 @@ test("re-probes a waiting Tailscale listener immediately on refreshStatus", asyn
     blocker.close();
   }
 });
+
+test("names the ports of extra listeners, so that a tunnel cannot open them", async () => {
+  const listen = "127.0.0.1:6767,100.127.255.254:7001";
+  const listeners = createDaemonListeners({
+    http: createServer(),
+    listen,
+    overridden: false,
+    getMain: () => ({ type: "tcp", host: "127.0.0.1", port: 6767 }),
+    getTailscaleNetwork: () => ({ addresses: [], otherAddresses: new Set() }),
+  });
+  try {
+    expect(listeners.extraPorts()).toEqual([]);
+    await listeners.apply(listen);
+    expect(listeners.extraPorts()).toEqual([7001]);
+  } finally {
+    await listeners.stop();
+  }
+});

@@ -310,6 +310,8 @@ export function createDaemonListeners(options: {
 
   return {
     status,
+    /** The ports of the extra listeners, also of those that wait for their address. */
+    extraPorts: () => extras.status().map(({ address }) => parseExtra(address).port),
     isTailscaleEndpoint,
     async refreshStatus(localEndpoint?: string) {
       if (!stopped) await extras.retryWaiting();

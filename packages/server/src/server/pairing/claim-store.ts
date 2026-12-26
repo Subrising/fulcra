@@ -132,6 +132,9 @@ interface CredentialInput {
 const findDevice = (store: Store, credential: string) =>
   store.devices.find((device) => matches(credential, device.credentialHash));
 
+const proves = (store: Store, claim: Claim) =>
+  store.offers.some((offer) => offer.id === claim.id && matches(claim.secret, offer.secretHash));
+
 /** The open offer that this claim names and proves. A wrong secret counts against that offer. */
 function openOffer(store: Store, claim: Claim): { offer?: Offer; wrong: boolean } {
   const offer = store.offers.find((entry) => entry.id === claim.id);
@@ -157,11 +160,14 @@ export async function checkCredential(
   const claim = input.claim;
   if (!claim) return false;
   const failures = recentFailures(home, now);
-  if (failures.length >= MAX_FAILED_CLAIMS_PER_MINUTE) return false;
+  // Above the limit a wrong claim is only read, never written. A correct one still pairs, so a
+  // stranger cannot stop the owner from pairing a new device.
+  const limited = failures.length >= MAX_FAILED_CLAIMS_PER_MINUTE;
   const named = store.offers.some((offer) => offer.id === claim.id && offer.state === "open");
   const open =
     named &&
     store.devices.length < MAX_DEVICES &&
+    (!limited || proves(store, claim)) &&
     (await withPairingLockRetry(home, () => {
       const current = load(home);
       const { ended } = endExpired(current.offers, now);
