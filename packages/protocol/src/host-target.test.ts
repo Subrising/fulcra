@@ -161,6 +161,8 @@ test.each([
   "HTTPS://app.paseo.sh/#connect=relay%3A%2F%2Fh%3A1%2Fs%3Fkey%3Dk%26password%3Dexample-secret",
   "https://alice:example-secret@app.paseo.sh/#offer=abc",
   "paseo://pair?password=example-secret#offer=abc",
+  "https://app.paseo.sh/?x=%&p%61ssword=example-secret#offer=abc",
+  "https://app.paseo.sh/#connect=relay%3A%2F%2Fh%3A1%2Fs%3Fkey%3Dk%26p%2561ssword%3Dexample-secret",
 ])("a password in a web address or another link is refused without echoing it", (link) => {
   let message = "";
   try {

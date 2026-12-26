@@ -52,7 +52,7 @@ export function parseHostTarget(input: string): HostTarget {
 function refuseExposedPassword(input: string): void {
   const web = /^https?:/i.test(input);
   const exposed = web
-    ? /[?&]password=|^https?:\/\/[^/?#]*:[^/?#]*@/i.test(safeDecode(input))
+    ? webLinkMayHoldPassword(input)
     : linkPassword(input) !== undefined && !input.startsWith("fulcra://pair?");
   if (!exposed) return;
   throw Object.assign(
@@ -63,12 +63,18 @@ function refuseExposedPassword(input: string): void {
   );
 }
 
-function safeDecode(input: string): string {
+/** A link that cannot be decoded cannot be checked, so it counts as one that holds a password. */
+function webLinkMayHoldPassword(input: string): boolean {
+  let decoded: string;
   try {
-    return decodeURIComponent(input);
+    decoded = decodeURIComponent(input);
   } catch {
-    return input;
+    return true;
   }
+  if (/^https?:\/\/[^/?#]*:[^/?#]*@/i.test(decoded)) return true;
+  // URLSearchParams decodes a name a second time, as the reader of a #connect= link does.
+  const names = [...new URLSearchParams(decoded.replace(/[?#]/g, "&")).keys()];
+  return names.some((name) => name.toLowerCase() === "password");
 }
 
 /** The `password` of the part before `#offer=`. */
