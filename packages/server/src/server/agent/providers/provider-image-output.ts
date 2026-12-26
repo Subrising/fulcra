@@ -158,13 +158,17 @@ async function publishImage(
   if (!isMissingPath(existing.reason)) throw existing.reason;
 
   const stagingPath = path.join(dir, `.pending-${randomUUID()}`);
+  let size = 0;
   const file = await fs.open(stagingPath, "wx", MATERIALIZED_IMAGE_FILE_MODE);
   try {
     try {
       // Restore owner permissions if the umask masked them at open.
       await file.chmod(MATERIALIZED_IMAGE_FILE_MODE);
       // Decode again only for new content, retaining one chunk at a time.
-      for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
+      for await (const bytes of decodeImage(data)) {
+        await file.writeFile(bytes);
+        size += bytes.length;
+      }
     } finally {
       await file.close();
     }
@@ -174,7 +178,8 @@ async function publishImage(
         throw new Error("Image directory changed");
       }
       await fs.rename(stagingPath, filePath);
-      await trimProviderImages(dir, filePath);
+      // The check above and the written size spare two more file calls for each image.
+      return trimProviderImages(dir, filePath, undefined, { root: current, size });
     });
     publication = publish.catch(() => {});
     await publish;
