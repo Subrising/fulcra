@@ -333,7 +333,8 @@ describe("pid-lock ownership", () => {
       // That supervisor keeps the file open, and Windows can show a new mtime late.
       const handle = await open(pidPath, "r+");
       await handle.truncate(0);
-      await handle.write(part(record), 0);
+      const text = part(record);
+      if (text) await handle.write(text, 0);
 
       const reading = getPidLockInfo(paseoHome);
       // A second daemon must not take the lock in this gap.
