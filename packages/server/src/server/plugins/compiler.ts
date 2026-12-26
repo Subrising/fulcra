@@ -1,3 +1,4 @@
+import { daemonChildExecArgv } from "../child-exec-argv.js";
 import { type ChildProcess, fork } from "node:child_process";
 import pLimit from "p-limit";
 import { ZodError } from "zod";
@@ -33,19 +34,10 @@ const workerUrl = new URL(
   source ? "./compiler-worker.ts" : "./compiler-worker.js",
   import.meta.url,
 );
-const workerExecArgv = source
-  ? [
-      "--experimental-strip-types",
-      "--import",
-      `data:text/javascript,${encodeURIComponent(
-        [
-          'import { register } from "node:module";',
-          'import { pathToFileURL } from "node:url";',
-          `register(${JSON.stringify(new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href)}, pathToFileURL("./"));`,
-        ].join(" "),
-      )}`,
-    ]
-  : [];
+const workerExecArgv = daemonChildExecArgv(
+  import.meta.url,
+  new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url),
+);
 
 interface CompilerProcess {
   child: ChildProcess;

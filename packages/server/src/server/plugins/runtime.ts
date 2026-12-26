@@ -1,3 +1,4 @@
+import { daemonChildExecArgv } from "../child-exec-argv.js";
 import { validateWorktreePath } from "../../utils/worktree-path.js";
 import type { PluginHookPayload } from "@getpaseo/plugin/server";
 import type { PluginLifecycleBeforeName, PluginWireBeforeRequests } from "./lifecycle/index.js";
@@ -319,19 +320,11 @@ function resolveWorkerUrl(): URL {
   );
 }
 
-function resolveWorkerExecArgv(): string[] {
-  if (!import.meta.url.endsWith(".ts")) return [];
-  const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
-  const importSource = [
-    'import { register } from "node:module";',
-    'import { pathToFileURL } from "node:url";',
-    `register(${JSON.stringify(loaderUrl)}, pathToFileURL("./"));`,
-  ].join(" ");
-  return [
-    "--experimental-strip-types",
-    "--import",
-    `data:text/javascript,${encodeURIComponent(importSource)}`,
-  ];
+export function resolveWorkerExecArgv(moduleUrl: string = import.meta.url): string[] {
+  return daemonChildExecArgv(
+    moduleUrl,
+    new URL("../../terminal/terminal-ts-loader.mjs", moduleUrl),
+  );
 }
 
 export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {

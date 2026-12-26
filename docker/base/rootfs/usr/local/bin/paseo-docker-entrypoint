@@ -73,6 +73,6 @@ fi
 entry="$(cat /etc/paseo-server-entry)"
 echo "[paseo] starting daemon on ${PASEO_LISTEN} with web UI ${PASEO_WEB_UI_ENABLED}"
 if [[ "$(id -u)" == "0" ]]; then
-  exec gosu paseo node "$entry"
+  exec gosu paseo node --disable-sigusr1 "$entry"
 fi
-exec node "$entry"
+exec node --disable-sigusr1 "$entry"
