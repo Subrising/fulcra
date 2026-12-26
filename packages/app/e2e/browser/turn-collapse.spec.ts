@@ -278,8 +278,10 @@ test("received messages show their sender and open that agent", async ({ page })
     );
     await openAgentRoute(page, recipient);
     await expectComposerVisible(page);
+    await openReceivedUpdate(page);
     const attribution = page.getByRole("button", { name: "Sent by Reviewer", exact: true });
     await expect(attribution).toBeVisible();
+    expect((await attribution.boundingBox())!.height).toBeGreaterThanOrEqual(48);
     await expect(page.getByTestId("user-message").filter({ has: attribution })).toContainText(
       "I reviewed the turn-grouping changes.",
     );
@@ -412,6 +414,7 @@ test("long sender attribution stays on one line in compact chat", async ({ page 
     );
     await openAgentRoute(page, recipient);
     await expectComposerVisible(page);
+    await openReceivedUpdate(page);
     const attribution = page.getByRole("button", { name: `Sent by ${title}`, exact: true });
     await expect(attribution).toBeVisible();
     await expectSenderTruncatedWithinMessage(attribution, title);
@@ -522,22 +525,27 @@ test("opening a turn keeps the received message above it clipped on every frame"
     await expect(page.getByText("Completed 7 commands", { exact: true })).toBeVisible({
       timeout: 30_000,
     });
+    await openReceivedUpdate(page);
     const bubble = page
       .getByTestId("user-message")
       .filter({ has: page.getByRole("button", { name: "Sent by Reviewer", exact: true }) });
     await expect(bubble.getByRole("button", { name: "Show more", exact: true })).toBeVisible();
 
     await watchReceivedMessagePreview(page, "Sent by Reviewer");
-    await page
-      .getByTestId("turn-summary")
-      .getByRole("button", { name: "Ran 7 commands", exact: true })
-      .click();
+    // Fulcra keeps the work after another agent's news unfolded, so the row to open is the
+    // command group itself (upstream: a folded turn summary).
+    await page.getByRole("button", { name: "Ran 7 commands", exact: true }).click();
     await expect(page.getByText("echo stress-6", { exact: true })).toBeVisible();
     await expectReceivedMessagePreviewUndisturbed(page);
   } finally {
     await recipient.cleanup();
   }
 });
+
+/** Fulcra groups a message from another agent into one row; pressing it shows message and sender. */
+async function openReceivedUpdate(page: Page) {
+  await page.getByTestId("update-preview").first().click();
+}
 
 async function expectSenderTruncatedWithinMessage(attribution: Locator, title: string) {
   const label = attribution.getByText(`Sent by ${title}`, { exact: true });
