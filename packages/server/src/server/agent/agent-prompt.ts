@@ -314,6 +314,10 @@ export {
 } from "./agent-messages/index.js";
 
 export interface SendPromptToAgentParams {
+<<<<<<< HEAD
+=======
+  /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
+>>>>>>> refs/remotes/upstream/tags/v0.16.1
   beforeDispatch?: () => Promise<void>;
   onDispatch?: StartAgentRunOptions["onDispatch"];
   agentManager: AgentManager;
@@ -549,6 +553,22 @@ export async function sendPromptToAgentAndWaitForStart(
   } finally {
     stop();
   }
+<<<<<<< HEAD
+=======
+
+  if (params.sessionMode) {
+    await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
+  }
+
+  await params.beforeDispatch?.();
+  return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
+    replaceRunning: true,
+    onDispatch: params.onDispatch,
+    activeTurnBehavior: params.activeTurnBehavior,
+    clearPendingPermissions: params.clearPendingPermissions,
+    runOptions: params.runOptions,
+  });
+>>>>>>> refs/remotes/upstream/tags/v0.16.1
 }
 
 export async function startCreatedAgentInitialPrompt(
