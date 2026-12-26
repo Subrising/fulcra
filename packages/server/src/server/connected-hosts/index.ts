@@ -112,7 +112,16 @@ export class ConnectedHosts {
     for (const row of this.rows) {
       row.status = row.enabled ? "connecting" : "disabled";
       row.nextRetryAt = null;
-      this.start(row);
+      // FULCRA(pairing): one saved link that is now refused must not stop the other hosts.
+      try {
+        this.start(row);
+      } catch {
+        row.status = "error";
+        row.error = {
+          code: "invalid_connection",
+          message: "The saved connection is not accepted. Replace it.",
+        };
+      }
     }
   }
   async list(): Promise<HostDirectory> {

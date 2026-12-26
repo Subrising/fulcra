@@ -1266,6 +1266,45 @@ test("source-key registration remains idempotent at directory capacity", async (
   ).rejects.toMatchObject({ code: "resource_limit" });
 });
 
+test("a saved link that is now refused does not stop the other saved hosts", async () => {
+  const { ConnectedHosts } = await import("./index.js");
+  const home = await createTempDir("hosts-refused-link-");
+  const row = (registrationId: string, connection: string) => ({
+    registrationId,
+    serverId: null,
+    label: null,
+    source: { id: "owner", key: registrationId },
+    metadata: {},
+    enabled: true,
+    status: "offline",
+    targetDescription: "127.0.0.1:1",
+    lastOnlineAt: null,
+    nextRetryAt: null,
+    error: null,
+    connection,
+  });
+  const refused =
+    "https://app.paseo.sh/#connect=relay%3A%2F%2Fh%3A1%2Fs%3Fpassword%3Dexample-secret";
+  await writeFile(
+    join(home, "hosts.json"),
+    JSON.stringify([row("refused", refused), row("kept", "127.0.0.1:1")]),
+  );
+  const registry = new ConnectedHosts({ home, self: { serverId: "self", label: "self" } });
+  cleanup.push(() => registry.close());
+  const listed = await registry.list();
+  expect(listed.hosts).toEqual([
+    expect.objectContaining({
+      registrationId: "refused",
+      status: "error",
+      error: expect.objectContaining({ code: "invalid_connection" }),
+    }),
+    expect.objectContaining({ registrationId: "kept", error: null }),
+  ]);
+  expect(JSON.stringify(listed)).not.toContain("example-secret");
+  await registry.remove("refused", { sourceId: "owner", manageSources: true });
+  expect((await registry.list()).hosts).toHaveLength(1);
+});
+
 /** Real WebSocket proxy records the A–B physical wire without replacing either daemon. */
 async function hostWire(b: TestPaseoDaemon, options: { legacyFlowControl?: boolean } = {}) {
   const http = createServer();
