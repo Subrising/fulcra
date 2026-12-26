@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { z } from "zod";
 import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
+import { readJsonLines } from "../../../utils/json-lines.js";
 import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 import type { AgentTimeline } from "./index.js";
 
@@ -39,6 +39,15 @@ const operation = z.discriminatedUnion("op", [
   z.object({ op: z.literal("update"), row }).strict(),
 ]);
 
+/** The reason is a fixed text. It never holds a part of the file. */
+export class LegacyJournalError extends Error {
+  constructor(readonly reason: string) {
+    super(
+      `The old history of this chat cannot be imported (${reason}). The old file is kept unchanged.`,
+    );
+  }
+}
+
 async function statIfPresent(file: string) {
   try {
     return await lstat(file);
@@ -52,13 +61,14 @@ async function statIfPresent(file: string) {
 // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 export async function readLegacyJournal(directory: string, agentId: string) {
   const hash = createHash("sha256").update(agentId).digest("hex");
-  const invalid = new Error("Cannot import incomplete or inconsistent Fulcra history");
+  const invalid = (reason: string) => new LegacyJournalError(reason);
   const root = await statIfPresent(directory);
   if (!root) return null;
-  if (!root.isDirectory()) throw invalid;
+  if (!root.isDirectory()) throw invalid("the archive is not a folder");
   const assertStable = async () => {
     for (const suffix of [".pending.json", ".intent.json"]) {
-      if (await statIfPresent(path.join(directory, "retained", hash + suffix))) throw invalid;
+      if (await statIfPresent(path.join(directory, "retained", hash + suffix)))
+        throw invalid("a write was not finished");
     }
   };
   await assertStable();
@@ -77,10 +87,10 @@ export async function readLegacyJournal(directory: string, agentId: string) {
   let epoch: string | undefined;
   let maximum = 0;
   for (const [index, segment] of files.entries()) {
-    if (segment.index !== index) throw invalid;
+    if (segment.index !== index) throw invalid("a part of the history is missing");
     const file = path.join(directory, segment.name);
     const stat = await lstat(file);
-    if (!stat.isFile()) throw invalid;
+    if (!stat.isFile()) throw invalid("a part is not a file");
     verify.push(async () => {
       const next = await lstat(file);
       if (
@@ -89,12 +99,14 @@ export async function readLegacyJournal(directory: string, agentId: string) {
         stat.size !== next.size ||
         stat.mtimeMs !== next.mtimeMs
       )
-        throw invalid;
+        throw invalid("the file changed while it was read");
     });
     let first = true;
+    let lineNumber = 0;
     const input = createReadStream(file, { encoding: "utf8" });
     try {
-      for await (const line of createInterface({ input, crlfDelay: Infinity })) {
+      for await (const line of readJsonLines(input)) {
+        lineNumber += 1;
         const value: unknown = JSON.parse(line);
         if (first) {
           const meta = header.parse(value);
@@ -104,7 +116,7 @@ export async function readLegacyJournal(directory: string, agentId: string) {
             (epoch && epoch !== meta.epoch) ||
             (files.length > 1 && meta.version !== 2)
           )
-            throw invalid;
+            throw invalid("the header does not match");
           epoch = meta.epoch;
           first = false;
           continue;
@@ -113,30 +125,39 @@ export async function readLegacyJournal(directory: string, agentId: string) {
         const record = operation.parse(value);
         if (record.op === "update") {
           // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
-          if (!rows.has(record.row.seq)) throw invalid;
+          if (!rows.has(record.row.seq)) throw invalid("an update names a missing row");
           rows.set(record.row.seq, (value as { row: AgentTimelineRow }).row);
         } else {
           // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
           for (const entry of (value as { rows: AgentTimelineRow[] }).rows) {
             // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
-            if (entry.seq <= maximum) throw invalid;
+            if (entry.seq <= maximum) throw invalid("the rows are not in order");
             rows.set(entry.seq, entry);
             maximum = entry.seq;
           }
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof LegacyJournalError) throw error;
       // A parser exception can contain conversation text.
-      throw invalid;
+      throw invalid(`part ${index + 1}, line ${lineNumber} cannot be read`);
     } finally {
       input.destroy();
     }
-    if (first) throw invalid;
+    if (first) throw invalid("a part is empty");
   }
   for (const check of verify) await check();
-  if (!epoch || (await segments()).length !== files.length) throw invalid;
+  if (!epoch || (await segments()).length !== files.length)
+    throw invalid("the file changed while it was read");
   await assertStable();
   return { epoch, rows: Array.from(rows.values()) };
+}
+
+/** A reason for a log line: our own fixed text, or a system code. Never a parser message. */
+function failureReason(error: unknown) {
+  if (error instanceof LegacyJournalError) return error.reason;
+  const { code, name } = error as NodeJS.ErrnoException;
+  return code ?? name;
 }
 
 export function createLegacyImporter(home: string, timeline: AgentTimeline) {
@@ -149,11 +170,23 @@ export function createLegacyImporter(home: string, timeline: AgentTimeline) {
     return (await timeline.importJournal(scope, seed)).kind;
   }
   return {
-    async importOpen(records: readonly { id: string; archivedAt?: string | null }[]) {
+    /**
+     * A history that does not import stays as it is and gets no timeline, so the next start
+     * tries it again. It does not stop the other chats.
+     */
+    async importOpen(
+      records: readonly { id: string; archivedAt?: string | null }[],
+      onFailure?: (agentId: string, reason: string) => void,
+    ) {
       let imported = 0;
       if (!(await statIfPresent(directory))) return imported;
       for (const record of records) {
-        if (!record.archivedAt && (await importOne(record.id)) === "imported") imported++;
+        if (record.archivedAt) continue;
+        try {
+          if ((await importOne(record.id)) === "imported") imported++;
+        } catch (error) {
+          onFailure?.(record.id, failureReason(error));
+        }
       }
       return imported;
     },

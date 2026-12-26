@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { parseAgentMessage } from "../agent-messages/envelope.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
 import { AgentManager } from "../agent-manager.js";
 import { loadAgentHistory } from "../agent-loading.js";
@@ -199,7 +200,115 @@ test.each(["gap", "bad epoch", "partial", "duplicate", "update", "delete"])(
       mkdirSync(path.join(dir, "retained"));
       writeFileSync(path.join(dir, "retained", path.basename(file(id, ".intent.json"))), "{}");
     }
-    await expect(importer.importOpen([{ id }])).rejects.toThrow("Cannot import");
+    const failed: string[] = [];
+    expect(await importer.importOpen([{ id }], (agentId) => failed.push(agentId))).toBe(0);
+    expect(failed).toEqual([id]);
+    await expect(readLegacyJournal(dir, id)).rejects.toThrow("cannot be imported");
     expect(await timeline.describe({ agentId: id })).toBeNull();
   },
 );
+
+test("U+2028, U+2029, U+0085 and a very long message import as written", async () => {
+  const { file, timeline, importer } = fixture();
+  const id = "separators";
+  const separators = "a\u2028b\u2029c\u0085d";
+  const text = separators + "x".repeat(5_000_000);
+  const header = { version: 2, agentId: id, epoch: randomUUID() };
+  const row = { seq: 1, timestamp: stamp, item: { type: "user_message", text } };
+  const content = [header, { op: "append", rows: [row] }].map((v) => JSON.stringify(v));
+  expect(content[1]).toContain("\u2028");
+  writeFileSync(file(id), content.join("\r\n") + "\r\n");
+  expect(await importer.importOpen([{ id }])).toBe(1);
+  const { rows } = await timeline.fetch({ agentId: id }, { limit: 0 });
+  // The reader gives every character of the file.
+  const read = await readLegacyJournal(path.dirname(file(id)), id);
+  expect((read!.rows[0]!.item as { text: string }).text).toBe(text);
+  // The store shortens a message of this size and says so; the file keeps the whole text.
+  const stored = (rows[0]!.item as { text: string }).text;
+  expect(stored.startsWith(separators + "xxxx")).toBe(true);
+  expect(stored).toContain("[truncated");
+  expect(readFileSync(file(id), "utf8")).toContain(text.slice(-1_000));
+});
+
+test("one bad history of five: four import, the fifth takes no message and imports once repaired", async () => {
+  const { dir, file, timeline, importer, seed } = fixture();
+  const ids = Array.from({ length: 5 }, () => randomUUID());
+  ids.forEach((id) => seed(id));
+  const bad = ids[2]!;
+  const good = readFileSync(file(bad, ".1.jsonl"), "utf8");
+  writeFileSync(file(bad, ".1.jsonl"), good + '{"op": SECRET-CHAT-TEXT');
+  const before = readFileSync(file(bad, ".1.jsonl"));
+  const records = ids.map((id) => ({ id }));
+  const failures: [string, string][] = [];
+  const note = (id: string, reason: string) => failures.push([id, reason]);
+
+  expect(await importer.importOpen(records, note)).toBe(4);
+  expect(failures).toEqual([[bad, "part 2, line 4 cannot be read"]]);
+
+  const storage = new AgentStorage(path.join(dir, "..", "agents"), createTestLogger());
+  await storage.upsert(
+    parseStoredAgentRecord({
+      id: bad,
+      provider: "codex",
+      cwd: dir,
+      createdAt: stamp,
+      updatedAt: stamp,
+      persistence: { provider: "codex", sessionId: "made-up" },
+    }),
+  );
+  const manager = new AgentManager({
+    logger: createTestLogger(),
+    registry: storage,
+    timeline,
+    clients: createTestAgentClients(),
+    archivedJournalDir: dir,
+  });
+  await expect(
+    manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "made-up" },
+      { cwd: dir },
+      bad,
+    ),
+  ).rejects.toThrow("The old history of this chat cannot be imported");
+  expect(manager.getAgent(bad)).toBeNull();
+  // A change of provider starts an empty history for a chat without one. Not for this chat.
+  await expect(
+    manager.switchAgentProvider(bad, {
+      toProvider: "claude",
+      prompt: "new",
+      messageId: randomUUID(),
+    }),
+  ).rejects.toThrow("The old history of this chat cannot be imported");
+  expect(await timeline.describe({ agentId: bad })).toBeNull();
+  expect(readFileSync(file(bad, ".1.jsonl"))).toEqual(before);
+
+  // The next start: still bad, still tried, the four are not imported again.
+  expect(await importer.importOpen(records, note)).toBe(0);
+  expect(failures).toHaveLength(2);
+  writeFileSync(file(bad, ".1.jsonl"), good);
+  expect(await importer.importOpen(records, note)).toBe(1);
+  expect((await timeline.fetch({ agentId: bad }, { limit: 0 })).rows).toHaveLength(3);
+});
+
+test("a chat that was archived at the first start gets its old history when it runs again", async () => {
+  const { dir, timeline, importer, seed } = fixture();
+  const id = randomUUID();
+  seed(id);
+  expect(await importer.importOpen([{ id, archivedAt: stamp }])).toBe(0);
+  const manager = new AgentManager({
+    logger: createTestLogger(),
+    registry: new AgentStorage(path.join(dir, "..", "agents"), createTestLogger()),
+    timeline,
+    clients: createTestAgentClients(),
+    archivedJournalDir: dir,
+  });
+  await manager.resumeAgentFromPersistence(
+    { provider: "codex", sessionId: "made-up" },
+    { cwd: dir },
+    id,
+  );
+  expect((await timeline.fetch({ agentId: id }, { limit: 0 })).rows.map((r) => r.seq)).toEqual([
+    1, 2, 5,
+  ]);
+  await manager.closeAgent(id);
+});

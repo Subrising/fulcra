@@ -3258,6 +3258,8 @@ export class AgentManager {
     if (existingHead) {
       return null;
     }
+    await this.importLegacyHistory(agentId);
+    if (await this.timeline.describe(scope)) return null;
     if (!storedRecord.persistence) {
       await this.timeline.open(scope);
       return null;
@@ -7695,6 +7697,19 @@ export class AgentManager {
     );
   }
 
+  /**
+   * A chat of the version before has its history in a file. It is imported before anything else
+   * gets a timeline. A file that cannot be read throws, so the chat takes no message and gets no
+   * empty history that would hide the old one.
+   */
+  private async importLegacyHistory(agentId: string): Promise<void> {
+    if (!this.archivedJournalDir) return;
+    const scope: TimelineScope = { agentId };
+    if (await this.timeline.describe(scope)) return;
+    const seed = await readLegacyJournal(this.archivedJournalDir, agentId);
+    if (seed) await this.timeline.importJournal(scope, seed);
+  }
+
   /** Initializes or preserves the agent timeline before registration. */
   private async initializeAgentTimelineForRegister(params: {
     agentId: string;
@@ -7717,6 +7732,7 @@ export class AgentManager {
   > {
     const { agentId, session, now, inMemory, options } = params;
     const scope: TimelineScope = { agentId };
+    if (!inMemory) await this.importLegacyHistory(agentId);
     if (options?.providerHistory) {
       const result = await this.timeline.importHistory(scope, options.providerHistory, {
         timestamp: (options.updatedAt ?? options.createdAt ?? now).toISOString(),

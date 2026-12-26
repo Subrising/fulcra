@@ -1333,6 +1333,11 @@ async function assemblePaseoDaemon({
   );
   const imported = await createLegacyImporter(config.paseoHome, timeline).importOpen(
     await agentStorage.listAll(),
+    (agentId, reason) =>
+      logger.error(
+        { agentId, reason },
+        "fulcra_history_not_imported; it is tried at the next start",
+      ),
   );
   if (imported) logger.info({ imported }, "fulcra_open_histories_imported");
   const restartRecovery = createRestartRecovery({
