@@ -38,6 +38,23 @@ function containsPath(directory: string, filePath: string): boolean {
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
 }
 
+// @types/node can declare builtins newer than the host Node (node:stream/iter on Node 24).
+function isNodeSpecifier(specifier: string): boolean {
+  return isBuiltin(specifier) || specifier.startsWith("node:") || specifier === "@types/node";
+}
+
+function declaredPackage(input: {
+  specifier: string;
+  kind: PluginImportKind;
+  typeOnly: boolean;
+}): string {
+  const { specifier, kind, typeOnly } = input;
+  if (kind === "type-reference") return `@types/${specifier.replace(/^@/, "").replace("/", "__")}`;
+  // Declarations load Node's ambient types with `import "node"`.
+  if (typeOnly && specifier === "node") return "@types/node";
+  return specifier;
+}
+
 function dependencyName(specifier: string): string {
   const segments = specifier.split("/");
   return specifier.startsWith("@") ? segments.slice(0, 2).join("/") : segments[0];
@@ -182,10 +199,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
         if (checked.has(key) || !/\.[cm]?[jt]sx?$/.test(file)) return null;
         checked.add(key);
         for (const { specifier, kind, typeOnly } of imports.read(file)) {
-          const packageSpecifier =
-            kind === "type-reference"
-              ? `@types/${specifier.replace(/^@/, "").replace("/", "__")}`
-              : specifier;
+          const packageSpecifier = declaredPackage({ specifier, kind, typeOnly });
           const error =
             runtimeSpecifierError(specifier, owner, file) ??
             runtimeSpecifierError(packageSpecifier, owner, file) ??
@@ -199,7 +213,7 @@ function createRuntimeBoundaryPlugin(target: PluginBuildTarget, pluginDirectory:
           if (
             (PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier) ||
             /^(zod|react|react-native|@tanstack\/react-query)(\/|$)/.test(specifier) ||
-            isBuiltin(specifier) ||
+            isNodeSpecifier(specifier) ||
             packageSpecifier === "@types/node"
           )
             continue;
@@ -252,9 +266,10 @@ function wrapCommonJsBundle(code: string): string {
   return `(function(require) {\nvar module = { exports: {} };\nvar exports = module.exports;\n${code}\nreturn module.exports;\n})`;
 }
 
-function makeHermesInteropEager(code: string): string {
-  // Hermes evaluates esbuild's lazy CommonJS interop getters from a string with
+function fixHermesInteropLoopBinding(code: string): string {
+  // Hermes evaluates esbuild's CommonJS interop getters from a string with
   // the final loop binding, so every named import can resolve to the last export.
+<<<<<<< HEAD
   // Plugin bundles execute once and do not need live bindings from host modules.
   // esbuild renames `key` (key10) when the plugin has its own top-level `key`.
   return code.replace(/get: ?\(\) ?=> ?from\[(key\d*)\]/g, "value: from[$1]");
@@ -280,12 +295,17 @@ function lowerForHermes(code: string, minifyWhitespace: boolean): string {
   });
   if (!result?.code) throw new Error("Plugin client compilation produced no output");
   return result.code;
+=======
+  // Bind each key in its own closure while keeping host module getters lazy so
+  // enumerating a host namespace (such as react-native) never triggers unrelated getters.
+  return code.replaceAll("get: () => from[key]", "get: ((k) => () => from[k])(key)");
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
 }
 
 async function minifyClientBundle(code: string): Promise<string> {
   const { transform } = loadEsbuild();
-  // Minify after the eager replace. Whitespace minify rewrites the getter this
-  // replace matches, and identifier minify can delete the helper entirely.
+  // Minify after the loop-binding rewrite. Whitespace minify rewrites the getter
+  // this replace matches, and identifier minify can delete the helper entirely.
   const result = await transform(code, {
     minifyWhitespace: true,
     minifySyntax: true,
@@ -313,8 +333,7 @@ function runtimeSpecifierError(
     !(PLUGIN_SDK_SPECIFIERS as readonly string[]).includes(specifier)
   )
     kind = "Unknown SDK";
-  else if (target !== "server" && (isBuiltin(specifier) || specifier === "@types/node"))
-    kind = "Node";
+  else if (target !== "server" && isNodeSpecifier(specifier)) kind = "Node";
   else if (target !== "server" && isPluginServerOnlySdkSpecifier(specifier)) kind = "server-only";
   else if (
     target !== "client" &&
@@ -378,7 +397,11 @@ async function compileTarget(
   // when resolving type references, while the JS realpath implementation retains them.
   const pluginDirectory = realpathSync.native(path.dirname(entryPath));
   const result = await build({
+<<<<<<< HEAD
     // Stable module labels and identifiers: never embed a random staging root in client bytes.
+=======
+    // Keep esbuild's resolver independent of the daemon's launch directory.
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
     absWorkingDir: pluginDirectory,
     entryPoints: [realpathSync.native(entryPath)],
     bundle: true,
@@ -416,9 +439,15 @@ async function compileTarget(
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
+<<<<<<< HEAD
   const eager = makeHermesInteropEager(output);
   let prepared = eager;
   if (target === "client") prepared = lowerForHermes(await minifyClientBundle(eager), true);
+=======
+  const hermesSafe = fixHermesInteropLoopBinding(output);
+  let prepared = hermesSafe;
+  if (target === "client") prepared = await minifyClientBundle(hermesSafe);
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
   return wrapCommonJsBundle(prepared);
 }
 
@@ -434,6 +463,7 @@ export async function compilePlugin(
   clientBundle: string | null;
   serverBundle: string | null;
 }> {
+<<<<<<< HEAD
   const [clientBundle, serverBundle] = await Promise.all([
     entryPaths.client
       ? compileTarget(entryPaths.client, "client", options.minifyWhitespace === true)
@@ -441,8 +471,17 @@ export async function compilePlugin(
     entryPaths.server
       ? compileTarget(entryPaths.server, "server", options.minifyWhitespace === true)
       : null,
+=======
+  // Settle both targets before rethrowing so the compiler worker has no build
+  // left in flight when it replies with an error and can stay warm for reuse.
+  const [clientResult, serverResult] = await Promise.allSettled([
+    entryPaths.client ? compileTarget(entryPaths.client, "client") : Promise.resolve(null),
+    entryPaths.server ? compileTarget(entryPaths.server, "server") : Promise.resolve(null),
+>>>>>>> refs/remotes/upstream/tags/v0.19.3
   ]);
-  return { clientBundle, serverBundle };
+  if (clientResult.status === "rejected") throw clientResult.reason;
+  if (serverResult.status === "rejected") throw serverResult.reason;
+  return { clientBundle: clientResult.value, serverBundle: serverResult.value };
 }
 
 const CLIENT_ENTRY_FILENAMES = ["index.client.ts", "index.client.tsx"] as const;
