@@ -1,9 +1,10 @@
 import { z } from "zod";
 
-import type { ToolCallFileChange, ToolCallTimelineItem } from "../../agent-sdk-types.js";
+import type { McpToolIdentity, ToolCallTimelineItem } from "../../agent-sdk-types.js";
 import {
   extractCodexShellOutput,
   normalizeToolCallStatus,
+  TOOL_CALL_DIFF_MAX_CHARS,
   truncateDiffText,
 } from "../tool-call-mapper-utils.js";
 import { deriveCodexToolDetail, normalizeCodexFilePath } from "./tool-call-detail-parser.js";
@@ -31,13 +32,13 @@ const CodexToolCallEnvelopeParamsSchema = z
 interface CodexNormalizedToolCallEnvelope {
   callId: string;
   name: string;
+  mcp?: McpToolIdentity;
   input?: unknown;
   output?: unknown;
   status?: ToolCallTimelineItem["status"];
   error?: unknown;
   metadata?: Record<string, unknown>;
   cwd?: string | null;
-  fileChanges?: ToolCallFileChange[];
 }
 
 type CodexToolKind = "shell" | "read" | "write" | "edit" | "search" | "speak" | "unknown";
@@ -68,6 +69,7 @@ function resolveCodexToolKind(name: string): CodexToolKind {
 interface CodexResolvedToolCall {
   callId: string;
   name: string;
+  mcp?: McpToolIdentity;
   toolKind: CodexToolKind;
   input: unknown;
   output: unknown;
@@ -75,7 +77,6 @@ interface CodexResolvedToolCall {
   error: unknown;
   metadata?: Record<string, unknown>;
   cwd: string | null;
-  fileChanges?: ToolCallFileChange[];
 }
 
 export interface CodexMcpToolResultImage {
@@ -97,7 +98,7 @@ function toToolCallTimelineItem(envelope: CodexResolvedToolCall): ToolCallTimeli
     cwd: envelope.cwd ?? null,
   });
 
-  const resolvedDetail: ToolCallTimelineItem["detail"] =
+  const detail: ToolCallTimelineItem["detail"] =
     envelope.toolKind === "edit" &&
     envelope.status !== "running" &&
     !hasRenderableEditDetail(parsedDetail)
@@ -107,15 +108,16 @@ function toToolCallTimelineItem(envelope: CodexResolvedToolCall): ToolCallTimeli
           output: envelope.output,
         }
       : parsedDetail;
-  const detail = withFileChanges(resolvedDetail, envelope.fileChanges);
 
   if (envelope.status === "failed") {
+    const exitMessage = detail.type === "shell" ? commandExitMessage(detail.exitCode) : null;
     return {
       type: "tool_call",
       callId: envelope.callId,
       name,
+      ...(envelope.mcp ? { mcp: envelope.mcp } : {}),
       status: "failed",
-      error: envelope.error ?? { message: "Tool call failed" },
+      error: envelope.error ?? { message: exitMessage ?? "Tool call failed" },
       detail,
       ...(envelope.metadata ? { metadata: envelope.metadata } : {}),
     };
@@ -125,6 +127,7 @@ function toToolCallTimelineItem(envelope: CodexResolvedToolCall): ToolCallTimeli
     type: "tool_call",
     callId: envelope.callId,
     name,
+    ...(envelope.mcp ? { mcp: envelope.mcp } : {}),
     status: envelope.status,
     error: null,
     detail,
@@ -180,6 +183,7 @@ const CodexWebSearchItemSchema = z
     error: z.unknown().optional(),
     query: z.string().optional(),
     action: z.unknown().optional(),
+    results: z.array(z.unknown()).nullable().optional(),
   })
   .passthrough();
 
@@ -189,7 +193,7 @@ const CodexCollabAgentToolCallItemSchema = z
     id: z.string().min(1),
     status: z.string().optional(),
     error: z.unknown().optional(),
-    prompt: z.string().optional(),
+    prompt: z.string().nullish(),
     tool: z.string().optional(),
     receiverThreadIds: z.array(z.string()).optional(),
     agentsStates: z.record(z.string(), z.unknown()).optional(),
@@ -403,7 +407,7 @@ function contentToDeletionDiff(filePath: string, content: string): string {
   output.push(`diff --git a/${filePath} b/${filePath}`);
   output.push(`--- a/${filePath}`);
   output.push(`+++ /dev/null`);
-  const nonEmpty = lines.filter((l) => l.length > 0 || lines.indexOf(l) < lines.length - 1);
+  const nonEmpty = lines.slice(0, lines.at(-1) === "" ? -1 : undefined);
   if (nonEmpty.length > 0) {
     output.push(`@@ -1,${nonEmpty.length} +0,0 @@`);
     for (const line of nonEmpty) {
@@ -548,12 +552,18 @@ function readStatus(value: unknown): string | undefined {
   return typeof value.status === "string" ? value.status : undefined;
 }
 
-function normalizeCollabAgentChildStatus(status: string): ToolCallTimelineItem["status"] {
+export function normalizeCollabAgentChildStatus(
+  status: string,
+  tool?: string,
+): ToolCallTimelineItem["status"] {
   const normalized = status.trim().toLowerCase();
   switch (normalized) {
     case "error":
     case "errored":
-      return "running";
+      return tool === "wait" || tool === "closeAgent" ? "failed" : "running";
+    case "running":
+    case "pendinginit":
+      return tool === "closeAgent" ? "canceled" : "running";
     case "shutdown":
       return "canceled";
     case "notfound":
@@ -575,10 +585,15 @@ function resolveCollabAgentStatus(
     return "failed";
   }
 
+  // Sending input completes the submission, not the child's new turn.
+  if (item.tool === "sendInput") {
+    return parentStatus;
+  }
+
   const childStatuses = Object.values(item.agentsStates ?? {})
     .map(readStatus)
     .filter((status): status is string => typeof status === "string" && status.trim().length > 0)
-    .map(normalizeCollabAgentChildStatus);
+    .map((status) => normalizeCollabAgentChildStatus(status, item.tool));
 
   if (childStatuses.some((status) => status === "failed")) {
     return "failed";
@@ -668,6 +683,7 @@ function toToolCallFromNormalizedEnvelope(
   return toToolCallTimelineItem({
     callId: envelope.callId,
     name: trimmedName,
+    ...(envelope.mcp ? { mcp: envelope.mcp } : {}),
     toolKind: resolveCodexToolKind(trimmedName),
     input: envelope.input ?? null,
     output: envelope.output ?? null,
@@ -675,7 +691,6 @@ function toToolCallFromNormalizedEnvelope(
     error: envelope.error ?? null,
     ...(envelope.metadata ? { metadata: envelope.metadata } : {}),
     cwd: envelope.cwd ?? null,
-    ...(envelope.fileChanges ? { fileChanges: envelope.fileChanges } : {}),
   });
 }
 
@@ -717,6 +732,7 @@ interface CodexFileChangeEntry {
   path: string;
   kind?: string;
   diff?: string;
+  movePath?: string;
 }
 
 function parseFileChangePath(
@@ -744,6 +760,9 @@ function parseFileChangePath(
 }
 
 function parseFileChangeKind(entry: Record<string, unknown>): string | undefined {
+  if (isRecord(entry.kind) && typeof entry.kind.type === "string") {
+    return entry.kind.type;
+  }
   return (
     (typeof entry.kind === "string" && entry.kind) ||
     (typeof entry.type === "string" && entry.type) ||
@@ -771,10 +790,14 @@ function toFileChangeEntry(
   if (!path) {
     return null;
   }
+  const kind = isRecord(entry.kind) ? entry.kind : undefined;
+  const movePath = entry.move_path ?? kind?.move_path;
   return {
     path,
     kind: parseFileChangeKind(entry),
     diff: parseFileChangeDiff(entry),
+    movePath:
+      typeof movePath === "string" ? normalizeCodexFilePath(movePath, options?.cwd) : undefined,
   };
 }
 
@@ -843,52 +866,103 @@ function resolveFileChangeTextFields(file: CodexFileChangeEntry | undefined): {
   return asEditTextFields(file.diff);
 }
 
-function toToolCallFileChangeKind(kind: string | undefined): ToolCallFileChange["kind"] {
-  switch (kind?.toLowerCase()) {
-    case "add":
-    case "added":
-    case "create":
-      return "add";
-    case "delete":
-    case "deleted":
-    case "remove":
-      return "delete";
-    default:
-      return "update";
+function fileChangeToUnifiedDiff(file: CodexFileChangeEntry): string {
+  // Codex formats a content-preserving move as a notice, not added file text.
+  const isMoveOnlyNotice = file.movePath && file.diff?.startsWith("\n\nMoved to: ");
+  const { unifiedDiff, newString } = isMoveOnlyNotice ? {} : resolveFileChangeTextFields(file);
+  if (!unifiedDiff && !newString) {
+    if (file.kind === "add") {
+      return [
+        `diff --git a/${file.path} b/${file.path}`,
+        "--- /dev/null",
+        `+++ b/${file.path}`,
+      ].join("\n");
+    }
+    return file.movePath
+      ? [
+          `diff --git a/${file.path} b/${file.movePath}`,
+          `rename from ${file.path}`,
+          `rename to ${file.movePath}`,
+        ].join("\n")
+      : "";
   }
+  if (unifiedDiff?.startsWith("diff --git")) {
+    return unifiedDiff.replace(/\r?\n$/, "");
+  }
+  const destination = file.movePath ?? file.path;
+  const header = `diff --git a/${file.path} b/${destination}`;
+  if (unifiedDiff?.startsWith("--- ")) {
+    return `${header}\n${unifiedDiff.replace(/\r?\n$/, "")}`;
+  }
+  const left = file.kind === "add" ? "/dev/null" : `a/${file.path}`;
+  const right = file.kind === "delete" ? "/dev/null" : `b/${destination}`;
+  const lines = [header, `--- ${left}`, `+++ ${right}`];
+  if (unifiedDiff) {
+    lines.push(unifiedDiff.replace(/\r?\n$/, ""));
+  } else if (newString) {
+    const contentLines = newString.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+    lines.push(`@@ -0,0 +1,${contentLines.length} @@`);
+    for (const line of contentLines) lines.push(`+${line}`);
+  }
+  return lines.join("\n");
 }
 
-const FILE_CHANGES_DIFF_BUDGET_CHARS = 64 * 1024;
-
-/** Paths are always kept; diffs only while they fit the budget. */
-/**
- * The structured file list does not depend on a preview. A renderable single-file edit is fully
- * described by `filePath`; a multi-file edit carries every file; and a patch whose preview fell back
- * to `unknown` still carries its files, so rendering is unchanged and nothing leaves the index.
- */
-function withFileChanges(
-  detail: ToolCallTimelineItem["detail"],
-  files: ToolCallFileChange[] | undefined,
-): ToolCallTimelineItem["detail"] {
-  if (!files?.length) return detail;
-  if (detail.type === "edit") return files.length > 1 ? { ...detail, files } : detail;
-  if (detail.type === "unknown") return { ...detail, files };
-  return detail;
+function splitFileDiffPreview(diff: string): { header: string; body: string } {
+  const hunk = diff.indexOf("\n@@");
+  const bodyStart = hunk < 0 ? -1 : diff.indexOf("\n", hunk + 1);
+  return bodyStart < 0
+    ? { header: diff, body: "" }
+    : { header: diff.slice(0, bodyStart + 1), body: diff.slice(bodyStart + 1) };
 }
 
-function toToolCallFileChanges(files: CodexFileChangeEntry[]): ToolCallFileChange[] | undefined {
-  if (files.length === 0) return undefined;
-  let remaining = FILE_CHANGES_DIFF_BUDGET_CHARS;
-  return files.map((file) => {
-    const { unifiedDiff } = resolveFileChangeTextFields(file);
-    const keepDiff = unifiedDiff !== undefined && unifiedDiff.length <= remaining;
-    if (keepDiff) remaining -= unifiedDiff.length;
-    return {
-      path: file.path,
-      kind: toToolCallFileChangeKind(file.kind),
-      ...(keepDiff ? { unifiedDiff } : {}),
-    };
-  });
+export function fileChangesToPreview(files: CodexFileChangeEntry[]): {
+  filePath: string | undefined;
+  unifiedDiff: string;
+} {
+  const diffs = files
+    .map((file) => ({ filePath: file.path, diff: fileChangeToUnifiedDiff(file) }))
+    .filter((file) => file.diff.length > 0);
+  const filePath = diffs[0]?.filePath ?? files[0]?.path;
+  const combined = diffs.map((file) => file.diff).join("\n\n");
+  if (combined.length <= TOOL_CALL_DIFF_MAX_CHARS) return { filePath, unifiedDiff: combined };
+
+  const marker = "\n...[truncated]";
+  const omittedNotice = (count: number) =>
+    count > 0 ? `\n\n...[${count} more files omitted]` : "";
+  const previews = diffs.map((file) => splitFileDiffPreview(file.diff));
+  const visible: typeof previews = [];
+  let minimumSize = 0;
+  for (const preview of previews) {
+    // Keep whole labels and a useful body excerpt, or explicitly omit the file.
+    const required =
+      preview.header.length + Math.max(marker.length, Math.min(80, preview.body.length));
+    const nextSize = minimumSize + required + (visible.length > 0 ? 2 : 0);
+    if (
+      nextSize + omittedNotice(previews.length - visible.length - 1).length >
+      TOOL_CALL_DIFF_MAX_CHARS
+    )
+      break;
+    visible.push(preview);
+    minimumSize = nextSize;
+  }
+  const omitted = omittedNotice(previews.length - visible.length);
+  const headersSize = visible.reduce((size, preview) => size + preview.header.length, 0);
+  const bodyBudget = Math.floor(
+    (TOOL_CALL_DIFF_MAX_CHARS -
+      headersSize -
+      Math.max(0, visible.length - 1) * 2 -
+      omitted.length) /
+      Math.max(1, visible.length),
+  );
+  const unifiedDiff =
+    visible
+      .map(
+        ({ header, body }) =>
+          header +
+          (body.length <= bodyBudget ? body : body.slice(0, bodyBudget - marker.length) + marker),
+      )
+      .join("\n\n") + omitted;
+  return { filePath, unifiedDiff };
 }
 
 function mapFileChangeItem(
@@ -925,17 +999,17 @@ function mapFileChangeItem(
   const error = item.error ?? null;
   const status = normalizeToolCallStatus(item.status, error, output);
   const firstFile = files[0];
-  const firstTextFields = resolveFileChangeTextFields(firstFile);
-  const hasFirstTextFields = Object.keys(firstTextFields).length > 0;
+  const preview = files.length > 1 ? fileChangesToPreview(files) : undefined;
+  const filePath = preview?.filePath ?? firstFile?.path;
+  const textFields = preview
+    ? { unifiedDiff: preview.unifiedDiff }
+    : resolveFileChangeTextFields(firstFile);
+  const hasTextFields = Boolean(textFields.unifiedDiff || textFields.newString);
   const input = toNullableObject({
     ...inputBase,
-    ...(firstFile?.path && hasFirstTextFields ? { path: firstFile.path } : {}),
-    ...(hasFirstTextFields && firstTextFields.unifiedDiff
-      ? { patch: firstTextFields.unifiedDiff }
-      : {}),
-    ...(hasFirstTextFields && firstTextFields.newString
-      ? { content: firstTextFields.newString }
-      : {}),
+    ...(filePath && hasTextFields ? { path: filePath } : {}),
+    ...(hasTextFields && textFields.unifiedDiff ? { patch: textFields.unifiedDiff } : {}),
+    ...(hasTextFields && textFields.newString ? { content: textFields.newString } : {}),
   });
 
   return {
@@ -946,7 +1020,6 @@ function mapFileChangeItem(
     status,
     error,
     cwd: options?.cwd ?? null,
-    fileChanges: toToolCallFileChanges(files),
   };
 }
 
@@ -959,6 +1032,7 @@ function mapMcpToolCallItem(
     return null;
   }
   const name = buildMcpToolName(item.server, tool);
+  const server = item.server?.trim();
   const input = item.arguments ?? null;
   const { output } = splitCodexMcpToolResultImages(item.result ?? null);
   const error = item.error ?? null;
@@ -967,6 +1041,7 @@ function mapMcpToolCallItem(
   return {
     callId: item.id,
     name,
+    ...(server ? { mcp: { server, tool } } : {}),
     input,
     output,
     status,
@@ -979,10 +1054,12 @@ function mapWebSearchItem(
   item: z.infer<typeof CodexWebSearchItemSchema>,
 ): CodexNormalizedToolCallEnvelope {
   const input = item.query !== undefined ? { query: item.query } : null;
-  const output = item.action ?? null;
+  const action = item.action ?? null;
+  // Standalone web search reports its hits out of band, beside the action.
+  const output = item.results ? { action, results: item.results } : action;
   const name = "web_search";
   const error = item.error ?? null;
-  const status = normalizeToolCallStatus(item.status ?? "completed", error, output);
+  const status = normalizeToolCallStatus(item.status ?? "completed", error, action);
 
   return {
     callId: item.id,
@@ -1091,6 +1168,13 @@ function mapThreadItemToNormalizedEnvelope(
 // Public API
 // ---------------------------------------------------------------------------
 
+export function commandExitMessage(exitCode: number | null | undefined): string | null {
+  if (typeof exitCode === "number" && exitCode >= 0) {
+    return `Command exited with code ${exitCode}`;
+  }
+  return null;
+}
+
 export function mapCodexToolCallFromThreadItem(
   item: unknown,
   options?: CodexMapperOptions,
@@ -1119,8 +1203,6 @@ export function mapCodexToolCallEnvelope(params: {
   output?: unknown;
   error?: unknown;
   cwd?: string | null;
-  /** Every file in a legacy patch notification; paths are normalized against `cwd` here. */
-  fileChanges?: Array<{ path: string; kind?: string; diff?: string }>;
 }): ToolCallTimelineItem | null {
   const parsed = CodexToolCallEnvelopeParamsSchema.safeParse(params);
   if (!parsed.success) {
@@ -1152,18 +1234,5 @@ export function mapCodexToolCallEnvelope(params: {
       parsed.data.output ?? null,
     ),
     cwd: params.cwd ?? null,
-    fileChanges: params.fileChanges
-      ? toToolCallFileChanges(normalizeFileChangePaths(params.fileChanges, params.cwd))
-      : undefined,
-  });
-}
-
-function normalizeFileChangePaths(
-  files: Array<{ path: string; kind?: string; diff?: string }>,
-  cwd: string | null | undefined,
-): CodexFileChangeEntry[] {
-  return files.flatMap((file) => {
-    const normalizedPath = normalizeCodexFilePath(file.path, cwd);
-    return normalizedPath ? [{ ...file, path: normalizedPath }] : [];
   });
 }

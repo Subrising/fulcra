@@ -66,7 +66,7 @@ describe("send sender", () => {
         proc("node", "node /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
       ),
     ).toBe(true);
-    expect(isChatProcess(proc("node", "node /Users/d/app/server.js"))).toBe(false);
+    expect(isChatProcess(proc("node", "node /opt/app/server.js"))).toBe(false);
     expect(isChatProcess(proc("/bin/zsh"))).toBe(false);
   });
 });

@@ -1,8 +1,3 @@
-import { isSherpaOnnxModelInstalled } from "./providers/local/sherpa/model-downloader.js";
-import {
-  ensureSileroVadModel,
-  hasCompleteSileroVadModel,
-} from "./providers/local/sherpa/silero-vad-provider.js";
 import type { Logger } from "pino";
 
 import type { PaseoOpenAIConfig, PaseoSpeechConfig } from "../bootstrap.js";
@@ -19,7 +14,7 @@ import {
 } from "./providers/openai/runtime.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech-provider.js";
 import type { RequestedSpeechProviders } from "./speech-types.js";
-import { type TurnDetectionProvider, VOICE_TURN_PAUSE_MS } from "./turn-detection-provider.js";
+import type { TurnDetectionProvider } from "./turn-detection-provider.js";
 
 const SPEECH_RUNTIME_MONITOR_INTERVAL_MS = 3000;
 
@@ -76,33 +71,6 @@ function resolveRequestedSpeechProviders(
     voiceStt: fromConfig.voiceStt ?? defaults.voiceStt,
     voiceTts: fromConfig.voiceTts ?? defaults.voiceTts,
   };
-}
-
-export async function findMissingRequiredLocalModels(params: {
-  modelsDir: string | null;
-  requiredModelIds: LocalSpeechModelId[];
-}): Promise<LocalSpeechModelId[]> {
-  const { modelsDir, requiredModelIds } = params;
-  if (!modelsDir || requiredModelIds.length === 0) {
-    return [];
-  }
-
-  // VAD is a required dependency of the local speech pipeline. Associate a
-  // missing dependency with its selected models so existing readiness/download
-  // states engage even when all STT/TTS files themselves are present.
-  const vadReady = await hasCompleteSileroVadModel(modelsDir);
-  const missing = new Set<LocalSpeechModelId>(vadReady ? [] : requiredModelIds);
-
-  const checks = await Promise.all(
-    requiredModelIds.map(async (modelId) => {
-      return { modelId, missing: !(await isSherpaOnnxModelInstalled(modelsDir, modelId)) };
-    }),
-  );
-  for (const check of checks) {
-    if (check.missing) missing.add(check.modelId);
-  }
-
-  return Array.from(missing);
 }
 
 function joinModelIds(modelIds: LocalSpeechModelId[]): string {
@@ -252,7 +220,7 @@ function buildVoiceFeatureReadiness(params: {
       enabled: true,
       available: false,
       reasonCode: "models_missing",
-      message: `Voice features are unavailable: missing local models or Silero VAD (${joinModelIds(missingModelIds)}).`,
+      message: `Voice features are unavailable: missing local models (${joinModelIds(missingModelIds)}).`,
       retryable: true,
       missingModelIds,
     };
@@ -349,10 +317,8 @@ export interface SpeechService {
   resolveSttLanguage: () => string;
   resolveTts: () => TextToSpeechProvider | null;
   resolveTurnDetection: () => TurnDetectionProvider | null;
-  /** FULCRA(core-fixes): silence that ends a voice-mode turn, in ms. */
-  resolveVoiceTurnPauseMs: () => number;
   resolveDictationStt: () => SpeechToTextProvider | null;
-  resolveDictationSttLanguage: () => string;
+  resolveDictationSttLanguage: () => string | undefined;
   getReadiness: () => SpeechReadinessSnapshot;
   onReadinessChange: (listener: (snapshot: SpeechReadinessSnapshot) => void) => () => void;
   // Applies new provider/model settings without restarting the daemon.
@@ -510,13 +476,9 @@ export function createSpeechService(
   };
 
   const refreshMissingLocalModels = async (): Promise<void> => {
-    // FULCRA(speech-vad): Silero VAD is a required dependency, so check it with the selected models.
     missingLocalModelIds =
       localModelConfig && modelLibrary
-        ? await findMissingRequiredLocalModels({
-            modelsDir: localModelConfig.modelsDir,
-            requiredModelIds: localModelConfig.defaultModelIds,
-          })
+        ? await modelLibrary.listMissing(localModelConfig.defaultModelIds)
         : [];
   };
 
@@ -630,8 +592,6 @@ export function createSpeechService(
 
     backgroundDownloadPromise = (async () => {
       try {
-        // FULCRA(speech-vad): the local pipeline also needs Silero VAD.
-        await ensureSileroVadModel(modelsDir, logger);
         await Promise.all(modelIds.map((modelId) => modelLibrary.download(modelId)));
         await runReconcile();
         backgroundDownloadError = null;
@@ -779,12 +739,11 @@ export function createSpeechService(
 
   return {
     resolveTurnDetection: () => turnDetectionService,
-    resolveVoiceTurnPauseMs: () => speechConfig?.voiceTurnPauseMs ?? VOICE_TURN_PAUSE_MS,
     resolveStt: () => sttService,
     resolveSttLanguage: () => speechConfig?.sttLanguages?.voice ?? "en",
     resolveTts: () => ttsService,
     resolveDictationStt: () => dictationSttService,
-    resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation ?? "en",
+    resolveDictationSttLanguage: () => speechConfig?.sttLanguages?.dictation,
     getReadiness: () => lastPublishedReadinessSnapshot ?? computeReadinessSnapshot(),
     onReadinessChange: subscribeSpeechReadiness,
     reconfigure,

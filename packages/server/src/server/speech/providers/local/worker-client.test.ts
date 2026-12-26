@@ -1,14 +1,13 @@
 import { EventEmitter } from "node:events";
 import { once } from "node:events";
-import { fork, type ChildProcess } from "node:child_process";
+import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 
 import {
+  forkLocalSpeechWorker,
   LocalSpeechWorkerClient,
-  localSttTimeout,
-  localAudioDurationMs,
   WorkerBackedSpeechToTextProvider,
   WorkerBackedTextToSpeechProvider,
   WorkerBackedTurnDetectionProvider,
@@ -104,7 +103,7 @@ class PausedIpcWorker {
   }
 }
 
-function createClient(options?: { idleTtlMs?: number; sessionIdleTtlMs?: number }) {
+function createClient(options?: { idleTtlMs?: number }) {
   const workers: FakeLocalSpeechWorker[] = [];
   const client = new LocalSpeechWorkerClient({
     logger: pino({ level: "silent" }),
@@ -116,7 +115,6 @@ function createClient(options?: { idleTtlMs?: number; sessionIdleTtlMs?: number 
     },
     requestTimeoutMs: 1000,
     idleTtlMs: options?.idleTtlMs ?? 1000,
-    ...(options?.sessionIdleTtlMs ? { sessionIdleTtlMs: options.sessionIdleTtlMs } : {}),
     forkWorker: () => {
       const worker = new FakeLocalSpeechWorker();
       workers.push(worker);
@@ -148,6 +146,41 @@ describe("LocalSpeechWorkerClient", () => {
     const { workers } = createClient();
 
     expect(workers).toHaveLength(0);
+  });
+
+  it("forks the local speech worker with windowsHide enabled", async () => {
+    const observedOptions: Array<ForkOptions | undefined> = [];
+    const workers: FakeLocalSpeechWorker[] = [];
+    const client = new LocalSpeechWorkerClient({
+      logger: pino({ level: "silent" }),
+      config: {
+        modelsDir: "/tmp/models",
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      },
+      forkWorker: () =>
+        forkLocalSpeechWorker((_modulePath, _args, options) => {
+          observedOptions.push(options);
+          const worker = new FakeLocalSpeechWorker();
+          workers.push(worker);
+          return worker as unknown as ChildProcess;
+        }),
+    });
+
+    const pending = client.synthesizeSpeech("hello");
+    expect(observedOptions).toEqual([
+      expect.objectContaining({
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+        windowsHide: true,
+      }),
+    ]);
+    workers[0].respond(workers[0].sent[0], {
+      audio: bufferToWorkerBytes(Buffer.from([1])),
+      format: "pcm;rate=24000",
+    });
+    await pending;
+    client.shutdown();
   });
 
   it("sends TTS requests through the worker and returns the audio stream", async () => {
@@ -314,6 +347,24 @@ describe("LocalSpeechWorkerClient", () => {
     });
   });
 
+  it.each([
+    ["linux", "daemon.log"],
+    ["win32", "daemon.log"],
+    ["darwin", "daemon.log and macOS DiagnosticReports"],
+  ])("suggests crash logs available on %s when stderr is empty", async (platform, logs) => {
+    const original = process.platform;
+    const { client, workers } = createClient();
+    try {
+      const pending = client.synthesizeSpeech("hello");
+      Object.defineProperty(process, "platform", { value: platform });
+      workers[0].emit("close", null, "SIGKILL");
+      await expect(pending).rejects.toThrow("Check " + logs + " for Paseo Voice crash details.");
+    } finally {
+      Object.defineProperty(process, "platform", { value: original });
+      client.shutdown();
+    }
+  });
+
   it("does not log intentional shutdowns as worker crashes", async () => {
     const { logger, records } = createCapturingLogger();
     const workers: FakeLocalSpeechWorker[] = [];
@@ -377,28 +428,6 @@ describe("LocalSpeechWorkerClient", () => {
     await expect(stoppedPromise).resolves.toEqual([]);
   });
 
-  it("closes a session the client left open, then idle-stops the worker", async () => {
-    const { client, workers } = createClient({ idleTtlMs: 5, sessionIdleTtlMs: 20 });
-    const provider = new WorkerBackedSpeechToTextProvider(client, "voiceStt");
-    const session = provider.createSession({ logger: pino({ level: "silent" }) });
-    const connect = session.connect();
-    workers[0].respond(workers[0].sent[0], { requiredSampleRate: 16000 });
-    await connect;
-
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    session.appendPcm16(Buffer.from([1, 2]));
-    workers[0].respond(workers[0].sent[1], {});
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    expect(workers[0].sent.some((m) => m.type === "session.close")).toBe(false);
-
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    const closeRequest = workers[0].sent.find((m) => m.type === "session.close");
-    expect(closeRequest).toBeDefined();
-    workers[0].respond(closeRequest!, {});
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(workers[0].kills).toBe(1);
-  });
-
   it("kills an idle worker and respawns on later use", async () => {
     const { client, workers } = createClient({ idleTtlMs: 5 });
 
@@ -419,18 +448,5 @@ describe("LocalSpeechWorkerClient", () => {
       format: "pcm;rate=24000",
     });
     await second;
-  });
-});
-
-describe("audio-length local transcription deadline", () => {
-  it("adds three times the recording duration while bounding invalid and long input", () => {
-    expect(localSttTimeout(0)).toBe(30000);
-    expect(localSttTimeout(60000)).toBe(210000);
-    expect(localSttTimeout(3600000)).toBe(300000);
-    expect(localSttTimeout(-1)).toBe(30000);
-    expect(localSttTimeout(Number.NaN)).toBe(30000);
-    expect(localAudioDurationMs(Buffer.alloc(32000), "audio/pcm;rate=16000;bits=16")).toBe(1000);
-    expect(localAudioDurationMs(Buffer.alloc(96000), "audio/pcm;rate=48000;bits=16")).toBe(1000);
-    expect(localAudioDurationMs(Buffer.alloc(32000), "audio/unknown")).toBe(0);
   });
 });

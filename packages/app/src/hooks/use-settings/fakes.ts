@@ -32,10 +32,11 @@ export interface FakeDesktopBridge extends DesktopSettingsBridge {
 
 const DEFAULT_DESKTOP: DesktopSettings = {
   releaseChannel: "stable",
+  updates: {
+    mode: "automatic",
+  },
   notifications: {
     playSound: true,
-    delivery: "immediate",
-    digestMinutes: 15,
   },
   daemon: {
     manageBuiltInDaemon: true,

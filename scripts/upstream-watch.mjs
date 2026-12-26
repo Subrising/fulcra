@@ -125,8 +125,9 @@ function openPr({ branch, title, body, draft }) {
 }
 
 function setupGit() {
-  git("config", "user.name", "github-actions[bot]");
-  git("config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com");
+  // The address that the merge gate accepts (scripts/check-commit-identity.mjs).
+  git("config", "user.name", "Subrising");
+  git("config", "user.email", "9071774+Subrising@users.noreply.github.com");
 }
 
 // GITHUB_TOKEN cannot push changes under .github/workflows, so keep ours and report upstream's.

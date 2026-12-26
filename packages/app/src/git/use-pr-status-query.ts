@@ -10,7 +10,6 @@ interface UseCheckoutPrStatusQueryOptions {
   serverId: string;
   cwd: string;
   enabled?: boolean;
-  pullRequest?: number;
 }
 
 export type { CheckoutPrStatusPayload } from "@/git/pr-status";
@@ -24,23 +23,17 @@ export function useCheckoutPrStatusQuery({
   serverId,
   cwd,
   enabled = true,
-  pullRequest,
 }: UseCheckoutPrStatusQueryOptions) {
   const { t } = useTranslation();
   const { client, isConnected } = usePullRequestConnection(serverId);
 
   const query = useQuery({
-    queryKey:
-      pullRequest === undefined
-        ? checkoutPrStatusQueryKey(serverId, cwd)
-        : [...checkoutPrStatusQueryKey(serverId, cwd), "pull-request", pullRequest],
+    queryKey: checkoutPrStatusQueryKey(serverId, cwd),
     queryFn: async () => {
       if (!client) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      return normalizeCheckoutPrStatusPayload(
-        await client.checkoutPrStatus(cwd, undefined, pullRequest),
-      );
+      return normalizeCheckoutPrStatusPayload(await client.checkoutPrStatus(cwd));
     },
     enabled: !!client && isConnected && !!cwd && enabled,
     staleTime: Infinity,

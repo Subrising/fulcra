@@ -24,13 +24,17 @@ export function fingerprintLimitResumeBinding(
     "model_provider",
     "network_access",
   ]);
-  if (Object.keys(options).some((key) => !safeOptionNames.has(key))) return null;
+  for (const [key, value] of Object.entries(options)) {
+    if (safeOptionNames.has(key)) continue;
+    if (typeof value !== "boolean" || config.provider !== observed.provider) return null;
+    if (observed.provider === "claude" && (key === "fast_mode" || key === "ultracode")) continue;
+    if (observed.provider === "codex" && key === "plan_mode") continue;
+    return null;
+  }
   const orderedOptions = Object.keys(options)
     .sort()
     .map((key) => [key, options[key]]);
-  const features = Object.keys(config.featureValues ?? {})
-    .sort()
-    .map((key) => [key, config.featureValues![key]]);
+  const features: unknown[] = [];
   const intent = createHash("sha256")
     .update(
       JSON.stringify([

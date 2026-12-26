@@ -2,10 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ComboboxOption as ComboboxOptionType } from "@/components/ui/combobox";
 import { isWorkspaceArchivePending } from "@/contexts/session-workspace-upserts";
 import {
-  isGeneratedSidebarName,
-  type SidebarConversationLabel,
-} from "@/hooks/sidebar-conversation-labels";
-import {
   filterWorkspaceProjectsForHost,
   getHostProjectSourceDirectory,
   resolveInitialWorkspaceProject,
@@ -23,9 +19,24 @@ import {
 } from "./project-selection";
 
 const PROJECT_OPTION_PREFIX = "project:";
-const SAVED_CONVERSATIONS_LABEL = "Saved conversations";
-const UNTITLED_PROJECT_LABEL = "Untitled project";
-const EMPTY_CONVERSATION_LABELS: ReadonlyMap<string, SidebarConversationLabel> = new Map();
+export const NO_PROJECT_OPTION_ID = "no-project";
+
+/** What the new workspace is created in. */
+export type NewWorkspaceProjectChoice =
+  | { kind: "project"; project: HostProjectListItem }
+  | { kind: "no-project" }
+  /** Nothing to create in yet: the host has no project it can use. */
+  | { kind: "unset" };
+
+interface NoProjectInput {
+  /** The selected host can create a workspace with no project. */
+  supported: boolean;
+  /** The route asked to start with no project. */
+  requested: boolean;
+  /** The selected host's projects have loaded, so an empty list means it has none. */
+  projectsLoaded: boolean;
+  label: string;
+}
 
 interface NewWorkspaceProjectPickerInput {
   selectedServerId: string;
@@ -34,17 +45,17 @@ interface NewWorkspaceProjectPickerInput {
   routeProjectContextViewKey: string | null;
   lastActiveProject: HostProjectListItem | null;
   allowAllProjects: boolean;
-  /** The sidebar's conversation labels, keyed by workspace key, so both name a project the same way. */
-  conversationLabels?: ReadonlyMap<string, SidebarConversationLabel>;
+  noProject: NoProjectInput;
 }
 
 interface NewWorkspaceProjectPickerState {
+  choice: NewWorkspaceProjectChoice;
+  /** The chosen project, or null when the choice is not a project. */
   selectedProject: HostProjectListItem | null;
   selectedSourceDirectory: string | null;
   projectPickerOptions: ComboboxOptionType[];
   projectByOptionId: Map<string, HostProjectListItem>;
   selectedProjectOptionId: string;
-  projectTriggerLabel: string;
   handleSelectProjectOption: (id: string) => void;
 }
 
@@ -52,51 +63,31 @@ function projectOptionId(projectId: string): string {
   return `${PROJECT_OPTION_PREFIX}${projectId}`;
 }
 
-function isRawProjectId(project: HostProjectListItem, name: string): boolean {
-  return isGeneratedSidebarName(name) || project.hosts.some((host) => host.projectId === name);
-}
-
-function lastPathSegment(path: string): string {
-  const segments = path.split(/[\\/]/).filter(Boolean);
-  return segments[segments.length - 1] ?? "";
+function computeProjectOptionData(
+  projects: readonly HostProjectListItem[],
+  noProjectOption: ComboboxOptionType | null,
+) {
+  const projectByOptionId = new Map<string, HostProjectListItem>();
+  const projectOptions = projects.map((project) => {
+    const id = projectOptionId(project.viewKey);
+    projectByOptionId.set(id, project);
+    return { id, label: project.projectName };
+  });
+  const options = noProjectOption ? [noProjectOption, ...projectOptions] : projectOptions;
+  return { options, projectByOptionId };
 }
 
 /**
- * The name the picker shows for a project, never a raw id. A chat project's folder is often named by a
- * UUID, so its stored name is that UUID; the sidebar shows the conversation title instead, and so do we.
+ * Before the user picks, a workspace starts with no project when the route asks for it or the host
+ * has no project to offer. Otherwise the project default stands.
  */
-export function resolveProjectPickerLabel(
-  project: HostProjectListItem,
-  conversationLabels: ReadonlyMap<string, SidebarConversationLabel>,
-): string {
-  if (project.projectCustomName != null) return project.projectCustomName;
-  const name = project.projectName.trim();
-  if (name && !isRawProjectId(project, name)) return name;
-
-  const titles = new Set(
-    project.workspaceKeys.flatMap((key) => conversationLabels.get(key)?.projectName ?? []),
-  );
-  if (titles.size > 0) {
-    // Same rule as applySidebarConversationLabels, so the picker and the sidebar agree.
-    return project.workspaceKeys.length === 1 ? [...titles][0]! : SAVED_CONVERSATIONS_LABEL;
-  }
-
-  const basename = lastPathSegment(project.iconWorkingDir.trim());
-  if (basename && !isRawProjectId(project, basename)) return basename;
-  return UNTITLED_PROJECT_LABEL;
-}
-
-function computeProjectOptionData(
-  projects: readonly HostProjectListItem[],
-  conversationLabels: ReadonlyMap<string, SidebarConversationLabel>,
-) {
-  const projectByOptionId = new Map<string, HostProjectListItem>();
-  const options = projects.map((project) => {
-    const id = projectOptionId(project.viewKey);
-    projectByOptionId.set(id, project);
-    return { id, label: resolveProjectPickerLabel(project, conversationLabels) };
-  });
-  return { options, projectByOptionId };
+function startsWithNoProject(input: {
+  noProject: NoProjectInput;
+  selectableProjectCount: number;
+}): boolean {
+  const { noProject } = input;
+  if (noProject.requested) return true;
+  return noProject.projectsLoaded && input.selectableProjectCount === 0;
 }
 
 function resolveWorkspaceIdFromProjectWorkspaceKey(input: {
@@ -134,7 +125,7 @@ export function useNewWorkspaceProjectPicker({
   routeProjectContextViewKey,
   lastActiveProject,
   allowAllProjects,
-  conversationLabels = EMPTY_CONVERSATION_LABELS,
+  noProject,
 }: NewWorkspaceProjectPickerInput): NewWorkspaceProjectPickerState {
   const selectableProjects = useMemo(
     () =>
@@ -199,19 +190,48 @@ export function useNewWorkspaceProjectPicker({
   const [projectSelection, setProjectSelection] = useState<ProjectSelection>(() =>
     createProjectSelection(selectionContext),
   );
+  // Picking No project is remembered on its own, so a host that cannot use it shows its default
+  // project and a host that can shows No project again.
+  const [pickedNoProject, setPickedNoProject] = useState(false);
 
   useEffect(() => {
     setProjectSelection((current) => reconcileProjectSelection(current, selectionContext));
   }, [selectionContext]);
 
   const activeSelection = reconcileProjectSelection(projectSelection, selectionContext);
-  const selectedProject = resolveProjectSelection(activeSelection, selectionContext);
+  const resolvedProject = resolveProjectSelection(activeSelection, selectionContext);
+  const isNoProject =
+    noProject.supported &&
+    (pickedNoProject ||
+      (activeSelection.source !== "manual" &&
+        startsWithNoProject({ noProject, selectableProjectCount: selectableProjects.length })));
+  const choice = useMemo<NewWorkspaceProjectChoice>(() => {
+    if (isNoProject) return { kind: "no-project" };
+    if (resolvedProject) return { kind: "project", project: resolvedProject };
+    return { kind: "unset" };
+  }, [isNoProject, resolvedProject]);
+  const selectedProject = choice.kind === "project" ? choice.project : null;
+
+  const noProjectOption = useMemo<ComboboxOptionType | null>(
+    () =>
+      noProject.supported
+        ? { id: NO_PROJECT_OPTION_ID, label: noProject.label, pinned: true }
+        : null,
+    [noProject.label, noProject.supported],
+  );
   const { options: projectPickerOptions, projectByOptionId } = useMemo(
-    () => computeProjectOptionData(selectableProjects, conversationLabels),
-    [conversationLabels, selectableProjects],
+    () => computeProjectOptionData(selectableProjects, noProjectOption),
+    [noProjectOption, selectableProjects],
   );
   const handleSelectProjectOption = useCallback(
     (id: string) => {
+      if (id === NO_PROJECT_OPTION_ID) {
+        if (!noProject.supported) return;
+        setPickedNoProject(true);
+        // A host without No project falls back to its default, not to an earlier pick.
+        setProjectSelection(createProjectSelection(selectionContext));
+        return;
+      }
       const project = projectByOptionId.get(id);
       if (!project) return;
       if (
@@ -219,6 +239,7 @@ export function useNewWorkspaceProjectPicker({
         !project.hosts.some((host) => host.worktreeSupport !== "unsupported")
       )
         return;
+      setPickedNoProject(false);
       setProjectSelection({
         contextKey: manualSelectionContextKey,
         project,
@@ -226,20 +247,30 @@ export function useNewWorkspaceProjectPicker({
         source: "manual",
       });
     },
-    [allowAllProjects, manualSelectionContextKey, projectByOptionId],
+    [
+      allowAllProjects,
+      manualSelectionContextKey,
+      noProject.supported,
+      projectByOptionId,
+      selectionContext,
+    ],
   );
 
   return {
+    choice,
     selectedProject,
     selectedSourceDirectory: selectedProject
       ? getHostProjectSourceDirectory(selectedProject, selectedServerId)
       : null,
     projectPickerOptions,
     projectByOptionId,
-    selectedProjectOptionId: selectedProject ? projectOptionId(selectedProject.viewKey) : "",
-    projectTriggerLabel: selectedProject
-      ? resolveProjectPickerLabel(selectedProject, conversationLabels)
-      : "Choose project",
+    selectedProjectOptionId: selectedOptionIdFor(choice),
     handleSelectProjectOption,
   };
+}
+
+function selectedOptionIdFor(choice: NewWorkspaceProjectChoice): string {
+  if (choice.kind === "no-project") return NO_PROJECT_OPTION_ID;
+  if (choice.kind === "project") return projectOptionId(choice.project.viewKey);
+  return "";
 }

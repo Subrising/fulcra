@@ -1,5 +1,5 @@
-import { test, expect, beforeAll, afterAll, vi } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
+import { test, expect, beforeAll, afterAll } from "vitest";
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir, homedir } from "node:os";
 import path from "node:path";
@@ -12,14 +12,14 @@ import {
   type DaemonTestContext,
   DaemonClient,
 } from "./test-utils/index.js";
-import { createTestLogger } from "../test-utils/test-logger.js";
-import { queuedAgentMessagesFor } from "./queued-agent-messages.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+import { resolveDaemonVersion } from "./daemon-version.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { getFullAccessConfig, getAskModeConfig } from "./daemon-e2e/agent-configs.js";
 import { parsePcm16MonoWav, wordSimilarity } from "./test-utils/dictation-e2e.js";
 import type {
   AgentClient,
+  AgentLaunchContext,
   AgentPersistenceHandle,
   AgentRunResult,
   AgentSession,
@@ -140,345 +140,6 @@ test("createAgent without an initial prompt returns an idle snapshot", async () 
   }
 });
 
-test("message completion wait uses its delivered turn over a real WebSocket", async () => {
-  const daemon = await createTestPaseoDaemon();
-  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  const cwd = tmpCwd();
-  let releaseFirst = () => {};
-  let restore = () => {};
-  try {
-    await client.connect();
-    const agent = await client.createAgent({ provider: "claude", cwd });
-    const manager = daemon.daemon.agentManager;
-    const session = manager.getAgent(agent.id)!.session!;
-    const emit = Reflect.get(session, "emitTurnEvents").bind(session);
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    let first = true;
-    Reflect.set(session, "emitTurnEvents", async (prompt: unknown) => {
-      if (first) {
-        first = false;
-        await firstGate;
-      }
-      await emit(prompt);
-    });
-    await client.sendAgentMessage(agent.id, "respond with exactly: first answer", {
-      messageId: "first-task",
-    });
-    const inFlight = manager.hasInFlightRun.bind(manager);
-    let held = true;
-    const busy = vi
-      .spyOn(manager, "hasInFlightRun")
-      .mockImplementation((id) => (id === agent.id && held) || inFlight(id));
-    restore = () => busy.mockRestore();
-    await client.sendAgentMessage(agent.id, "respond with exactly: second answer", {
-      messageId: "second-task",
-      sender: { agentId: agent.id },
-      queue: true,
-    });
-    await client.sendAgentMessage(agent.id, "also inspect sibling", {
-      messageId: "sibling-task",
-      sender: { agentId: agent.id },
-      queue: true,
-    });
-    let settled = false;
-    const waiting = client
-      .waitForFinish(agent.id, 5000, { messageId: "second-task" })
-      .finally(() => {
-        settled = true;
-      });
-    const firstFinished = manager.waitForAgentEvent(agent.id, { waitForActive: true });
-    releaseFirst();
-    await firstFinished;
-    await client.fetchAgent(agent.id);
-    expect(settled).toBe(false);
-    held = false;
-    await queuedAgentMessagesFor({
-      agentManager: manager,
-      agentStorage: daemon.daemon.agentStorage,
-      logger: createTestLogger(),
-    }).start();
-    const secondResult = await waiting;
-    expect(secondResult.error).toBeNull();
-    expect(secondResult).toMatchObject({ status: "idle", lastMessage: "second answer" });
-    expect(await client.waitForFinish(agent.id, 5000, { messageId: "sibling-task" })).toMatchObject(
-      { lastMessage: "second answer" },
-    );
-    await client.sendAgentMessage(agent.id, "respond with exactly: third answer", {
-      messageId: "third-task",
-    });
-    expect(await client.waitForFinish(agent.id, 5000, { messageId: "third-task" })).toMatchObject({
-      lastMessage: "third answer",
-    });
-    expect(await client.waitForFinish(agent.id, 5000, { messageId: "second-task" })).toMatchObject({
-      lastMessage: "second answer",
-    });
-    await client.sendAgentMessage(agent.id, "emit a turn failure", { messageId: "failed-task" });
-    expect(await client.waitForFinish(agent.id, 5000, { messageId: "failed-task" })).toMatchObject({
-      status: "error",
-      error: "Requested fake provider failure",
-    });
-    await client.sendAgentMessage(agent.id, "respond with exactly: next answer", {
-      messageId: "next-task",
-    });
-    await client.waitForFinish(agent.id, 5000, { messageId: "next-task" });
-    expect(await client.waitForFinish(agent.id, 5000, { messageId: "failed-task" })).toMatchObject({
-      status: "error",
-      error: "Requested fake provider failure",
-    });
-  } finally {
-    releaseFirst();
-    restore();
-    await client.close();
-    await daemon.close();
-    rmSync(cwd, { recursive: true, force: true });
-  }
-});
-
-test("steps through turns and files, and keeps history after delete until purged", async () => {
-  const daemon = await createTestPaseoDaemon();
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.1.82",
-  });
-  const cwd = tmpCwd();
-
-  try {
-    await client.connect();
-    await client.fetchAgents({ subscribe: {} });
-    const agent = await client.createAgent({ provider: "codex", cwd, title: "Timeline index" });
-    const manager = daemon.daemon.agentManager;
-    await manager.appendTimelineItem(agent.id, {
-      type: "user_message",
-      text: "change two files",
-      clientMessageId: "prompt-1",
-    });
-    await manager.appendTimelineItem(agent.id, {
-      type: "tool_call",
-      callId: "patch-1",
-      name: "apply_patch",
-      status: "completed",
-      error: null,
-      detail: {
-        type: "edit",
-        filePath: "src/a.ts",
-        unifiedDiff: "@@ -1 +1 @@\n-a\n+b\n",
-        files: [
-          { path: "src/a.ts", kind: "update" },
-          { path: "src/b.ts", kind: "add" },
-        ],
-      },
-    });
-    await manager.appendTimelineItem(agent.id, {
-      type: "tool_call",
-      callId: "read-1",
-      name: "Read",
-      status: "completed",
-      error: null,
-      detail: { type: "read", filePath: path.join(cwd, "src", "a.ts") },
-    });
-
-    const listed = await client.listAgentTimelineTurns(agent.id);
-    expect(listed).toMatchObject({ retained: false, nextCursor: null, error: null });
-    expect(listed.totalTurns).toBe(listed.turns.length);
-    const turn = listed.turns.at(-1)!;
-    expect(turn).toMatchObject({ implicit: true, toolCount: 2, files: ["src/a.ts", "src/b.ts"] });
-
-    const history = await client.getAgentTimelineFileHistory(agent.id, path.join(cwd, "src/a.ts"));
-    expect(history.path).toBe("src/a.ts");
-    expect(history.touches.map((touch) => [touch.kind, touch.turnId])).toEqual([
-      ["patch", turn.turnId],
-      ["read", turn.turnId],
-    ]);
-
-    const page = await client.fetchAgentTimeline(agent.id, {
-      turnId: turn.turnId,
-      direction: "after",
-      limit: 0,
-    });
-    expect(page.entries.map((entry) => entry.item.type)).toEqual([
-      "user_message",
-      "tool_call",
-      "tool_call",
-    ]);
-
-    await expect(client.purgeAgentTimeline(agent.id)).rejects.toThrow(/Delete the agent/);
-    await client.deleteAgent(agent.id);
-    const retained = await client.listAgentTimelineTurns(agent.id);
-    expect(retained.retained).toBe(true);
-    expect(retained.turns.at(-1)).toMatchObject({ files: ["src/a.ts", "src/b.ts"] });
-    // The absolute path is still placed after delete: the cwd was kept with the history.
-    const retainedHistory = await client.getAgentTimelineFileHistory(
-      agent.id,
-      path.join(cwd, "src/a.ts"),
-    );
-    expect(retainedHistory).toMatchObject({ retained: true, path: "src/a.ts" });
-    expect(retainedHistory.touches).toHaveLength(2);
-
-    // Deleted-session content is served from retained history, whole or by turn.
-    const retainedTail = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 });
-    expect(retainedTail).toMatchObject({ retained: true, agent: null, error: null });
-    expect(retainedTail.entries.every((entry) => entry.provider === "codex")).toBe(true);
-    expect(retainedTail.entries.slice(-3).map((entry) => entry.item.type)).toEqual([
-      "user_message",
-      "tool_call",
-      "tool_call",
-    ]);
-    const retainedTurn = await client.fetchAgentTimeline(agent.id, {
-      turnId: turn.turnId,
-      direction: "after",
-      limit: 0,
-    });
-    expect(retainedTurn.retained).toBe(true);
-    expect(retainedTurn.entries.map((entry) => entry.item.type)).toEqual([
-      "user_message",
-      "tool_call",
-      "tool_call",
-    ]);
-
-    await expect(client.purgeAgentTimeline(agent.id)).resolves.toEqual({ purged: true });
-    await expect(client.listAgentTimelineTurns(agent.id)).rejects.toThrow(/No timeline history/);
-  } finally {
-    await client.close();
-    await daemon.close();
-    rmSync(cwd, { recursive: true, force: true });
-  }
-}, 30000);
-
-test("a delete whose history cannot be retained fails and keeps the agent", async () => {
-  const daemon = await createTestPaseoDaemon();
-  const client = new DaemonClient({
-    url: `ws://127.0.0.1:${daemon.port}/ws`,
-    appVersion: "0.1.82",
-  });
-  const cwd = tmpCwd();
-
-  try {
-    await client.connect();
-    await client.fetchAgents({ subscribe: {} });
-    const agent = await client.createAgent({ provider: "codex", cwd, title: "Retention failure" });
-    await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
-      type: "user_message",
-      text: "keep me",
-      clientMessageId: "prompt-1",
-    });
-    // A plain file where the retained directory belongs makes retention fail on disk.
-    const blocker = path.join(daemon.paseoHome, "native-timeline-journal", "retained");
-    writeFileSync(blocker, "not a directory");
-
-    await expect(client.deleteAgent(agent.id)).rejects.toThrow(/could not be saved/);
-    const listed = await client.fetchAgents({ filter: { includeArchived: true } });
-    expect(listed.entries.some((entry) => entry.agent.id === agent.id)).toBe(true);
-    const kept = await client.listAgentTimelineTurns(agent.id);
-    expect(kept.retained).toBe(false);
-    expect(kept.totalTurns).toBeGreaterThan(0);
-
-    // Once the disk is fixed, the same delete succeeds and the history is retained.
-    rmSync(blocker, { force: true });
-    await client.deleteAgent(agent.id);
-    const after = await client.fetchAgents({ filter: { includeArchived: true } });
-    expect(after.entries.some((entry) => entry.agent.id === agent.id)).toBe(false);
-    expect((await client.listAgentTimelineTurns(agent.id)).retained).toBe(true);
-  } finally {
-    await client.close();
-    await daemon.close();
-    rmSync(cwd, { recursive: true, force: true });
-  }
-}, 30000);
-
-// R-J5a-R2-1: fail after a segment moves, read the agent, restart with the registry record present, read
-// again, then retry the delete. Every acknowledged row stays readable, tail and by turn, before and after.
-test("a failed delete, reads and a retry keep every acknowledged row, across a restart", async () => {
-  const paseoHomeRoot = mkdtempSync(path.join(tmpdir(), "paseo-pending-delete-"));
-  const cwd = tmpCwd();
-  let failOnce = true;
-  let daemon = await createTestPaseoDaemon({
-    paseoHomeRoot,
-    cleanup: false,
-    timelineStoreStep: (step) => {
-      if (failOnce && step === "retention-segment-staged-0") {
-        failOnce = false;
-        throw new Error("injected disk failure");
-      }
-    },
-  });
-  const connect = async () => {
-    const next = new DaemonClient({
-      url: `ws://127.0.0.1:${daemon.port}/ws`,
-      appVersion: "0.1.82",
-    });
-    await next.connect();
-    await next.fetchAgents({ subscribe: {} });
-    return next;
-  };
-  let client = await connect();
-  const texts = (entries: { item: { type: string; text?: unknown } }[]) =>
-    entries
-      .filter((e) => e.item.type === "assistant_message" || e.item.type === "user_message")
-      .map((e) => String(e.item.text));
-  const acknowledged = ["keep all of this", "first answer", "second answer"];
-  const expectEverything = async (retained: boolean) => {
-    const tail = await client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 0 });
-    expect(tail.error).toBeNull();
-    expect(tail.retained === true).toBe(retained);
-    expect(texts(tail.entries).slice(-3)).toEqual(acknowledged);
-    const turns = await client.listAgentTimelineTurns(agent.id);
-    const byTurn = await client.fetchAgentTimeline(agent.id, {
-      turnId: turns.turns.at(-1)!.turnId,
-      direction: "after",
-      limit: 0,
-    });
-    expect(texts(byTurn.entries)).toEqual(acknowledged);
-  };
-  let agent: { id: string } = { id: "" };
-  try {
-    agent = await client.createAgent({ provider: "codex", cwd, title: "Pending delete" });
-    const manager = daemon.daemon.agentManager;
-    await manager.appendTimelineItem(agent.id, {
-      type: "user_message",
-      text: acknowledged[0]!,
-      clientMessageId: "p-1",
-    });
-    await manager.appendTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: acknowledged[1]!,
-      messageId: "a-1",
-    });
-    await manager.appendTimelineItem(agent.id, {
-      type: "assistant_message",
-      text: acknowledged[2]!,
-      messageId: "a-2",
-    });
-
-    await expect(client.deleteAgent(agent.id)).rejects.toThrow(/could not be saved/);
-    // The read that used to create an empty journal over the recovered history.
-    await expectEverything(false);
-
-    await client.close();
-    await daemon.close();
-    daemon = await createTestPaseoDaemon({ paseoHomeRoot, cleanup: false });
-    client = await connect();
-    const listed = await client.fetchAgents({ filter: { includeArchived: true } });
-    expect(listed.entries.some((entry) => entry.agent.id === agent.id)).toBe(true);
-    await expectEverything(false);
-
-    await client.deleteAgent(agent.id);
-    await expectEverything(true);
-    const retainedRoot = path.join(daemon.paseoHome, "native-timeline-journal", "retained");
-    expect(
-      readdirSync(retainedRoot).filter(
-        (name) => name.includes(".superseded-") || name.endsWith(".pending.json"),
-      ),
-    ).toEqual([]);
-  } finally {
-    await client.close();
-    await daemon.close();
-    rmSync(paseoHomeRoot, { recursive: true, force: true });
-    rmSync(cwd, { recursive: true, force: true });
-  }
-}, 60000);
-
 test("DaemonClient uploads file bytes to daemon temp storage", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({
@@ -518,6 +179,481 @@ test("DaemonClient uploads file bytes to daemon temp storage", async () => {
   } finally {
     await client.close();
     await daemon.close();
+  }
+});
+
+test("DaemonClient uploads a >24 MiB multi-photo batch sequentially with supportsDrain=false, delivers native image blocks, projects timeline images, and rejects outside paths", async () => {
+  const clients = createTestAgentClients();
+  const claude = clients.claude as AgentClient;
+  const receivedPrompts: unknown[] = [];
+  const recordingClaude: AgentClient = Object.create(claude, {
+    createSession: {
+      value: async (...args: Parameters<AgentClient["createSession"]>) => {
+        const session = await claude.createSession(...args);
+        const origStartTurn = session.startTurn.bind(session);
+        session.startTurn = (prompt, options) => {
+          receivedPrompts.push(prompt);
+          return origStartTurn(prompt, options);
+        };
+        return session;
+      },
+    },
+  });
+
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...clients, claude: recordingClaude },
+  });
+  let maxOutboundFrameBytes = 0;
+  const trackingWsFactory = Object.assign(
+    (url: string) => {
+      const ws = new WebSocket(url);
+      const origSend = ws.send.bind(ws);
+      ws.send = ((data: Parameters<WebSocket["send"]>[0], ...rest: unknown[]) => {
+        let byteLength = 0;
+        if (typeof data === "string") {
+          byteLength = Buffer.byteLength(data, "utf8");
+        } else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+          byteLength = data.byteLength;
+        }
+        if (byteLength > maxOutboundFrameBytes) {
+          maxOutboundFrameBytes = byteLength;
+        }
+        return (origSend as (...args: unknown[]) => unknown)(data, ...rest);
+      }) as WebSocket["send"];
+      return ws;
+    },
+    { supportsDrain: false },
+  );
+
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.18.1",
+    webSocketFactory: trackingWsFactory,
+  });
+
+  try {
+    await client.connect();
+    const agent = await client.createAgent({
+      provider: "claude",
+      cwd: tmpCwd(),
+      title: "Vision batch agent",
+    });
+
+    // 13 photos × 2 MiB = 26 MiB (> 16 MiB OkHttp limit and > 24 MiB #11117 batch)
+    const photoCount = 13;
+    const photoSize = 2 * 1024 * 1024;
+    const expectedPhotos: Uint8Array[] = [];
+    const uploadedImageAttachments = [];
+    for (let index = 0; index < photoCount; index += 1) {
+      const bytes = new Uint8Array(photoSize);
+      bytes.fill((index + 1) & 0xff);
+      bytes[0] = 0xff;
+      bytes[1] = 0xd8;
+      bytes[photoSize - 1] = index;
+      expectedPhotos.push(bytes);
+
+      const upload = await client.uploadFile({
+        fileName: `photo-${index + 1}.jpg`,
+        mimeType: "image/jpeg",
+        bytes,
+      });
+      expect(upload.error).toBeNull();
+      expect(upload.file).not.toBeNull();
+      uploadedImageAttachments.push({
+        ...upload.file!,
+        role: "image" as const,
+      });
+    }
+
+    await client.sendAgentMessage(agent.id, "Describe all 13 photos", {
+      messageId: "msg-batch-13",
+      attachments: uploadedImageAttachments,
+    });
+
+    // No single WebSocket frame should ever approach 16 MiB (each FileChunk is ~128 KiB).
+    expect(maxOutboundFrameBytes).toBeLessThan(256 * 1024);
+
+    expect(receivedPrompts).toHaveLength(1);
+    const promptBlocks = receivedPrompts[0] as Array<Record<string, unknown>>;
+    expect(promptBlocks[0]).toEqual({ type: "text", text: "Describe all 13 photos" });
+    const imageBlocks = promptBlocks.filter((block) => block.type === "image");
+    expect(imageBlocks).toHaveLength(photoCount);
+    expect(promptBlocks.filter((block) => block.type === "uploaded_file")).toHaveLength(0);
+    for (let index = 0; index < photoCount; index += 1) {
+      const block = imageBlocks[index] as { type: "image"; data: string; mimeType: string };
+      expect(block.mimeType).toBe("image/jpeg");
+      const decoded = Buffer.from(block.data, "base64");
+      expect(decoded.byteLength).toBe(photoSize);
+      expect(decoded[0]).toBe(0xff);
+      expect(decoded[1]).toBe(0xd8);
+      expect(decoded[photoSize - 1]).toBe(index);
+    }
+
+    // Timeline projection keeps lightweight uploaded image metadata for reload/cross-device rendering.
+    const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
+    const userRow = timeline.entries.find(
+      (entry) =>
+        entry.item.type === "user_message" && entry.item.clientMessageId === "msg-batch-13",
+    );
+    expect(userRow?.item.type).toBe("user_message");
+    if (userRow?.item.type === "user_message") {
+      expect(userRow.item.images).toHaveLength(photoCount);
+      expect(userRow.item.images?.[0]?.fileName).toBe("photo-1.jpg");
+    }
+
+    // New agent creation with uploaded image attachments also delivers native vision image blocks.
+    const createdWithImage = await client.createAgent({
+      provider: "claude",
+      cwd: tmpCwd(),
+      initialPrompt: "Inspect first photo",
+      clientMessageId: "msg-create-1",
+      attachments: [uploadedImageAttachments[0]!],
+    });
+    expect(createdWithImage.id).toBeTruthy();
+    expect(receivedPrompts).toHaveLength(2);
+    const createBlocks = receivedPrompts[1] as Array<Record<string, unknown>>;
+    expect(createBlocks.filter((block) => block.type === "image")).toHaveLength(1);
+
+    // Security invariant: reject paths outside paseoHome/uploads.
+    await expect(
+      client.sendAgentMessage(agent.id, "Leak secret", {
+        attachments: [
+          {
+            type: "uploaded_file",
+            id: "evil",
+            fileName: "local-credential",
+            mimeType: "image/png",
+            size: 32,
+            path: path.join(daemon.paseoHome, "local-credential"),
+            role: "image",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/outside/i);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60_000);
+
+test("DaemonClient delivers uploaded image attachments to plugin providers without leaking uploadedImage metadata", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-plugin-img-e2e-"));
+  const pluginDir = path.join(root, "plugin");
+  const promptLogPath = path.join(root, "received-prompts.jsonl");
+  const providerId = "vision-plugin-provider";
+  const pluginId = "vision-plugin-provider-plugin";
+  mkdirSync(pluginDir, { recursive: true });
+  writeFileSync(
+    path.join(pluginDir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: pluginId,
+      requirements: { paseo: `>=${resolveDaemonVersion(import.meta.url)}` },
+    }),
+  );
+  writeFileSync(
+    path.join(pluginDir, "index.server.ts"),
+    `import { appendFileSync } from "node:fs";
+import type {
+  ProviderEvent,
+  ProviderInput,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
+
+const CAPABILITIES = ["prompt.message", "prompt.image", "session.persistence"];
+const LOG_PATH = ${JSON.stringify(promptLogPath)};
+
+const provider: ProviderRegistration = {
+  id: ${JSON.stringify(providerId)},
+  label: "Vision plugin provider",
+  async connect() {
+    let listener: ((event: ProviderEvent) => void) | null = null;
+    const emit = (event: ProviderEvent) => listener?.(event);
+    let turn = 0;
+    return {
+      version: 1,
+      capabilities: CAPABILITIES,
+      async send(input: ProviderInput) {
+        if (input.type === "catalog") {
+          emit({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: {
+              models: [{ id: "vision-model", label: "Vision model" }],
+              modes: [],
+              thinkingOptions: [],
+              defaultModel: "vision-model",
+            },
+          });
+          return;
+        }
+        if (input.type === "session.open") {
+          emit({
+            type: "session.opened",
+            requestId: input.requestId,
+            sessionId: input.sessionId,
+            capabilities: CAPABILITIES,
+            restoration: "core",
+            persistence: { version: 1, data: { token: "vision" } },
+            cwd: input.config.cwd,
+          });
+          emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+          return;
+        }
+        if (input.type === "session.prompt") {
+          appendFileSync(LOG_PATH, JSON.stringify(input.prompt) + "\\n");
+          turn += 1;
+          const turnId = "turn-" + turn;
+          emit({
+            type: "session.prompt_result",
+            sessionId: input.sessionId,
+            clientMessageId: input.prompt.clientMessageId,
+            result: { type: "turn", turnId },
+          });
+          emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "started" });
+          emit({
+            type: "timeline.item",
+            sessionId: input.sessionId,
+            item: { type: "assistant_message", id: "reply-" + turn, text: "Received image #" + turn },
+          });
+          emit({ type: "session.turn", sessionId: input.sessionId, turnId, state: "completed" });
+          return;
+        }
+        if (input.type === "session.close") {
+          emit({ type: "session.closed", sessionId: input.sessionId });
+        }
+        if ("requestId" in input) {
+          emit({ type: "request.completed", requestId: input.requestId });
+        }
+      },
+      onEvent(next) {
+        listener = next;
+        return () => {
+          if (listener === next) listener = null;
+        };
+      },
+      close() {},
+    };
+  },
+};
+
+export default function contribute(server: { registerProvider(p: ProviderRegistration): void }) {
+  server.registerProvider(provider);
+  return () => undefined;
+}
+`,
+  );
+
+  const daemon = await createTestPaseoDaemon({
+    paseoHomeRoot: path.join(root, "home"),
+    workDir: path.join(root, "static"),
+    pluginsEnabled: true,
+    plugins: {
+      [pluginId]: { source: "directory", path: pluginDir, enabled: true },
+    },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+  });
+
+  try {
+    await client.connect();
+    expect(client.getLastServerInfoMessage()?.features?.uploadedImageAttachments).toBe(true);
+
+    const pngBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42]);
+    const upload = await client.uploadFile({
+      fileName: "plugin-photo.png",
+      mimeType: "image/png",
+      bytes: pngBytes,
+    });
+    expect(upload.error).toBeNull();
+    expect(upload.file).not.toBeNull();
+    const uploadedImageAttachment = { ...upload.file!, role: "image" as const };
+
+    const agent = await client.createAgent({
+      provider: providerId,
+      cwd: tmpCwd(),
+      title: "Plugin vision agent",
+      initialPrompt: "Inspect on create",
+      clientMessageId: "plugin-create-img",
+      attachments: [uploadedImageAttachment],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+
+    await client.sendAgentMessage(agent.id, "Inspect on send", {
+      messageId: "plugin-send-img",
+      attachments: [uploadedImageAttachment],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+
+    await client.sendAgentMessage(agent.id, "Inspect on queue", {
+      messageId: "plugin-queue-img",
+      activeTurnBehavior: "queue",
+      attachments: [uploadedImageAttachment],
+    });
+    await client.waitForFinish(agent.id, 10_000);
+
+    const loggedLines = (await readFile(promptLogPath, "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { input: { type: string; content: Array<Record<string, unknown>> } },
+      );
+    expect(loggedLines).toHaveLength(3);
+    for (const logged of loggedLines) {
+      expect(logged.input.type).toBe("message");
+      const imageBlocks = logged.input.content.filter((block) => block.type === "image");
+      expect(imageBlocks).toEqual([
+        {
+          type: "image",
+          data: Buffer.from(pngBytes).toString("base64"),
+          mimeType: "image/png",
+        },
+      ]);
+      expect(Object.keys(imageBlocks[0]!)).toEqual(["type", "data", "mimeType"]);
+      expect(JSON.stringify(logged)).not.toContain("uploadedImage");
+      expect(JSON.stringify(logged)).not.toContain(upload.file!.path);
+    }
+
+    const timeline = await client.fetchAgentTimeline(agent.id, { projection: "canonical" });
+    for (const clientMessageId of ["plugin-create-img", "plugin-send-img", "plugin-queue-img"]) {
+      const userRow = timeline.entries.find(
+        (entry) =>
+          entry.item.type === "user_message" && entry.item.clientMessageId === clientMessageId,
+      );
+      expect(userRow?.item).toMatchObject({
+        type: "user_message",
+        images: [
+          {
+            id: upload.file!.id,
+            fileName: "plugin-photo.png",
+            mimeType: "image/png",
+            size: pngBytes.byteLength,
+          },
+        ],
+      });
+    }
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test("agent.config.apply sets an option that has no control and the next snapshot reports it", async () => {
+  const clients = createTestAgentClients();
+  const codex = clients.codex as AgentClient;
+  const applied: unknown[] = [];
+  // Records what reaches the provider session; behavior is the fake client's.
+  const recordingCodex: AgentClient = Object.create(codex, {
+    createSession: {
+      value: async (...args: Parameters<AgentClient["createSession"]>) => {
+        const session = await codex.createSession(...args);
+        const apply = session.applyOptions?.bind(session);
+        session.applyOptions = async (options) => {
+          applied.push(options);
+          await apply?.(options);
+        };
+        return session;
+      },
+    },
+  });
+  const daemon = await createTestPaseoDaemon({
+    agentClients: { ...clients, codex: recordingCodex },
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.1.82",
+  });
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({
+      provider: "codex",
+      cwd: tmpCwd(),
+      title: "Options agent",
+      modeId: "full-access",
+      model: "gpt-5.4-mini",
+    });
+    expect(agent.options?.sandbox_mode).toBeUndefined();
+
+    await client.applyAgentConfig(agent.id, { options: { sandbox_mode: "read-only" } });
+
+    expect(applied).toEqual([expect.objectContaining({ sandbox_mode: "read-only" })]);
+    const next = await client.fetchAgent(agent.id);
+    expect(next?.agent.options).toMatchObject({ sandbox_mode: "read-only" });
+    expect(next?.agent.controls?.map((control) => control.key)).not.toContain("sandbox_mode");
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+});
+
+test("listing commands after importing archived history does not call the provider", async () => {
+  const clients = createTestAgentClients();
+  const codex = clients.codex as AgentClient;
+  const listed: string[] = [];
+  // Records which session phase lists commands; behavior is the fake client's.
+  function recordListCommands(session: AgentSession, phase: string): AgentSession {
+    const list = session.listCommands?.bind(session);
+    session.listCommands = async () => {
+      listed.push(phase);
+      return (await list?.()) ?? [];
+    };
+    return session;
+  }
+  const recordingCodex: AgentClient = Object.create(codex, {
+    createSession: {
+      value: async (...args: Parameters<AgentClient["createSession"]>) =>
+        recordListCommands(await codex.createSession(...args), "created"),
+    },
+    resumeSession: {
+      value: async (...args: Parameters<AgentClient["resumeSession"]>) =>
+        recordListCommands(await codex.resumeSession(...args), "resumed"),
+    },
+  });
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-archived-commands-"));
+  const cwd = path.join(root, "repo");
+  const workDir = path.join(root, "static");
+  mkdirSync(cwd);
+  mkdirSync(workDir);
+  const startDaemon = () =>
+    createTestPaseoDaemon({
+      agentClients: { ...clients, codex: recordingCodex },
+      paseoHomeRoot: root,
+      workDir,
+      cleanup: false,
+    });
+  const connectClient = (port: number) =>
+    new DaemonClient({ url: `ws://127.0.0.1:${port}/ws`, appVersion: "0.1.82" });
+  let daemon = await startDaemon();
+  let client = connectClient(daemon.port);
+
+  try {
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const agent = await client.createAgent({ provider: "codex", cwd, title: "Archived agent" });
+    await client.archiveAgent(agent.id);
+    await client.close();
+    await daemon.close();
+
+    // Simulate an archived record from before timelines were stored in SQLite.
+    rmSync(path.join(daemon.paseoHome, "paseo.db"));
+    daemon = await startDaemon();
+    client = connectClient(daemon.port);
+    await client.connect();
+    await client.fetchAgents({ subscribe: {} });
+    const timeline = await client.fetchAgentTimeline(agent.id, { limit: 5 });
+    expect(timeline.error).toBeNull();
+    const commands = await client.listCommands(agent.id);
+
+    expect(listed).toEqual([]);
+    expect(commands).toMatchObject({ commands: [], error: `Agent not found: ${agent.id}` });
+  } finally {
+    await client.close();
+    await daemon.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -665,6 +801,7 @@ class RecordingMcpResumeClient implements AgentClient {
   readonly provider = "codex" as const;
   readonly capabilities;
   readonly resumeOverrides: Array<Partial<AgentSessionConfig> | undefined> = [];
+  readonly resumeLaunchContexts: Array<AgentLaunchContext | undefined> = [];
   private readonly inner = createTestAgentClients({ supportsMcpServers: true }).codex;
 
   constructor() {
@@ -682,8 +819,10 @@ class RecordingMcpResumeClient implements AgentClient {
   resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
+    launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
     this.resumeOverrides.push(overrides);
+    this.resumeLaunchContexts.push(launchContext);
     return this.inner.resumeSession(handle, overrides);
   }
 
@@ -743,7 +882,7 @@ class RejectingMcpResumeClient implements AgentClient {
   }
 }
 
-test("createAgent fails when the initial turn cannot start", async () => {
+test("createAgent preserves the error snapshot when the initial turn cannot start", async () => {
   const testAgent = new StubAgentClient({
     sessionId: "start-turn-failure-session",
     supportsStreaming: false,
@@ -762,16 +901,18 @@ test("createAgent fails when the initial turn cannot start", async () => {
     await client.connect();
     await client.fetchAgents({ subscribe: {} });
 
-    await expect(
-      client.createAgent({
-        provider: "codex",
-        cwd: tmpCwd(),
-        title: "Start failure agent",
-        modeId: "full-access",
-        model: "gpt-5.4-mini",
-        initialPrompt: "Run exactly: sleep 30",
-      }),
-    ).rejects.toThrow("Initial turn failed to start");
+    const created = await client.createAgent({
+      provider: "codex",
+      cwd: tmpCwd(),
+      title: "Start failure agent",
+      modeId: "full-access",
+      model: "gpt-5.4-mini",
+      initialPrompt: "Run exactly: sleep 30",
+    });
+    expect(created.status).toBe("error");
+    expect(created.lastError).toBe("Initial turn failed to start");
+    const fetched = await client.fetchAgent({ agentId: created.id });
+    expect(fetched?.agent.lastError).toBe("Initial turn failed to start");
   } finally {
     await client.close();
     await daemon.close();
@@ -1153,26 +1294,29 @@ test("interrupts a running agent before archiving", async () => {
   }
 }, 60000);
 
-test("send_agent_message refuses archived agents without a storage change", async () => {
+test("send_agent_message refuses an archived agent", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
-      config: { ...getFullAccessConfig("codex"), cwd },
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd,
+      },
     });
+
     await ctx.client.archiveAgent(created.id);
-    const before = await ctx.client.fetchAgent({ agentId: created.id });
-    await expect(ctx.client.sendMessage(created.id, "Do not restore")).rejects.toThrow(
+    await expect(ctx.client.sendMessage(created.id, "Say hello and nothing else")).rejects.toThrow(
       "The receiver is archived. Restore it first.",
     );
-    const after = await ctx.client.fetchAgent({ agentId: created.id });
-    expect(after?.agent.archivedAt).toBe(before?.agent.archivedAt);
-    expect(after?.agent.updatedAt).toEqual(before?.agent.updatedAt);
+
+    const refreshed = await ctx.client.fetchAgent({ agentId: created.id });
+    expect(refreshed?.agent.archivedAt).toBeTruthy();
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
-});
+}, 180000);
 
-test("send_agent_message leaves an archived agent archived when its directory is gone", async () => {
+test("send_agent_message leaves an archived agent archived when its directory is gone, too", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
@@ -1195,7 +1339,7 @@ test("send_agent_message leaves an archived agent archived when its directory is
   }
 }, 30000);
 
-test("refresh_agent refuses archived agents without changing archive state", async () => {
+test("refresh_agent auto-unarchives archived agents", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
@@ -1204,12 +1348,12 @@ test("refresh_agent refuses archived agents without changing archive state", asy
         cwd,
       },
     });
-    const archived = await ctx.client.archiveAgent(created.id);
-    await expect(ctx.client.refreshAgent(created.id)).rejects.toThrow(/archived/i);
+    await ctx.client.archiveAgent(created.id);
+    await ctx.client.refreshAgent(created.id);
 
     const refreshed = await ctx.client.fetchAgent({ agentId: created.id });
     expect(refreshed).not.toBeNull();
-    expect(refreshed?.agent.archivedAt).toBe(archived.archivedAt);
+    expect(refreshed?.agent.archivedAt).toBeNull();
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
@@ -1263,7 +1407,7 @@ test("refresh_agent rejects when persisted session resume fails", async () => {
         cwd,
       },
     });
-    await localCtx.daemon.daemon.agentManager.closeAgent(created.id);
+    await localCtx.client.archiveAgent(created.id);
 
     await expect(localCtx.client.refreshAgent(created.id)).rejects.toMatchObject({
       name: "DaemonRpcError",
@@ -1277,24 +1421,35 @@ test("refresh_agent rejects when persisted session resume fails", async () => {
   }
 });
 
-test("resume_agent refuses an archived handle without clearing the archive", async () => {
+test("resume_agent auto-unarchives archived agents", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
-      config: { ...getFullAccessConfig("codex"), cwd },
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd,
+      },
     });
-    const handle = created.persistence!;
-    const archived = await ctx.client.archiveAgent(created.id);
-    for (const options of [{}, { confirmed: true }]) {
-      await expect(ctx.client.resumeAgent(handle, undefined, options)).rejects.toThrow(/archived/i);
-      expect((await ctx.client.fetchAgent({ agentId: created.id }))?.agent.archivedAt).toBe(
-        archived.archivedAt,
-      );
+    const agentBeforeArchive = await ctx.client.fetchAgent({ agentId: created.id });
+    expect(agentBeforeArchive?.agent.persistence).toBeTruthy();
+    await ctx.client.archiveAgent(created.id);
+
+    const handle = agentBeforeArchive?.agent.persistence;
+    if (!handle) {
+      throw new Error("Expected persistence handle for resume test");
+    }
+    const resumed = await ctx.client.resumeAgent(handle);
+    const resumedDetails = await ctx.client.fetchAgent({ agentId: resumed.id });
+    expect(resumedDetails).not.toBeNull();
+    expect(resumedDetails?.agent.archivedAt).toBeNull();
+
+    if (resumed.id !== created.id) {
+      await ctx.client.deleteAgent(resumed.id);
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
-});
+}, 180000);
 
 test("resume_agent rehydrates the newest private MCP config from a redacted persistence handle", async () => {
   const cwd = tmpCwd();
@@ -1333,7 +1488,7 @@ test("resume_agent rehydrates the newest private MCP config from a redacted pers
     expect(projectedHandle.metadata).not.toHaveProperty("mcpServers");
     expect(JSON.stringify(projectedHandle)).not.toContain(bearerA);
 
-    await localCtx.daemon.daemon.agentManager.closeAgent(created.id);
+    await localCtx.client.archiveAgent(created.id);
     const resumedWithOverride = await localCtx.client.resumeAgent(projectedHandle, {
       mcpServers: externalMcpB,
     });
@@ -1345,7 +1500,7 @@ test("resume_agent rehydrates the newest private MCP config from a redacted pers
     expect(JSON.stringify(resumedWithOverride)).not.toContain(bearerA);
     expect(JSON.stringify(resumedWithOverride)).not.toContain(bearerB);
 
-    await localCtx.daemon.daemon.agentManager.closeAgent(resumedWithOverride.id);
+    await localCtx.client.archiveAgent(resumedWithOverride.id);
     const resumedNewest = await localCtx.client.resumeAgent(newestProjectedHandle);
 
     expect(provider.resumeOverrides).toHaveLength(2);
@@ -1360,7 +1515,39 @@ test("resume_agent rehydrates the newest private MCP config from a redacted pers
   }
 });
 
-test("resume_agent refuses archive before it starts an MCP-capable provider", async () => {
+test("resume_agent keeps the workspace of the agent it matches", async () => {
+  const cwd = tmpCwd();
+  const provider = new RecordingMcpResumeClient();
+  const localCtx = await createDaemonTestContext({
+    agentClients: { codex: provider },
+  });
+
+  try {
+    const opened = await localCtx.client.openProject(cwd);
+    if (!opened.workspace) {
+      throw new Error(opened.error ?? "Workspace did not open");
+    }
+    const workspaceId = opened.workspace.id;
+    const created = await localCtx.client.createAgent({
+      config: { provider: "codex", cwd },
+      workspaceId,
+    });
+    if (!created.persistence) {
+      throw new Error("Expected a persistence handle");
+    }
+
+    await localCtx.client.archiveAgent(created.id);
+    const resumed = await localCtx.client.resumeAgent(created.persistence);
+
+    expect(provider.resumeLaunchContexts[0]?.env?.PASEO_WORKSPACE_ID).toBe(workspaceId);
+    expect(resumed.workspaceId).toBe(workspaceId);
+  } finally {
+    await localCtx.cleanup();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("resume_agent restores archive state when an MCP-capable provider returns an unsupported session", async () => {
   const cwd = tmpCwd();
   const provider = new RejectingMcpResumeClient();
   const localCtx = await createDaemonTestContext({
@@ -1398,15 +1585,15 @@ test("resume_agent refuses archive before it starts an MCP-capable provider", as
     });
     const original = archivedAgents.entries.find((entry) => entry.agent.id === created.id)?.agent;
     expect(original?.archivedAt).toBe(archived.archivedAt);
-    expect(provider.nativeArchiveCalls).toEqual(["archive"]);
-    expect(provider.replacement.closed).toBe(false);
+    expect(provider.nativeArchiveCalls).toEqual(["archive", "unarchive", "archive"]);
+    expect(provider.replacement.closed).toBe(true);
   } finally {
     await localCtx.cleanup();
     rmSync(cwd, { recursive: true, force: true });
   }
 });
 
-test("update_agent persists unloaded title and labels across explicit restore", async () => {
+test("update_agent persists unloaded title and labels across auto-unarchive", async () => {
   const cwd = tmpCwd();
   try {
     const created = await ctx.client.createAgent({
@@ -1428,7 +1615,6 @@ test("update_agent persists unloaded title and labels across explicit restore", 
     expect(archived?.agent.title).toBe("Pinned Title");
     expect(archived?.agent.labels).toMatchObject({ lane: "phase-1a" });
 
-    await ctx.client.refreshAgent(created.id, undefined, { restore: true });
     await ctx.client.sendMessage(created.id, "Say hello and nothing else");
     const finalState = await ctx.client.waitForFinish(created.id, 120000);
     expect(finalState.status).toBe("idle");
@@ -1593,7 +1779,7 @@ test("receives server_info on websocket connect", async () => {
   expect(serverInfo?.features?.commitsList).toBe(true);
   expect(serverInfo?.features?.commitBaseClassification).toBe(true);
   expect(serverInfo?.desktopManaged).toBe(false);
-  expect(serverInfo?.features?.daemonSelfUpdate).toBe(true);
+  expect(serverInfo?.features?.daemonSelfUpdate).toBe(false);
   expect(serverInfo?.features?.worktreeRestore).toBe(true);
   expect(serverInfo?.features?.workspaceRecovery).toBe(true);
 
@@ -1696,27 +1882,6 @@ test("creates agent and exercises lifecycle", async () => {
   });
 
   const createRequestId = `create-${Date.now()}`;
-  const createdStatusPromise = waitForSignal(15000, (resolve) => {
-    const unsubscribe = ctx.client.on("status", (message) => {
-      if (message.type !== "status") {
-        return;
-      }
-      const payload = message.payload as {
-        status?: string;
-        agentId?: string;
-        requestId?: string;
-      };
-      if (payload.status !== "agent_created") {
-        return;
-      }
-      if (payload.requestId !== createRequestId) {
-        return;
-      }
-      resolve(message);
-    });
-    return unsubscribe;
-  });
-
   const agent = await ctx.client.createAgent({
     ...getFullAccessConfig("codex"),
     cwd,
@@ -1731,30 +1896,8 @@ test("creates agent and exercises lifecycle", async () => {
 
   const agentUpdate = await agentUpdatePromise;
   expect(agentUpdate.payload.agent.id).toBe(agent.id);
-  const createdStatus = await createdStatusPromise;
-  expect((createdStatus.payload as { agentId?: string }).agentId).toBe(agent.id);
 
   const failRequestId = `fail-${Date.now()}`;
-  const failedStatusPromise = waitForSignal(15000, (resolve) => {
-    const unsubscribe = ctx.client.on("status", (message) => {
-      if (message.type !== "status") {
-        return;
-      }
-      const payload = message.payload as {
-        status?: string;
-        requestId?: string;
-      };
-      if (payload.status !== "agent_create_failed") {
-        return;
-      }
-      if (payload.requestId !== failRequestId) {
-        return;
-      }
-      resolve(message);
-    });
-    return unsubscribe;
-  });
-
   await expect(
     ctx.client.createAgent({
       ...getFullAccessConfig("codex"),
@@ -1763,7 +1906,6 @@ test("creates agent and exercises lifecycle", async () => {
       requestId: failRequestId,
     }),
   ).rejects.toThrow("Working directory does not exist");
-  await failedStatusPromise;
 
   let sawRefresh = false;
   const unsubscribe = ctx.client.subscribe((event) => {
@@ -1942,6 +2084,11 @@ test("creates agent and exercises lifecycle", async () => {
 }, 300000);
 
 test("handles permission flow", async () => {
+  const permissionEvents = ctx.client.observeEvents([
+    "agent_permission_request",
+    "agent_permission_resolved",
+  ]);
+  await permissionEvents.ready;
   const cwd = tmpCwd();
   const filePath = path.join(cwd, "permission.txt");
 
@@ -2010,6 +2157,7 @@ test("handles permission flow", async () => {
     // Prevent unhandled rejections if the test fails before promises resolve.
     await permissionRequestPromise.catch(() => {});
     await permissionResolvedPromise.catch(() => {});
+    await permissionEvents.release();
     await ctx.client.deleteAgent(agent.id);
     rmSync(cwd, { recursive: true, force: true });
   }

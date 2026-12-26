@@ -1,5 +1,3 @@
-import { TrustedPlugins } from "../../plugins/trusted.js";
-import type { TrustedInputKind } from "@getpaseo/plugin/server";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,11 +10,10 @@ import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { createAgentCommand } from "./create.js";
+import { ForegroundPromptStart } from "../agent-run-state.js";
 import type { ManagedAgent } from "../agent-manager.js";
-import type { AgentSessionConfig } from "../agent-sdk-types.js";
 
 const logger = createTestLogger();
-const noOperation = () => undefined;
 
 function createRealAgentManager(storage: AgentStorage): AgentManager {
   return new AgentManager({
@@ -59,6 +56,52 @@ function fakeWorktreeCreator(args: { repoRoot: string; createdWorkspaceId: strin
     }) as unknown as CreatePaseoWorktreeWorkflowResult;
 }
 
+test("a session started by the CLI subscribes its caller before the initial turn", async () => {
+  const snapshot = { id: "child", provider: "codex", cwd: "/tmp/create-test" } as ManagedAgent;
+  const subscribe = vi.fn(async () => ({}));
+  const createAgent = vi.fn(async () => snapshot);
+  await createAgentCommand(
+    {
+      agentManager: { createAgent } as unknown as Parameters<
+        typeof createAgentCommand
+      >[0]["agentManager"],
+      agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+      agentSubscriptions: { subscribe } as unknown as Parameters<
+        typeof createAgentCommand
+      >[0]["agentSubscriptions"],
+      logger: createTestLogger(),
+      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+    },
+    {
+      kind: "session",
+      background: false,
+      source: { kind: "agent-message", agentId: "caller" },
+      config: { provider: "codex", cwd: "/tmp/create-test" },
+      workspaceId: "ws-create-test",
+      labels: {},
+      provisionalTitle: null,
+      firstAgentContext: { attachments: [] },
+    },
+  );
+  expect(subscribe).toHaveBeenCalledWith(
+    expect.objectContaining({
+      subscriberAgentId: "caller",
+      targetAgentId: "child",
+      boundToParent: true,
+    }),
+  );
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.anything(),
+    undefined,
+    expect.objectContaining({
+      labels: expect.objectContaining({
+        "paseo.parent-agent-id": "caller",
+        "fulcra.reports-to": "caller",
+      }),
+    }),
+  );
+});
+
 test("session create forwards clientMessageId to the initial prompt run options", async () => {
   const snapshot = {
     id: "agent-1",
@@ -69,12 +112,6 @@ test("session create forwards clientMessageId to the initial prompt run options"
   const streamAgent = vi.fn(() => (async function* noop() {})());
   const dependencies: Parameters<typeof createAgentCommand>[0] = {
     agentManager: {
-      withInput: <T>(
-        id: string,
-        kind: TrustedInputKind,
-        messageId: string | undefined,
-        operation: () => T,
-      ) => new TrustedPlugins().input({ ...snapshot, id }, kind, messageId, operation),
       createAgent: vi.fn(async () => snapshot),
       getAgent: vi.fn(() => snapshot),
       tryRunOutOfBand: vi.fn(() => false),
@@ -99,66 +136,61 @@ test("session create forwards clientMessageId to the initial prompt run options"
     firstAgentContext: { attachments: [] },
   });
 
-  expect(streamAgent).toHaveBeenCalledWith("agent-1", "hello from create", {
-    clientMessageId: "msg-create-1",
-  });
+  expect(streamAgent).toHaveBeenCalledWith(
+    "agent-1",
+    "hello from create",
+    { clientMessageId: "msg-create-1" },
+    expect.any(ForegroundPromptStart),
+  );
 });
 
-test("session create logs whether it armed a finish notice", async () => {
-  const parentId = "11111111-1111-4111-8111-111111111111";
+test("session create logs the first prompt under the id it records when the client sent none", async () => {
   const snapshot = {
     id: "agent-1",
     provider: "codex",
     cwd: "/tmp/paseo-create-test",
     runtimeInfo: null,
   } as ManagedAgent;
-  const notice = { parentId, owner: "report-up", status: "armed", messageId: "paseo-notify:1" };
-  const createLogger = createTestLogger();
-  const info = vi.spyOn(createLogger, "info");
+  const streamAgent = vi.fn(() => (async function* noop() {})());
+  const baseLogger = createTestLogger();
+  const childBindings: Array<Record<string, unknown>> = [];
+  const spyLogger = {
+    ...baseLogger,
+    child: (bindings: Record<string, unknown>) => {
+      childBindings.push(bindings);
+      return baseLogger.child(bindings);
+    },
+  } as typeof baseLogger;
   const dependencies: Parameters<typeof createAgentCommand>[0] = {
     agentManager: {
-      withInput: <T>(
-        id: string,
-        kind: TrustedInputKind,
-        messageId: string | undefined,
-        operation: () => T,
-      ) => new TrustedPlugins().input({ ...snapshot, id }, kind, messageId, operation),
       createAgent: vi.fn(async () => snapshot),
       getAgent: vi.fn(() => snapshot),
       tryRunOutOfBand: vi.fn(() => false),
       hasInFlightRun: vi.fn(() => false),
-      streamAgent: vi.fn(() => (async function* noop() {})()),
+      reloadStalePluginSession: async () => {},
+      streamAgent,
       waitForAgentRunStart: vi.fn(async () => undefined),
     } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
-    agentStorage: {
-      armFinishNotice: vi.fn(async () => notice),
-      getFinishNotice: vi.fn(async () => null),
-    } as unknown as Parameters<typeof createAgentCommand>[0]["agentStorage"],
-    logger: createLogger,
+    agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
+    logger: spyLogger,
     providerSnapshotManager: createProviderSnapshotManagerStub().manager,
   };
-  const input = {
-    kind: "session" as const,
+
+  await createAgentCommand(dependencies, {
+    kind: "session",
     config: { provider: "codex", cwd: "/tmp/paseo-create-test" },
     workspaceId: "ws-create-test",
     initialPrompt: "hello from create",
     labels: {},
     provisionalTitle: null,
     firstAgentContext: { attachments: [] },
-    buildSessionConfig: async (config: AgentSessionConfig) => ({ sessionConfig: config }),
-  };
+  });
 
-  await createAgentCommand(dependencies, { ...input, parentAgentId: parentId });
-  expect(info).toHaveBeenCalledWith(
-    { agentId: "agent-1", parentId, owner: "report-up", messageId: "paseo-notify:1" },
-    "Finish notice armed",
-  );
-
-  await createAgentCommand(dependencies, input);
-  expect(info).toHaveBeenCalledWith(
-    { agentId: "agent-1", reason: "no parent" },
-    "Finish notice not armed",
-  );
+  const recordedId = (
+    streamAgent.mock.calls[0] as unknown as [string, unknown, { clientMessageId: string }]
+  )[2].clientMessageId;
+  expect(recordedId).toEqual(expect.any(String));
+  expect(childBindings).toContainEqual({ clientMessageId: recordedId });
 });
 
 test("session create validates the requested mode against the provider's modes", async () => {
@@ -214,7 +246,7 @@ test("session create applies the resolved mode from the provider create config",
   const stub = createProviderSnapshotManagerStub();
   stub.resolveCreateConfig.mockResolvedValue({
     modeId: "build",
-    featureValues: { auto_accept: true },
+    providerOptions: { auto_accept: true },
   });
   const dependencies: Parameters<typeof createAgentCommand>[0] = {
     agentManager: {
@@ -238,7 +270,7 @@ test("session create applies the resolved mode from the provider create config",
   expect(createAgent).toHaveBeenCalledWith(
     expect.objectContaining({
       modeId: "build",
-      featureValues: { auto_accept: true },
+      providerOptions: { auto_accept: true },
     }),
     undefined,
     expect.anything(),
@@ -275,7 +307,7 @@ test("mcp create accepts provider-only internal input and leaves model undefined
     workspaceId: "ws-create-test",
     title: "provider default",
     initialPrompt: "hello",
-    notifyOnFinish: false,
+    subscribe: false,
   });
 
   expect(createAgent).toHaveBeenCalledWith(
@@ -333,7 +365,7 @@ test("mcp create stamps the new worktree's workspaceId, not the parent's", async
         kind: "session",
         config: { provider: "codex", cwd: workdir },
         workspaceId: "ws-parent",
-        labels: { project: "fixture-project", "fulcra.project": "fixture-project" },
+        labels: {},
         provisionalTitle: null,
         firstAgentContext: { attachments: [] },
       },
@@ -355,7 +387,7 @@ test("mcp create stamps the new worktree's workspaceId, not the parent's", async
         provider: "codex/gpt-5.4",
         title: "child",
         initialPrompt: "do the thing",
-        notifyOnFinish: false,
+        subscribe: false,
         callerAgentId: parent.id,
         worktree: { worktreeName: "feature", baseBranch: "main" },
       },
@@ -363,11 +395,6 @@ test("mcp create stamps the new worktree's workspaceId, not the parent's", async
 
     const storedChild = await storage.get(child.id);
     expect(storedChild?.workspaceId).toBe("ws-new-worktree");
-    expect(storedChild?.labels).toMatchObject({
-      project: "fixture-project",
-      "fulcra.project": "fixture-project",
-      "paseo.parent-agent-id": parent.id,
-    });
     expect(child.cwd).toBe(join(workdir, "worktree", "packages", "app"));
   } finally {
     await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
@@ -408,7 +435,7 @@ test("mcp create exposes the created worktree before dispatching the initial pro
         cwd: workdir,
         title: "worktree callback",
         initialPrompt: "Say done.",
-        notifyOnFinish: false,
+        subscribe: false,
         worktree: { worktreeName: "feature", baseBranch: "main" },
         onCreated: ({ agentId, createdWorktree: callbackWorktree }) => {
           observed = {
@@ -499,226 +526,6 @@ test("session create keeps an explicit title after the initial prompt settles", 
   }
 });
 
-test("controller-created session attributes its first prompt to an agent-bound token", async () => {
-  const authority = new TrustedPlugins();
-  let sdk!: import("@getpaseo/plugin/server").LegacyTrustedPluginServer;
-  const seen: import("@getpaseo/plugin/server").TrustedInput[] = [];
-  authority.register("fixture-controller", true, (server) => {
-    sdk = server;
-    server.admission.onInput((_agent, input) => {
-      seen.push(input);
-      return input.source === "plugin" || input.source === "daemon" ? "allow" : "deny";
-    });
-  });
-  const workdir = mkdtempSync(join(tmpdir(), "attributed-create-"));
-  const storage = new AgentStorage(workdir, logger);
-  const manager = new AgentManager({
-    clients: createTestAgentClients(),
-    registry: storage,
-    logger,
-    trustedPlugins: authority,
-  });
-  const agentId = "11111111-2222-4333-8444-555555555555";
-  const unsubscribe = manager.subscribe(
-    () => {
-      authority.input(
-        { id: "fixture-parent", provider: "codex" },
-        "prompt",
-        undefined,
-        () => undefined,
-      );
-    },
-    { replayState: false },
-  );
-  try {
-    const token = sdk.issueProvenance({ agentId, kind: "prompt", messageId: "first-prompt" });
-    const result = await authority.rpc(token, () =>
-      createAgentCommand(
-        {
-          agentManager: manager,
-          agentStorage: storage,
-          logger,
-          providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-        },
-        {
-          kind: "session",
-          agentId,
-          config: { provider: "codex", cwd: workdir },
-          workspaceId: "fixture-workspace",
-          initialPrompt: "Fixture plan",
-          clientMessageId: "first-prompt",
-          labels: {},
-          provisionalTitle: null,
-          firstAgentContext: { attachments: [] },
-          buildSessionConfig: async (config) => ({ sessionConfig: config }),
-        },
-      ),
-    );
-    expect(result.snapshot.id).toBe(agentId);
-    expect(result.initialPromptStarted).toBe(true);
-    expect(
-      seen.some(
-        (input) => input.kind === "prompt" && input.provenance?.pluginId === "fixture-controller",
-      ),
-    ).toBe(true);
-    expect(authority.sequence(agentId).humanAt).toBe(0);
-    expect(authority.sequence("fixture-parent").humanAt).toBe(0);
-    expect(seen.some((input) => input.source === "daemon")).toBe(true);
-    expect(() =>
-      authority.rpc(token, () =>
-        authority.input(result.snapshot, "prompt", "first-prompt", noOperation),
-      ),
-    ).toThrow(/provenance/);
-  } finally {
-    unsubscribe();
-    await removeRealAgentManagerWorkdir({ agentManager: manager, storage, workdir });
-    authority.close();
-  }
-});
-
-// Update-7 W3, R1 P-8 (re-check 2): `paseo run` from inside a session creates through the SESSION path. The caller must
-// reach the provider's create config as `parent`, so a restricted session's children start restricted before any host
-// hook sees them. Here the stub runs the real Claude/Codex resolver, and resolves the parent as the snapshot manager does.
-test("paseo run from a Claude plan/default session: Codex and Claude children start restricted", async () => {
-  const { resolveOwnDefaultCreateConfig } = await import("../create-agent-mode.js");
-  const MODES: Record<string, Array<{ id: string; label: string; isUnattended?: boolean }>> = {
-    claude: [
-      { id: "default", label: "default" },
-      { id: "acceptEdits", label: "acceptEdits" },
-      { id: "plan", label: "plan" },
-      { id: "auto", label: "auto" },
-      { id: "bypassPermissions", label: "bypassPermissions", isUnattended: true },
-    ],
-    codex: [
-      { id: "auto", label: "auto" },
-      { id: "auto-review", label: "auto-review" },
-      { id: "full-access", label: "full-access", isUnattended: true },
-    ],
-  };
-  const started = async (callerMode: string | null, provider: "claude" | "codex") => {
-    const lead = {
-      id: "lead-1",
-      provider: "claude",
-      currentModeId: callerMode,
-      cwd: "/tmp/paseo-create-test",
-    } as unknown as ManagedAgent;
-    const createAgent = vi.fn(
-      async (config: { provider: string }) =>
-        ({
-          id: "child-1",
-          provider: config.provider,
-          cwd: "/tmp/paseo-create-test",
-          runtimeInfo: null,
-        }) as unknown as ManagedAgent,
-    );
-    const stub = createProviderSnapshotManagerStub();
-    stub.resolveCreateConfig.mockImplementation(async (input) => {
-      const parent = input.parent
-        ? {
-            provider: input.parent.provider,
-            modeId: input.parent.currentModeId ?? null,
-            isUnattended: false,
-          }
-        : null;
-      return resolveOwnDefaultCreateConfig({
-        provider: input.provider,
-        requestedMode: input.requestedMode,
-        featureValues: input.featureValues,
-        parent,
-        unattended: input.unattended,
-        availableModes: MODES[input.provider],
-      });
-    });
-    await createAgentCommand(
-      {
-        agentManager: {
-          createAgent,
-          getAgent: vi.fn((id: string) => (id === "lead-1" ? lead : null)),
-        } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
-        agentStorage: {} as Parameters<typeof createAgentCommand>[0]["agentStorage"],
-        logger: createTestLogger(),
-        providerSnapshotManager: stub.manager,
-      },
-      {
-        kind: "session",
-        config: { provider, cwd: "/tmp/paseo-create-test" },
-        workspaceId: "ws-create-test",
-        labels: { "paseo.parent-agent-id": "lead-1" },
-        parentAgentId: "lead-1",
-        provisionalTitle: null,
-        firstAgentContext: { attachments: [] },
-        buildSessionConfig: async (config) => ({ sessionConfig: config }),
-      },
-    );
-    const call = createAgent.mock.calls[0] as [{ modeId?: string }] | undefined;
-    return call?.[0].modeId;
-  };
-  expect(await started("plan", "codex")).toBe("auto-review");
-  expect(await started("plan", "claude")).toBe("plan");
-  expect(await started("default", "codex")).toBe("auto-review");
-  expect(await started("default", "claude")).toBe("default");
-  // An automatic caller's child is left to the host default (Fulcra's hook applies the owner default and its cap).
-  expect(await started("auto", "codex")).toBeUndefined();
-});
-
-test.each([
-  ["a caller session", "11111111-1111-4111-8111-111111111111", 1],
-  ["no caller", null, 0],
-])(
-  "FU-173: a CLI create from %s arms the finish notice for its lead",
-  async (_label, parentAgentId, arms) => {
-    const snapshot = {
-      id: "agent-1",
-      provider: "codex",
-      cwd: "/tmp/paseo-create-test",
-      runtimeInfo: null,
-    } as ManagedAgent;
-    const armFinishNotice = vi.fn(async () => ({
-      parentId: parentAgentId,
-      owner: "report-up",
-      status: "armed",
-      messageId: "paseo-notify:test",
-    }));
-    const dependencies: Parameters<typeof createAgentCommand>[0] = {
-      agentManager: {
-        withInput: <T>(
-          id: string,
-          kind: TrustedInputKind,
-          messageId: string | undefined,
-          operation: () => T,
-        ) => new TrustedPlugins().input({ ...snapshot, id }, kind, messageId, operation),
-        createAgent: vi.fn(async () => snapshot),
-        getAgent: vi.fn(() => snapshot),
-        tryRunOutOfBand: vi.fn(() => false),
-        hasInFlightRun: vi.fn(() => false),
-        streamAgent: vi.fn(() => (async function* noop() {})()),
-        waitForAgentRunStart: vi.fn(async () => undefined),
-      } as unknown as Parameters<typeof createAgentCommand>[0]["agentManager"],
-      agentStorage: {
-        armFinishNotice,
-        getFinishNotice: vi.fn(async () => null),
-        settleFinishNotice: vi.fn(async () => undefined),
-      } as unknown as Parameters<typeof createAgentCommand>[0]["agentStorage"],
-      logger: createTestLogger(),
-      providerSnapshotManager: createProviderSnapshotManagerStub().manager,
-    };
-
-    await createAgentCommand(dependencies, {
-      kind: "session",
-      config: { provider: "codex", cwd: "/tmp/paseo-create-test" },
-      workspaceId: "ws-create-test",
-      initialPrompt: "build it",
-      labels: {},
-      parentAgentId,
-      provisionalTitle: null,
-      firstAgentContext: { attachments: [] },
-      buildSessionConfig: async (config) => ({ sessionConfig: config }),
-    });
-
-    expect(armFinishNotice).toHaveBeenCalledTimes(arms);
-    if (arms) expect(armFinishNotice).toHaveBeenCalledWith(snapshot, parentAgentId, "report-up");
-  },
-);
 test("session create with an internal config skips provider session persistence", async () => {
   const snapshot = {
     id: "agent-1",
@@ -760,4 +567,44 @@ test("session create with an internal config skips provider session persistence"
   );
   expect(createAgent.mock.calls[1]?.[0]).not.toHaveProperty("internal");
   expect(createAgent.mock.calls[1]?.[2]).not.toHaveProperty("persistSession");
+});
+
+test("session create records inline images on the first user message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "create-agent-inline-image-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = createRealAgentManager(storage);
+  const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+  try {
+    const { snapshot } = await createAgentCommand(
+      {
+        agentManager,
+        agentStorage: storage,
+        logger,
+        paseoHome: workdir,
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+      },
+      {
+        kind: "session",
+        config: { provider: "codex", cwd: workdir },
+        workspaceId: "ws-inline-image",
+        initialPrompt: "What is in this image?",
+        images: [{ data: imageBytes.toString("base64"), mimeType: "image/png" }],
+        labels: {},
+        provisionalTitle: null,
+        firstAgentContext: { attachments: [] },
+      },
+    );
+
+    await vi.waitFor(async () => {
+      const firstMessage = (await agentManager.getTimeline(snapshot.id)).find(
+        (item) => item.type === "user_message",
+      );
+      expect(firstMessage?.images).toMatchObject([
+        { fileName: "image.png", mimeType: "image/png" },
+      ]);
+    });
+  } finally {
+    await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+  }
 });

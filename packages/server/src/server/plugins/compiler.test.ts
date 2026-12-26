@@ -1,15 +1,16 @@
-import { execFileSync } from "node:child_process";
+import { execFile, fork, type ForkOptions } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { createRequire } from "node:module";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { evaluateBundle } from "./bundle-evaluator.js";
 import * as zod from "zod";
 import { ZodError } from "zod";
 import {
+  PluginCompiler,
   compilePlugin,
   compileDirectoryPlugin,
   resolveExistingAsarUnpackedEsbuildBinary,
@@ -145,16 +146,28 @@ async function createRootAlias(directory: string): Promise<string> {
 }
 
 describe("plugin runtime entries", () => {
-  it("resolves the owned Git entry through the server host", async () => {
-    const entries = await createSplitPlugin();
-    await writeFile(
-      entries.server,
-      `import { execGitCommand } from "@getpaseo/plugin/server/git"; export default function contribute() { if (typeof execGitCommand !== "function") throw new Error("Missing owned Git runner"); return () => undefined; }`,
-    );
-    const result = await compilePlugin({ client: null, server: entries.server });
-    expect(result.serverBundle).toContain("@getpaseo/plugin/server/git");
-    expect(typeof evaluateBundle(result.serverBundle!)({} as never)).toBe("function");
-  });
+  it("builds the same server bundle from unrelated launch directories", async () => {
+    const { directory, server } = await createSplitPlugin();
+    const launchDirectory = path.join(directory, "unrelated", "cli");
+    await mkdir(launchDirectory, { recursive: true });
+
+    const tsx = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
+    const compiler = new URL("./compiler.ts", import.meta.url).href;
+    const script = `
+      const { compilePlugin } = await import(${JSON.stringify(compiler)});
+      const { serverBundle } = await compilePlugin({ client: null, server: process.argv[1] });
+      process.stdout.write(serverBundle);
+    `;
+    const args = ["--import", tsx, "--input-type=module", "--eval", script, server];
+    const run = promisify(execFile);
+    const [fromPlugin, fromUnrelated] = await Promise.all([
+      run(process.execPath, args, { cwd: directory }),
+      run(process.execPath, args, { cwd: launchDirectory }),
+    ]);
+
+    expect(fromPlugin.stdout).toContain("Server contribution");
+    expect(fromUnrelated.stdout).toBe(fromPlugin.stdout);
+  }, 15_000);
 
   it.each([
     'import type { AgentTimelineItem, ToolCallDetail } from "@getpaseo/protocol/agent-types"; export type Detail = ToolCallDetail; export type Item = AgentTimelineItem;',
@@ -219,7 +232,6 @@ describe("plugin runtime entries", () => {
   it.each([
     "@getpaseo/plugin/server",
     "@getpaseo/plugin/server/provider",
-    "@getpaseo/plugin/server/git",
     "@getpaseo/plugin/server/acp",
   ])("rejects %s from client code", async (specifier) => {
     const entries = await createSplitPlugin();
@@ -404,6 +416,46 @@ export type Value = string;`,
       });
     },
   );
+
+  it.each([
+    { name: "import 'node' with Node types installed", source: 'import "node";', nodeTypes: true },
+    { name: "import 'node' without Node types", source: 'import "node";', nodeTypes: false },
+    {
+      name: "a node: builtin unknown to the host",
+      source: 'import type { Future } from "node:paseo-future-builtin";',
+      nodeTypes: false,
+    },
+  ])("treats Node declarations as host types in server dependencies: $name", async (fixture) => {
+    const entries = await createSplitPlugin();
+    const dependency = path.join(entries.directory, "node_modules/image-codec");
+    await mkdir(dependency, { recursive: true });
+    await writeFile(
+      path.join(dependency, "package.json"),
+      JSON.stringify({ name: "image-codec", main: "index.js", types: "index.d.ts" }),
+    );
+    await writeFile(path.join(dependency, "index.js"), 'module.exports = "decoded";');
+    await writeFile(
+      path.join(dependency, "index.d.ts"),
+      `${fixture.source}\ndeclare const value: string;\nexport = value;`,
+    );
+    if (fixture.nodeTypes) {
+      const nodeTypes = path.join(entries.directory, "node_modules/@types/node");
+      await mkdir(nodeTypes, { recursive: true });
+      await writeFile(
+        path.join(nodeTypes, "package.json"),
+        JSON.stringify({ name: "@types/node", types: "index.d.ts" }),
+      );
+      await writeFile(
+        path.join(nodeTypes, "index.d.ts"),
+        'declare module "node:paseo-future-builtin" { export * from "node:stream"; }\nimport type { Future } from "node:paseo-future-builtin";',
+      );
+    }
+    await writeFile(entries.server, 'import value from "image-codec"; export default value;');
+
+    await expect(compilePlugin({ client: null, server: entries.server })).resolves.toMatchObject({
+      serverBundle: expect.stringContaining("decoded"),
+    });
+  });
 
   it("checks the physical owner of type-only symlinks", async () => {
     const entries = await createSplitPlugin();
@@ -659,27 +711,41 @@ export default function contribute() { return title(" plugin "); }`;
     expect(Buffer.byteLength(clientBundle)).toBeLessThan(Buffer.byteLength(serverBundle) * 0.9);
   });
 
-  it("keeps distinct host exports eager when minifying in the worker", async () => {
-    const entries = await createSplitPlugin();
-    await writeFile(
-      entries.client,
-      `import * as host from "zod";
+  it.each(["", "export const key = {};", "export const key = 1, key2 = 2, key3 = 3, from = {};"])(
+    "keeps distinct host exports lazy with per-key closures for %s",
+    async (bindings) => {
+      const entries = await createSplitPlugin();
+      await writeFile(
+        entries.client,
+        `import * as host from "react-native";
+${bindings}
 export default function contribute() { return [host.first, host.second]; }`,
-    );
-    const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
-    const host = { first: "first export", second: "second export" };
-    const factory = new Function(`return ${clientBundle}`)() as (
-      require: (specifier: string) => typeof host,
-    ) => { default: () => unknown };
-    function requireHost(specifier: string): typeof host {
-      expect(specifier).toBe("zod");
-      return host;
-    }
-    const exports = factory(requireHost);
-    host.first = "changed first export";
-    host.second = "changed second export";
-    expect(exports.default()).toEqual(["first export", "second export"]);
-  });
+      );
+      const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
+      expect(clientBundle).toMatch(/\(k=>\(\)=>from\d*\[k\]\)\(key\d*\)/);
+
+      let throwingReads = 0;
+      const host = {
+        first: "first export",
+        second: "second export",
+        get PushNotificationIOS() {
+          throwingReads += 1;
+          throw new Error("`new NativeEventEmitter()` requires a non-null argument.");
+        },
+      };
+      const factory = new Function(`return ${clientBundle}`)() as (
+        require: (specifier: string) => typeof host,
+      ) => { default: () => unknown };
+      function requireHost(specifier: string): typeof host {
+        expect(specifier).toBe("react-native");
+        return host;
+      }
+      const exports = factory(requireHost);
+      expect(throwingReads).toBe(0);
+      expect(exports.default()).toEqual(["first export", "second export"]);
+      expect(throwingReads).toBe(0);
+    },
+  );
 
   it("rejects node imports from the client entry", async () => {
     const entries = await createSplitPlugin();
@@ -1090,111 +1156,6 @@ export default function contribute() { void value; void secret; return () => und
   });
 });
 
-// FULCRA(plugin-host): the app's Hermes runs client bundles from source. It rejects or drops class syntax and gives
-// let/const one binding per function, so the compiler lowers both before the bundle leaves the daemon.
-const testRequire = createRequire(import.meta.url);
-const HERMESC = path.join(
-  path.dirname(testRequire.resolve("hermes-compiler/package.json")),
-  "hermesc",
-  { darwin: "osx-bin", linux: "linux64-bin", win32: "win64-bin" }[process.platform as string] ?? "",
-  process.platform === "win32" ? "hermesc.exe" : "hermesc",
-);
-
-async function compilesWithHermes(bundle: string): Promise<void> {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-hermes-"));
-  temporaryDirectories.push(directory);
-  const source = path.join(directory, "bundle.js");
-  await writeFile(source, bundle);
-  execFileSync(HERMESC, ["-emit-binary", "-out", path.join(directory, "bundle.hbc"), source], {
-    stdio: "pipe",
-  });
-}
-
-function hermesUnsafeSyntax(bundle: string): string[] {
-  const babel = testRequire("@babel/core") as typeof import("@babel/core");
-  const found: string[] = [];
-  babel.traverse(
-    babel.parseSync(bundle, { babelrc: false, configFile: false, sourceType: "script" })!,
-    {
-      Class(classPath) {
-        found.push(`class at line ${classPath.node.loc?.start.line}`);
-      },
-      VariableDeclaration(declaration) {
-        if (declaration.node.kind !== "var")
-          found.push(`${declaration.node.kind} at line ${declaration.node.loc?.start.line}`);
-      },
-    },
-  );
-  return found;
-}
-
-describe("client bundles for the app's Hermes", () => {
-  it("lowers classes and block scoping, and keeps loop closures and namespace imports correct", async () => {
-    const entries = await createSplitPlugin();
-    await writeFile(
-      entries.client,
-      `import { Component } from "react";
-import * as kit from "@getpaseo/plugin/client/ui";
-// A top-level "key" makes esbuild rename its interop loop variable.
-const key = "plugin key";
-class Boundary extends Component { static getDerivedStateFromError() { return {}; } }
-class Refused extends Error {}
-export default function contribute(client) {
-  const handlers = [];
-  for (const name of ["a", "b", "c"]) handlers.push(() => name);
-  const shadow = "outer";
-  { const shadow = "inner"; void shadow; }
-  client.report({
-    key,
-    boundary: typeof Boundary,
-    refused: new Refused("no").message,
-    loop: handlers.map((handler) => handler()).join(),
-    shadow,
-    first: kit.First,
-  });
-  return () => undefined;
-}`,
-    );
-    const { clientBundle } = await compilePlugin({ client: entries.client, server: null });
-
-    expect(hermesUnsafeSyntax(clientBundle!)).toEqual([]);
-    expect(clientBundle).not.toMatch(/get: ?\(\) ?=> ?from\[/);
-    await compilesWithHermes(clientBundle!);
-    const host: Record<string, unknown> = {
-      react: { Component: function HostComponent() {} },
-      "@getpaseo/plugin/client/ui": { __esModule: true, First: "first", Last: "last" },
-    };
-    const factory = (0, eval)(clientBundle!) as (require: (name: string) => unknown) => {
-      default: (client: { report(value: unknown): void }) => unknown;
-    };
-    let report: unknown;
-    factory((name) => host[name]).default({ report: (value) => (report = value) });
-    expect(report).toEqual({
-      key: "plugin key",
-      boundary: "function",
-      refused: "no",
-      loop: "a,b,c",
-      shadow: "outer",
-      first: "first",
-    });
-  });
-
-  it("compiles the controller plugin's client for Hermes, inside the catalog size limit", async () => {
-    const controller = path.resolve(
-      path.dirname(fileURLToPath(import.meta.url)),
-      "../../../../../control/orca-organization/index.client.tsx",
-    );
-    const { clientBundle } = await compilePlugin(
-      { client: controller, server: null },
-      { minifyWhitespace: true },
-    );
-
-    expect(hermesUnsafeSyntax(clientBundle!)).toEqual([]);
-    await compilesWithHermes(clientBundle!);
-    expect(Buffer.byteLength(JSON.stringify(clientBundle))).toBeLessThan(1024 * 1024);
-  }, 120_000);
-});
-
 it("preserves esbuild diagnostics across the compiler boundary", async () => {
   const { server } = await createSplitPlugin();
   await writeFile(server, "export default function contribute( {");
@@ -1242,4 +1203,26 @@ it("preserves filesystem error metadata for a missing entry", async () => {
     syscall: "realpath",
     path: server,
   });
+});
+
+it("forks the compiler worker with windowsHide enabled", async () => {
+  const entries = await createSplitPlugin();
+  const observedOptions: Array<ForkOptions | undefined> = [];
+  const isolatedCompiler = new PluginCompiler((modulePath, args, options) => {
+    observedOptions.push(options);
+    return fork(modulePath, args, options);
+  });
+
+  const { clientBundle } = await isolatedCompiler.run({
+    kind: "entries",
+    entries: { client: entries.client, server: null },
+  });
+
+  expect(clientBundle).toContain("Client contribution");
+  expect(observedOptions).toEqual([
+    expect.objectContaining({
+      stdio: ["ignore", "inherit", "inherit", "ipc"],
+      windowsHide: true,
+    }),
+  ]);
 });

@@ -2,7 +2,6 @@ import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { waitForPermissionPrompt } from "../support/helpers/permissions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { workspaceAgentTabByTitle } from "../support/helpers/workspace-tabs";
 
 // Literal shell commands and copyright markers must survive Markdown rendering.
 test.describe("Plan card markdown", () => {
@@ -103,7 +102,10 @@ async function withSharedMarkdownFiles(page: Page, run: () => Promise<void>) {
     );
     await session.client.waitForFinish(session.agentId, 30_000);
     // A cold render must work even when a separate parser chunk cannot be fetched.
-    await page.route("**/wasm/md4c.bundle?**", (route) => route.abort("failed"));
+    await page.route(
+      /\/wasm\/md4c\.bundle\?|\/_expo\/static\/js\/web\/md4c-[a-f0-9]+\.js/,
+      (route) => route.abort("failed"),
+    );
     await openAgentRoute(page, session);
     await run();
   } finally {
@@ -112,8 +114,7 @@ async function withSharedMarkdownFiles(page: Page, run: () => Promise<void>) {
 }
 
 async function returnToSharedMarkdownChat(page: Page) {
-  // FULCRA(FU-657): the Fulcra sidebar lists sessions by title too; scope to the tab.
-  await workspaceAgentTabByTitle(page, "Shared Markdown").click();
+  await page.getByRole("button", { name: "Shared Markdown", exact: true }).click();
 }
 
 async function openSharedMarkdownFile(page: Page, name: string) {
@@ -255,8 +256,7 @@ test("inline-code paths preserve stable recognition and file navigation", async 
 });
 
 async function openInlineRegressionFile(page: Page, path: string) {
-  // FULCRA(FU-657): the Fulcra sidebar lists sessions by title too; scope to the tab.
-  await workspaceAgentTabByTitle(page, "Inline path regression").click();
+  await page.getByRole("button", { name: "Inline path regression", exact: true }).click();
   await page
     .getByTestId("assistant-message")
     .getByRole("link", { name: path, exact: true })

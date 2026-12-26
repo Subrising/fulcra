@@ -12,6 +12,7 @@ interface ExpoPushMessage {
   body: string;
   data?: Record<string, unknown>;
   sound?: "default";
+  priority?: "default" | "normal" | "high";
 }
 
 interface ExpoPushTicket {
@@ -31,38 +32,33 @@ const MAX_BATCH_SIZE = 100;
 export class PushService {
   private readonly logger: pino.Logger;
   private readonly revokeToken: (token: string) => void;
+  private readonly sendRequest: typeof fetch;
 
-  constructor(logger: pino.Logger, revokeToken: (token: string) => void) {
-    this.logger = logger.child({ component: "push-service" });
-    this.revokeToken = revokeToken;
+  constructor(options: {
+    logger: pino.Logger;
+    revokeToken: (token: string) => void;
+    sendRequest?: typeof fetch;
+  }) {
+    this.logger = options.logger.child({ component: "push-service" });
+    this.revokeToken = options.revokeToken;
+    this.sendRequest = options.sendRequest ?? fetch;
   }
 
   async sendPush(tokens: string[], payload: PushPayload): Promise<void> {
-    await Promise.all(
-      this.batches(tokens, payload).map((batch) =>
-        this.deliverBatch(batch).catch((error: unknown) => {
-          this.logger.error({ err: error }, "Failed to send push notifications");
-        }),
-      ),
-    );
-  }
+    if (tokens.length === 0) {
+      return;
+    }
 
-  // Like sendPush, but reports how many devices Expo accepted and throws when the push service
-  // could not be reached or refused the request, so a caller can retry.
-  async sendPushReporting(tokens: string[], payload: PushPayload): Promise<number> {
-    const accepted = await Promise.all(
-      this.batches(tokens, payload).map((batch) => this.deliverBatch(batch)),
-    );
-    return accepted.reduce((total, count) => total + count, 0);
-  }
-
-  private batches(tokens: string[], payload: PushPayload): ExpoPushMessage[][] {
+    // Expo defaults to "normal" priority on Android, which FCM holds back while
+    // the device dozes, so notifications arrive minutes late. iOS already
+    // defaults to "high".
     const messages: ExpoPushMessage[] = tokens.map((token) => ({
       to: token,
       title: payload.title,
       body: payload.body,
       data: payload.data,
       sound: "default",
+      priority: "high",
     }));
 
     // Batch tokens (max 100 per request per Expo limits)
@@ -70,31 +66,34 @@ export class PushService {
     for (let i = 0; i < messages.length; i += MAX_BATCH_SIZE) {
       batches.push(messages.slice(i, i + MAX_BATCH_SIZE));
     }
-    return batches;
+
+    await Promise.all(batches.map((batch) => this.sendBatch(batch)));
   }
 
-  // Returns the number of messages Expo accepted; throws on a network or API error.
-  private async deliverBatch(messages: ExpoPushMessage[]): Promise<number> {
-    const response = await fetch(EXPO_PUSH_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(messages),
-    });
+  private async sendBatch(messages: ExpoPushMessage[]): Promise<void> {
+    try {
+      const response = await this.sendRequest(EXPO_PUSH_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(messages),
+      });
 
-    if (!response.ok) {
-      this.logger.error(
-        { status: response.status, statusText: response.statusText },
-        "Expo push API error",
-      );
-      throw new Error(`Expo push API error ${response.status}`);
+      if (!response.ok) {
+        this.logger.error(
+          { status: response.status, statusText: response.statusText },
+          "Expo push API error",
+        );
+        return;
+      }
+
+      const result = (await response.json()) as { data: ExpoPushTicket[] };
+      this.handleTickets(messages, result.data);
+    } catch (error) {
+      this.logger.error({ err: error }, "Failed to send push notifications");
     }
-
-    const result = (await response.json()) as { data: ExpoPushTicket[] };
-    this.handleTickets(messages, result.data);
-    return result.data.filter((ticket) => ticket.status === "ok").length;
   }
 
   private handleTickets(messages: ExpoPushMessage[], tickets: ExpoPushTicket[]): void {

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { readFile } from "node:fs/promises";
-import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
+import { resolvePaseoHome } from "@getpaseo/server/daemon-files";
 import type { DaemonTarget } from "./daemon-target.js";
 import type { CommandError } from "../output/index.js";
 

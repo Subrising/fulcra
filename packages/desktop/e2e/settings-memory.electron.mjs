@@ -6,58 +6,35 @@ const STRESS_ROUNDS = 4;
 // React Native Web's document-level pointer listener can retain its last target.
 const MAX_TRANSIENT_DETACHED_PANES = 2;
 
-// Fulcra's Settings menu: every entry except the first two sits behind "Show advanced settings".
-// `title` is the label of the row and the title of the detail header.
 const SETTINGS_DESTINATIONS = [
-  { testId: "settings-section-general", title: "Appearance & language" },
-  { testId: "settings-section-notifications", title: "Notifications" },
-  { testId: "settings-section-behaviour", title: "Sending & opening" },
-  { testId: "settings-section-chat", title: "Chat display" },
-  { testId: "settings-section-sidebar", title: "Sidebar" },
-  { testId: "settings-section-terminal", title: "Terminal" },
-  { testId: "settings-section-browser", title: "Built-in browser" },
-  { testId: "settings-section-editor", title: "Editor" },
-  { testId: "settings-section-shortcuts", title: "Keyboard shortcuts" },
-  { testId: "settings-section-integrations", title: "Command line" },
-  { testId: "settings-section-permissions", title: "Mac permissions" },
-  { testId: "settings-section-diagnostics", title: "Troubleshooting" },
-  { testId: "settings-section-about", title: "About" },
-  { testId: "settings-host-section-host", title: "Overview" },
-  { testId: "settings-host-section-projects", title: "Projects" },
-  { testId: "settings-host-section-connections", title: "Connections" },
-  { testId: "settings-host-section-pair-device", title: "Pair a phone" },
-  { testId: "settings-host-section-agents", title: "Agent tools" },
-  { testId: "settings-host-section-metadata", title: "Auto titles & messages" },
-  { testId: "settings-host-section-workspaces", title: "Workspaces" },
-  { testId: "settings-host-section-providers", title: "AI providers" },
-  { testId: "settings-host-section-usage", title: "Usage" },
-  { testId: "settings-host-section-terminals", title: "Terminal profiles" },
-  { testId: "settings-host-section-plugins", title: "Plugins" },
+  "General",
+  "Hosts",
+  "Appearance",
+  "Sidebar",
+  "Chat & panes",
+  "Shortcuts",
+  "Notifications",
+  "About",
+  "Providers",
+  "Tools & prompts",
+  "Projects",
+  "Workspaces",
+  "Voice",
+  "Usage",
+  "Terminals",
+  "Plugins",
+  "Devices",
+  "Daemon",
 ];
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-async function openSettingsAdvanced(page) {
-  const toggle = page.locator('[data-testid="settings-advanced-toggle"]:visible').first();
-  await toggle.waitFor({ state: "visible" });
-  if ((await toggle.getAttribute("aria-label")) === "Show advanced settings") await toggle.click();
-}
-
-async function openSettingsDestination(page, { testId, title }) {
+async function openSettingsDestination(page, title) {
   const sidebar = page.locator('[data-testid="settings-sidebar"]:visible');
-  await openSettingsAdvanced(page);
-  const button = sidebar.getByTestId(testId);
-  try {
-    await button.waitFor({ state: "visible" });
-  } catch (error) {
-    const names = await sidebar.getByRole("button").allInnerTexts();
-    console.log(
-      `[settings-memory] route ${new URL(page.url()).pathname}; sidebar buttons: ${JSON.stringify(names)}`,
-    );
-    throw error;
-  }
+  const button = sidebar.getByRole("button", { name: title, exact: true });
+  await button.waitFor({ state: "visible" });
   await button.click();
   await page.waitForFunction(
     (expectedTitle) =>
@@ -75,8 +52,8 @@ async function rotateSettings(page) {
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.locator('[data-testid="settings-sidebar"]:visible').waitFor({ state: "visible" });
 
-  for (const destination of SETTINGS_DESTINATIONS) {
-    await openSettingsDestination(page, destination);
+  for (const title of SETTINGS_DESTINATIONS) {
+    await openSettingsDestination(page, title);
   }
 
   await page.locator('[data-testid="settings-back-to-workspace"]:visible').click();

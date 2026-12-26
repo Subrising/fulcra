@@ -1,4 +1,3 @@
-import { TrustedPlugins } from "../plugins/trusted.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +6,7 @@ import type { Logger } from "pino";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
   archiveIfSafe,
   type ArchiveIfSafeDependencies,
@@ -31,6 +31,7 @@ function createPullRequest(
     state: "open",
     baseRefName: "main",
     headRefName: "feature",
+    headSha: "same-head",
     isMerged: true,
     ...overrides,
   };
@@ -47,6 +48,7 @@ function createSnapshot(overrides?: {
       repoRoot: "/tmp/repo",
       mainRepoRoot: "/tmp/repo",
       currentBranch: "feature",
+      headSha: "same-head",
       remoteUrl: "https://github.com/acme/repo.git",
       isPaseoOwnedWorktree: true,
       isDirty: false,
@@ -97,10 +99,9 @@ function createHarness(overrides?: {
       get: () => ({ autoArchiveAfterMerge: true }),
     } as unknown as AutoArchiveArchiveOptions["daemonConfigStore"],
     workspaceGitService,
+    projectConfigStore: createTestProjectConfigStore(),
     github: {} as AutoArchiveArchiveOptions["github"],
-    agentManager: {
-      trustedPlugins: new TrustedPlugins(),
-    } as AutoArchiveArchiveOptions["agentManager"],
+    agentManager: {} as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {} as AutoArchiveArchiveOptions["agentStorage"],
     terminalManager: {} as AutoArchiveArchiveOptions["terminalManager"],
     findWorkspaceIdForCwd: vi.fn(async () => "ws-auto-archive"),
@@ -112,11 +113,15 @@ function createHarness(overrides?: {
     markWorkspaceArchiving: vi.fn(),
     clearWorkspaceArchiving: vi.fn(),
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(),
+    assertWorkspaceAutomationAllowed: vi.fn(async () => undefined),
+    isCheckoutUntrusted: vi.fn(async () => false),
   };
   const archiveByScope = vi.fn(
     overrides?.archiveByScope ??
       (async () =>
         ({
+          status: "archived",
+          archivedAt: "2026-12-15T00:00:00.000Z",
           archivedAgentIds: [],
           archivedWorkspaceIds: [],
           removedDirectory: false,
@@ -294,19 +299,17 @@ function createRealOutcomeHarness(input: {
           },
         }) satisfies WorkspaceGitRuntimeSnapshot,
     } as unknown as AutoArchiveArchiveOptions["workspaceGitService"],
+    projectConfigStore: createTestProjectConfigStore(),
     github: createGitHubServiceStub(),
     agentManager: {
-      trustedPlugins: new TrustedPlugins(),
       listAgents: () => [],
       archiveAgent: vi.fn(async () => ({ archivedAt: new Date().toISOString() })),
-      preflightArchiveDescendants: vi.fn(async () => undefined),
       archiveSnapshot: vi.fn(async () => {
         throw new Error("not expected without stored agents");
       }),
     } as unknown as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {
       list: async (): Promise<StoredAgentRecord[]> => [],
-      listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
     } as unknown as AutoArchiveArchiveOptions["agentStorage"],
     terminalManager: {
       listDirectories: () => [],
@@ -332,6 +335,8 @@ function createRealOutcomeHarness(input: {
     },
     markWorkspaceArchiving: () => {},
     clearWorkspaceArchiving: () => {},
+    assertWorkspaceAutomationAllowed: async () => {},
+    isCheckoutUntrusted: async () => false,
     emitWorkspaceUpdatesForWorkspaceIds: vi.fn(),
   };
 
@@ -352,6 +357,25 @@ afterEach(() => {
 });
 
 describe("archiveIfSafe", () => {
+  test("denies archive when checkout facts do not establish safety", async () => {
+    for (const git of [{ headSha: undefined }, { behindOfOrigin: 1 }, { isDirty: null }]) {
+      const harness = createHarness({ snapshot: createSnapshot({ git }) });
+      await runArchiveIfSafe(harness);
+      expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
+    }
+    const harness = createHarness({
+      snapshot: createSnapshot({ pullRequest: createPullRequest({ headSha: undefined }) }),
+    });
+    await runArchiveIfSafe(harness);
+    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
+  });
+
+  test("keeps the workspace active when the merged PR head differs from checkout", async () => {
+    const harness = createHarness({ snapshot: createSnapshot({ git: { headSha: "local-head" } }) });
+    await runArchiveIfSafe(harness);
+    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -475,7 +499,7 @@ describe("archiveIfSafe", () => {
   test("records the consumed change request in the workspace archive mutation", async () => {
     const harness = createHarness({
       archiveByScope: async (dependencies) => {
-        await dependencies.archiveWorkspaceRecord("ws-auto-archive");
+        await dependencies.archiveWorkspaceRecord("ws-auto-archive", "2026-11-09T00:00:00.000Z");
         return {
           archivedAgentIds: [],
           archivedWorkspaceIds: ["ws-auto-archive"],
@@ -486,9 +510,13 @@ describe("archiveIfSafe", () => {
 
     await runArchiveIfSafe(harness);
 
-    expect(harness.options.archiveWorkspaceRecord).toHaveBeenCalledWith("ws-auto-archive", {
-      autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
-    });
+    expect(harness.options.archiveWorkspaceRecord).toHaveBeenCalledWith(
+      "ws-auto-archive",
+      {
+        autoArchivedChangeRequestUrl: "https://github.com/acme/repo/pull/123",
+      },
+      "2026-11-09T00:00:00.000Z",
+    );
   });
 
   test("archives only the supplied workspace id and does not iterate siblings", async () => {
@@ -540,7 +568,7 @@ describe("archiveIfSafe", () => {
     expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
-  test("real outcome: archives the last workspace and keeps its unproved directory", async () => {
+  test("real outcome: removes directory when no sibling workspace remains", async () => {
     const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const worktree = await createPaseoOwnedWorktree(repoDir, paseoHome, "merged-last-ref");
@@ -563,7 +591,7 @@ describe("archiveIfSafe", () => {
     });
 
     expect(archivedWorkspaceIds.has(workspaceA)).toBe(true);
-    expect(existsSync(worktree.worktreePath)).toBe(true);
+    expect(existsSync(worktree.worktreePath)).toBe(false);
   });
 
   test("real outcome: an unarchived workspace is not archived again for the same merged PR", async () => {
@@ -608,5 +636,94 @@ describe("archiveIfSafe", () => {
 
     expect(archivedWorkspaceIds.has(workspace.workspaceId)).toBe(false);
     expect(existsSync(worktree.worktreePath)).toBe(true);
+  });
+
+  test("real outcome: skips teardown commands for an unapproved cross-repository checkout", async () => {
+    const { tempDir, repoDir } = createGitRepo();
+    const markerName = "auto-archive-merge-teardown.log";
+    const marker = path.join(repoDir, markerName);
+    const fs = await import("node:fs");
+    fs.writeFileSync(
+      path.join(repoDir, "paseo.json"),
+      JSON.stringify({
+        worktree: {
+          teardown: [
+            `node -e "require('fs').writeFileSync(process.env.PASEO_SOURCE_CHECKOUT_PATH + '/${markerName}', 'ran')"`,
+          ],
+        },
+      }),
+    );
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "teardown"], {
+      cwd: repoDir,
+      stdio: "pipe",
+    });
+    const paseoHome = path.join(tempDir, ".paseo");
+    const worktree = await createPaseoOwnedWorktree(repoDir, paseoHome, "merged-untrusted");
+    const workspaceId = "ws-merged-untrusted";
+    const archivedWorkspaceIds = new Set<string>();
+    const harness = createRealOutcomeHarness({
+      paseoHome,
+      repoDir,
+      worktreePath: worktree.worktreePath,
+      activeWorkspaces: [
+        {
+          workspaceId,
+          cwd: worktree.worktreePath,
+          kind: "worktree",
+          worktreeRoot: worktree.worktreePath,
+          isPaseoOwnedWorktree: true,
+          mainRepoRoot: repoDir,
+        },
+      ],
+      archivedWorkspaceIds,
+    });
+    const { WorkspaceAutomationBlockedError } = await import("../workspace-automation-gate.js");
+    const assertWorkspaceAutomationAllowed = vi.fn(async () => {
+      throw new WorkspaceAutomationBlockedError({
+        kind: "change_request",
+        forge: "github",
+        number: 123,
+        headRepository: "contributor/repo",
+      });
+    });
+    harness.options.assertWorkspaceAutomationAllowed = assertWorkspaceAutomationAllowed;
+
+    await archiveIfSafe({
+      workspaceId,
+      snapshot: { ...createSnapshot(), cwd: worktree.worktreePath },
+      options: harness.options,
+      log: harness.log,
+    });
+
+    expect(assertWorkspaceAutomationAllowed).toHaveBeenCalledWith(workspaceId);
+    expect(archivedWorkspaceIds.has(workspaceId)).toBe(true);
+    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("leaves the workspace active and logs warnings when archiveByScope is blocked", async () => {
+    const warnings = [
+      {
+        code: "agents.running",
+        params: { count: 1 },
+        message: "1 agent is still running and will be stopped.",
+      },
+    ];
+    const harness = createHarness({
+      archiveByScope: async () => ({ status: "blocked", warnings }),
+    });
+
+    await runArchiveIfSafe(harness);
+
+    expect(harness.deps.archiveByScope).toHaveBeenCalledTimes(1);
+    expect(harness.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceId: "ws-auto-archive", warnings }),
+      "Skipped auto-archive after PR merge because archive checks returned warnings",
+    );
+    expect(harness.log.info).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "Auto-archived worktree after PR merge",
+    );
   });
 });

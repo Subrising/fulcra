@@ -1,16 +1,13 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
+  deriveDeviceCredential,
   generateKeyPair,
   exportPublicKey,
   exportSecretKey,
   importPublicKey,
   importSecretKey,
-  createClientChannel,
   type KeyPair,
-  type Transport,
-} from "@getpaseo/client/relay-v3";
-import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
-import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+} from "@getpaseo/client/existing-devices";
 import { getDesktopHost } from "@/desktop/host";
 const key = "fulcra:relay-device-identity:v3";
 
@@ -148,93 +145,25 @@ export function getDeviceIdentity(
   return created;
 }
 
-export async function pairRelayDevice(
-  offer: ConnectionOffer,
+/**
+ * The key for the handshake with a host that already knows this device. It only reads: a device that
+ * never paired the old way gets null and is not given a key for it.
+ */
+export async function loadPairedDeviceKeyPair(
+  storage: IdentityStorage = AsyncStorage,
+  secure: SecureRelayIdentityStore | null = desktopRelayIdentityStore(),
+): Promise<KeyPair | null> {
+  if (!(await hasStoredDeviceIdentity(storage, secure))) return null;
+  return getDeviceIdentity(storage, secure);
+}
+
+/** The credential for one host after a pairing link: derived from the device key, never stored. */
+export async function deviceCredential(
+  serverId: string,
+  daemonPublicKeyB64: string,
   storage: IdentityStorage = AsyncStorage,
   secure: SecureRelayIdentityStore | null = desktopRelayIdentityStore(),
 ): Promise<string> {
-  if (Date.parse(offer.pairing.expiresAt) <= Date.now())
-    throw new Error("This pairing offer expired. Pair new devices from this Mac.");
-  const deviceKeyPair = await getDeviceIdentity(storage, secure);
-  return new Promise((resolve, reject) => {
-    const socket = new WebSocket(
-      buildRelayWebSocketUrl({
-        endpoint: offer.relay.endpoint,
-        useTls: offer.relay.useTls,
-        serverId: offer.serverId,
-        role: "client",
-      }),
-    );
-    socket.binaryType = "arraybuffer";
-    let settled = false;
-    const finish = (error: Error | null, deviceId?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      socket.close();
-      if (error) reject(error);
-      else resolve(deviceId!);
-    };
-    const timeout = setTimeout(
-      () => finish(new Error("Pairing timed out. Try a new offer.")),
-      15000,
-    );
-    const transport: Transport = {
-      send: (data) => socket.send(data),
-      close: (code, reason) => socket.close(code, reason),
-      onmessage: null,
-      onclose: null,
-      onerror: null,
-    };
-    // A fresh socket: each listener is attached exactly once, as the former on-handlers were.
-    socket.addEventListener("message", (event) =>
-      transport.onmessage?.({ data: event.data, isBinary: typeof event.data !== "string" }),
-    );
-    socket.addEventListener("error", () => finish(new Error("Unable to reach this host")));
-    socket.addEventListener("close", (event) => {
-      transport.onclose?.(event.code, event.reason);
-      finish(new Error("Pairing refused. Use a fresh offer from this Mac."));
-    });
-    socket.addEventListener("open", () => {
-      let channel: Awaited<ReturnType<typeof createClientChannel>>;
-      void createClientChannel(
-        transport,
-        offer.daemonPublicKeyB64,
-        {
-          onopen: () => {
-            void channel
-              .send(
-                JSON.stringify({
-                  type: "pairing.claim",
-                  offerId: offer.pairing.id,
-                  secret: offer.pairing.secret,
-                  deviceName: "Fulcra device",
-                }),
-              )
-              .catch((error) => finish(error));
-          },
-          onmessage: (data) => {
-            try {
-              const response = JSON.parse(String(data));
-              if (
-                response.type !== "pairing.claimed" ||
-                !/^dev_[A-Za-z0-9_-]{16}$/.test(response.deviceId)
-              )
-                throw new Error("Invalid pairing reply");
-              finish(null, response.deviceId);
-            } catch {
-              finish(new Error("Invalid pairing reply"));
-            }
-          },
-          onerror: (error) => finish(error),
-        },
-        { deviceKeyPair, serverId: offer.serverId },
-      )
-        .then((value) => {
-          channel = value;
-          return value;
-        })
-        .catch((error) => finish(error));
-    });
-  });
+  const identity = await getDeviceIdentity(storage, secure);
+  return deriveDeviceCredential(identity.secretKey, serverId, daemonPublicKeyB64);
 }

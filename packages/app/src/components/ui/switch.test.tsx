@@ -36,7 +36,14 @@ vi.mock("react-native-reanimated", () => ({
   withTiming: (value: unknown) => value,
 }));
 
+// The press area draws nothing and has its own layout check.
+vi.mock("@/components/ui/touch-area", () => ({ TouchArea: () => null }));
+
 vi.mock("react-native", () => ({
+  Dimensions: {
+    get: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),
+    addEventListener: () => ({ remove: () => {} }),
+  },
   Platform: {
     select: (values: Record<string, unknown>) => values.web ?? values.default,
   },
@@ -86,11 +93,7 @@ vi.mock("react-native-unistyles", () => ({
     ) =>
     (props: Record<string, unknown>) =>
       React.createElement(Component, { ...props, ...mapping?.(theme) }),
-}));
-
-vi.mock("@/hooks/use-touch-targets", () => ({
-  TOUCH_TARGET: 48,
-  useTouchTargets: () => false,
+  useUnistyles: () => ({ theme, rt: { breakpoint: "md" } }),
 }));
 
 describe("Switch", () => {

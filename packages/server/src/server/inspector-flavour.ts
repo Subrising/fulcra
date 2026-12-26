@@ -1,11 +1,8 @@
-// A packaged daemon must not open a Node inspector on SIGUSR1: any process of the same user could then run code
-// inside the daemon (FU-79). The one switch is this constant. It is compiled in and has no run-time input: no
-// environment variable, no file, no argument. A release build keeps it false. The gate build
-// (scripts/build-gate-flavour.mjs) rewrites this one line in the built output, so the hang and restart gates can
-// block a worker through the inspector. That is the only difference between the two builds.
-export const GATE_FLAVOUR = false;
+// FULCRA(security): a daemon process must not open a Node inspector on SIGUSR1: any process of the
+// same user could then run code inside the daemon. Fixed in the code, as in 0.2.48: no environment
+// variable, file or argument turns it off.
 
-/** Node flags every packaged daemon process starts with. */
+/** Node flags that the supervisor and the daemon worker start with. */
 export function packagedInspectorFlags(): string[] {
-  return GATE_FLAVOUR ? [] : ["--disable-sigusr1"];
+  return ["--disable-sigusr1"];
 }

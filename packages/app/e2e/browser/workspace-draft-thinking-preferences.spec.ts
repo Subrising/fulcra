@@ -19,9 +19,14 @@ async function openNewAgentTab(page: Page): Promise<void> {
   await waitForDraftComposer(page);
 }
 
-async function chooseDraftControl(page: Page, query: string, choice: string): Promise<void> {
+async function chooseDraftControl(
+  page: Page,
+  query: string,
+  choice: string,
+  sublist?: "Switch model" | "Apply profile",
+): Promise<void> {
   await openCommandCenter(page);
-  await chooseCommandCenterAgentControl({ page, query, choice });
+  await chooseCommandCenterAgentControl({ page, sublist, query, choice });
 }
 
 async function expectThinkingSelected(page: Page, label: string): Promise<void> {
@@ -76,8 +81,6 @@ async function seedLegacyModelPreference(page: Page): Promise<void> {
           ...(preferences.providerPreferences as Record<string, unknown> | undefined),
           mock: {
             model: "legacy-five-minute-stream",
-            modelChosenByUser: true,
-            thinkingChosenByModel: { "legacy-five-minute-stream": true },
             thinkingByModel: { "legacy-five-minute-stream": "medium" },
           },
         },
@@ -100,20 +103,22 @@ test.describe("Workspace draft thinking preferences", () => {
       await chooseDraftControl(
         page,
         "five minute stream",
-        "Model › Mock Load Test › Five minute stream",
+        "Mock Load Test › Five minute stream",
+        "Switch model",
       );
       await chooseDraftControl(page, "medium", "Thinking › Medium");
       await expectThinkingSelected(page, "Medium");
-      await expect.poll(() => readRememberedThinking(page, "five-minute-stream")).toBe("medium");
       await chooseDraftControl(
         page,
         "ten second stream",
-        "Model › Mock Load Test › Ten second stream",
+        "Mock Load Test › Ten second stream",
+        "Switch model",
       );
       await chooseDraftControl(
         page,
         "five minute stream",
-        "Model › Mock Load Test › Five minute stream",
+        "Mock Load Test › Five minute stream",
+        "Switch model",
       );
       await expectThinkingSelected(page, "Medium");
       await submitDraftAgent(page, "Remember medium thinking for this model");
@@ -123,7 +128,8 @@ test.describe("Workspace draft thinking preferences", () => {
       await chooseDraftControl(
         page,
         "ten second stream",
-        "Model › Mock Load Test › Ten second stream",
+        "Mock Load Test › Ten second stream",
+        "Switch model",
       );
       await submitDraftAgent(page, "Hello from the other model");
 
@@ -133,7 +139,8 @@ test.describe("Workspace draft thinking preferences", () => {
       await chooseDraftControl(
         page,
         "five minute stream",
-        "Model › Mock Load Test › Five minute stream",
+        "Mock Load Test › Five minute stream",
+        "Switch model",
       );
 
       await expectThinkingSelected(page, "Medium");
@@ -153,7 +160,8 @@ test.describe("Workspace draft thinking preferences", () => {
       await chooseDraftControl(
         page,
         "five minute stream",
-        "Model › Mock Load Test › Five minute stream",
+        "Mock Load Test › Five minute stream",
+        "Switch model",
       );
       await chooseDraftControl(page, "approval test", "Mode › Approval test");
       await expectModeSelected(page, "Approval test");

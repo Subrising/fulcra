@@ -3,9 +3,9 @@ import type { ProviderRefreshContext } from "./agent-sdk-types.js";
 interface RunProviderRefreshOptions<T> {
   label: string;
   timeoutMs: number;
+  /** Aborts the refresh before its deadline, such as at daemon shutdown. */
+  signal?: AbortSignal;
   operation: (context: ProviderRefreshContext) => Promise<T>;
-  /** A bounded caller must retain this flight until the underlying operation cleans up. */
-  onPendingCleanup?: (cleanup: Promise<void>) => void;
 }
 
 export function runProviderRefreshActivity<T>(
@@ -61,34 +61,27 @@ export async function runProviderRefreshWithDeadline<T>(
     },
   };
 
-  // Observe late rejection even when a bounded caller has already returned its timeout.
-  const operation = Promise.resolve().then(() => options.operation(context));
-  const cleanup = operation.then(
-    () => undefined,
-    () => undefined,
-  );
-  let rejectTimeout: (error: Error) => void = () => {};
-  const deadline = new Promise<never>((_resolve, reject) => {
-    rejectTimeout = reject;
-  });
   const timer = setTimeout(() => {
     const pending = Array.from(activityCounts.keys());
     const suffix = pending.length > 0 ? `; pending: ${pending.join(", ")}` : "";
     timeoutError = new Error(
       `Timed out refreshing ${options.label} after ${options.timeoutMs}ms${suffix}`,
     );
-    options.onPendingCleanup?.(cleanup);
     controller.abort(timeoutError);
-    if (options.onPendingCleanup) rejectTimeout(timeoutError);
   }, options.timeoutMs);
+  const outer = options.signal;
+  const abortFromOuter = () => controller.abort(outer?.reason);
+  if (outer?.aborted) abortFromOuter();
+  outer?.addEventListener("abort", abortFromOuter, { once: true });
 
   try {
-    const result = await Promise.race([operation, deadline]);
+    const result = await options.operation(context);
     if (timeoutError) throw timeoutError;
     return result;
   } catch (error) {
     throw timeoutError ?? error;
   } finally {
     clearTimeout(timer);
+    outer?.removeEventListener("abort", abortFromOuter);
   }
 }

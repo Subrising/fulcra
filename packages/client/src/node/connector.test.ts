@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { createServer } from "node:http";
+import { Agent, createServer } from "node:http";
+import { Socket } from "node:net";
 import { afterEach, expect, test } from "vitest";
 import { WebSocketServer, WebSocket } from "ws";
 import { createHostTransportFactory, HostTransportBudget } from "./index.js";
@@ -32,6 +33,14 @@ test("connector retains per-attempt headers and WebSocket subprotocols", async (
   const [socket, request] = (await connected) as [WebSocket, import("node:http").IncomingMessage];
   expect(request.headers.authorization).toBe("Bearer example");
   expect(socket.protocol).toBe("paseo-test");
+});
+test("connector reports a loopback daemon connection as local", async () => {
+  const server = await endpoint();
+  const connected = once(server.wss, "connection");
+  const transport = createHostTransportFactory(server.url)({ url: server.url });
+  cleanup.push(async () => transport.close());
+  await connected;
+  expect(transport.local).toBe(true);
 });
 test("a slow consumer cannot exceed the shared byte budget and close releases reserved bytes", async () => {
   const server = await endpoint();
@@ -76,24 +85,12 @@ test("direct connector preserves 25 MiB binary frames in both directions", async
   await sending;
 });
 
-// FULCRA(FU-657): Fulcra accepts only v3 pairing offers and keeps the v3 relay channel, so the
-// daemon side of these tests is the v3 channel and the relay URI carries a v3 offer.
 import {
   createDaemonChannel,
   generateKeyPair,
   exportPublicKey,
   type Transport,
-} from "../relay-v3/index.js";
-function v3RelayUri(port: string, serverId: string, key: string, extra = ""): string {
-  const query = new URLSearchParams({
-    key,
-    v: "3",
-    pairingId: "A".repeat(22),
-    pairingSecret: "B".repeat(43),
-    pairingExpiresAt: "2099-01-01T00:00:00.000Z",
-  });
-  return `relay://127.0.0.1:${port}/${serverId}?${query.toString()}${extra}`;
-}
+} from "@getpaseo/relay/e2ee";
 test("encrypted connector rejects overload synchronously and preserves the physical link for sibling traffic", async () => {
   const server = await endpoint();
   const keys = generateKeyPair();
@@ -118,21 +115,16 @@ test("encrypted connector rejects overload synchronously and preserves the physi
         isBinary,
       });
     });
-    ready = createDaemonChannel(
-      wire,
-      keys,
-      {
-        onmessage: (data) => {
-          received.push(data);
-        },
+    ready = createDaemonChannel(wire, keys, {
+      onmessage: (data) => {
+        received.push(data);
       },
-      "srv_slow",
-    );
+    });
   });
   const port = new URL(server.url).port;
   const budget = new HostTransportBudget(4 * 1024 * 1024);
   const transport = createHostTransportFactory(
-    v3RelayUri(port, "srv_slow", exportPublicKey(keys.publicKey)),
+    `relay://127.0.0.1:${port}/srv_slow?key=${encodeURIComponent(exportPublicKey(keys.publicKey))}`,
     budget,
   )({ url: server.url });
   cleanup.push(async () => transport.close());
@@ -177,13 +169,11 @@ test("encrypted connector rejects overload synchronously and preserves the physi
   expect(server.wss.clients.size).toBe(1);
 });
 
-// FULCRA(FU-657): upstream latches a negotiated "protected" mode, which the Fulcra v3 channel never
-// negotiates. The same refusal is kept at its source: an offer that pins protected security makes
-// the connector refuse the v3 channel before any hello, and no frame reaches the daemon.
+import { openDaemonSecureChannel } from "@getpaseo/relay/e2ee";
 test("encrypted connector refuses legacy endpoint security on a later attempt once protected was negotiated", async () => {
   const server = await endpoint();
   const keys = generateKeyPair();
-  const daemonReceived: unknown[] = [];
+  const legacyReceived: unknown[] = [];
   let connections = 0;
   server.wss.on("connection", (socket) => {
     connections += 1;
@@ -195,7 +185,6 @@ test("encrypted connector refuses legacy endpoint security on a later attempt on
       onerror: null,
     };
     socket.on("message", (data, isBinary) => {
-      daemonReceived.push(data);
       const bytes = Buffer.from(data as Buffer);
       wire.onmessage?.({
         data: isBinary
@@ -205,23 +194,183 @@ test("encrypted connector refuses legacy endpoint security on a later attempt on
       });
     });
     socket.on("close", (code, reason) => wire.onclose?.(code, reason.toString()));
-    void createDaemonChannel(wire, keys, {}, "srv_latch").catch(() => {});
+    if (connections === 1) {
+      void openDaemonSecureChannel(wire, { daemonKeyPair: keys }).catch(() => {});
+    } else {
+      // The daemon behind the relay now only speaks the legacy construction.
+      void createDaemonChannel(wire, keys, {
+        onmessage: (data) => legacyReceived.push(data),
+      }).catch(() => {});
+    }
   });
   const port = new URL(server.url).port;
   const factory = createHostTransportFactory(
-    v3RelayUri(port, "srv_latch", exportPublicKey(keys.publicKey), "&security=protected"),
+    `relay://127.0.0.1:${port}/srv_latch?key=${encodeURIComponent(exportPublicKey(keys.publicKey))}`,
   );
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const transport = factory({ url: server.url });
-    cleanup.push(async () => transport.close());
-    let opened = false;
-    transport.onOpen(() => {
-      opened = true;
+  const first = factory({ url: server.url });
+  cleanup.push(async () => first.close());
+  await new Promise<void>((resolve) => first.onOpen(resolve));
+  first.close();
+
+  const second = factory({ url: server.url });
+  cleanup.push(async () => second.close());
+  let opened = false;
+  second.onOpen(() => {
+    opened = true;
+  });
+  const closed = await new Promise<unknown>((resolve) => second.onClose(resolve));
+  expect(closed).toMatchObject({ code: 4002, reason: expect.stringContaining("legacy") });
+  expect(opened).toBe(false);
+  expect(legacyReceived).toEqual([]);
+});
+
+/** An origin daemon that admits one client, opens host routes, and echoes route text frames. */
+async function fakeOriginDaemon() {
+  const server = await endpoint();
+  const hellos: { auth?: unknown }[] = [];
+  const routedServerIds: string[] = [];
+  const routedFrames: string[] = [];
+  const sockets: WebSocket[] = [];
+  const send = (socket: WebSocket, message: unknown) =>
+    socket.send(JSON.stringify({ type: "session", message }));
+  server.wss.on("connection", (socket) => {
+    sockets.push(socket);
+    socket.on("message", (raw, binary) => {
+      if (binary) return;
+      const frame = JSON.parse(raw.toString("utf8"));
+      if (frame.type === "hello") {
+        hellos.push(frame);
+        send(socket, {
+          type: "status",
+          payload: {
+            status: "server_info",
+            serverId: "srv-origin",
+            hostname: "origin",
+            version: "0.18.3",
+            features: { connectedHosts: true },
+          },
+        });
+        return;
+      }
+      const message = frame.type === "session" ? frame.message : null;
+      if (message?.type === "hosts.route.open.request") {
+        routedServerIds.push(message.serverId);
+        send(socket, {
+          type: "hosts.route.open.response",
+          payload: { requestId: message.requestId, routeId: "route-1" },
+        });
+      }
+      if (message?.type === "hosts.route.frame.request") {
+        routedFrames.push(message.data);
+        send(socket, {
+          type: "hosts.route.frame",
+          payload: { subscriptionId: message.routeId, data: `echo:${message.data}`, binary: false },
+        });
+      }
     });
-    await new Promise<unknown>((resolve) => transport.onClose(resolve));
-    expect(opened).toBe(false);
+  });
+  return {
+    listen: new URL(server.url).host,
+    hellos,
+    routedServerIds,
+    routedFrames,
+    live: () => sockets.filter((socket) => socket.readyState === WebSocket.OPEN).length,
+  };
+}
+
+test.each([["the origin password", { kind: "password", password: "origin-secret" }]])(
+  "a routed spec opens a host channel through its origin authenticated with %s, and closing it releases the origin session",
+  async (_name, auth) => {
+    const origin = await fakeOriginDaemon();
+    const transport = createHostTransportFactory({
+      via: `tcp://${origin.listen}`,
+      serverId: "srv-destination",
+      originPassword: "origin-secret",
+    })({ url: "ws://host-connector/ws" });
+    cleanup.push(async () => transport.close());
+    const received: unknown[] = [];
+    transport.onMessage((data) => received.push(data));
+    const closed = new Promise<void>((resolve) => transport.onClose(() => resolve()));
+    await new Promise<void>((resolve) => transport.onOpen(resolve));
+
+    expect(origin.hellos).toMatchObject([{ auth }]);
+    expect(origin.routedServerIds).toEqual(["srv-destination"]);
+    await transport.send("tunnel_hello");
+    await expect.poll(() => received).toEqual(["echo:tunnel_hello"]);
+    expect(origin.routedFrames).toEqual(["tunnel_hello"]);
+
+    transport.close();
+    await closed;
+    await expect.poll(() => origin.live()).toBe(0);
+  },
+);
+
+test("a routed spec whose origin is unreachable reports an error and closes", async () => {
+  const server = await endpoint();
+  const listen = new URL(server.url).host;
+  await new Promise<void>((resolve) => server.wss.close(() => resolve()));
+  for (const close of cleanup.splice(0).toReversed()) await close();
+  const transport = createHostTransportFactory(
+    { via: listen, serverId: "srv-destination" },
+    undefined,
+    {
+      connectTimeoutMs: 2_000,
+    },
+  )({ url: "ws://host-connector/ws" });
+  const errors: unknown[] = [];
+  transport.onError((error) => errors.push(error));
+  await new Promise<void>((resolve) => transport.onClose(() => resolve()));
+  expect(errors).toHaveLength(1);
+  expect(() => transport.send("x")).toThrow("Host transport is unavailable");
+});
+
+test("a connect that fails synchronously from a timer reports an error and closes instead of crashing", async () => {
+  // macOS fails connect() at once for a host it already knows is down (EHOSTDOWN, EHOSTUNREACH).
+  // Node then emits the socket error from the nextTick queue, ahead of promise callbacks.
+  class HostDownAgent extends Agent {
+    override createConnection(): Socket {
+      const socket = new Socket();
+      process.nextTick(() =>
+        socket.destroy(Object.assign(new Error("connect EHOSTDOWN"), { code: "EHOSTDOWN" })),
+      );
+      return socket;
+    }
   }
-  expect(connections).toBeGreaterThan(0);
-  expect(daemonReceived).toEqual([]);
+  const factory = createHostTransportFactory("127.0.0.1:9", undefined, {
+    webSocketAgent: () => new HostDownAgent(),
+  });
+  const errors: unknown[] = [];
+  const closed = new Promise<void>((resolve) => {
+    // A reconnect starts its attempt from a timer callback, not from a promise callback.
+    setTimeout(() => {
+      const transport = factory({ url: "ws://127.0.0.1:9/ws" });
+      transport.onError((error) => errors.push(error));
+      transport.onClose(() => resolve());
+    }, 0);
+  });
+  await closed;
+  expect(errors).toHaveLength(1);
+});
+
+test("dials IPC directly even when the path contains spaces", async () => {
+  const path =
+    process.platform === "win32"
+      ? `\\\\.\\pipe\\paseo-test-${process.pid}`
+      : `/tmp/paseo test-${process.pid}.sock`;
+  const server = createServer();
+  const wss = new WebSocketServer({ server, path: "/ws" });
+  server.listen(path);
+  await once(server, "listening");
+  const connected = once(wss, "connection");
+  const transport = createHostTransportFactory(path)({ url: "ws://host-connector/ws" });
+  cleanup.push(async () => {
+    transport.close();
+    for (const socket of wss.clients) socket.terminate();
+    wss.close();
+    server.close();
+  });
+  const [, request] = await connected;
+  expect(request.headers.authorization).toBeUndefined();
+  expect(request.socket.remoteAddress).toBeUndefined();
 });

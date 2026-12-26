@@ -1,6 +1,5 @@
-import { limitChildOutput } from "../../../../utils/child-output-limit.js";
-import { fork } from "node:child_process";
 import { daemonChildExecArgv } from "../../../child-exec-argv.js";
+import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { Readable } from "node:stream";
@@ -25,36 +24,10 @@ import type {
   LocalSpeechWorkerResponse,
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
-import { parsePcm16MonoWav, parsePcmRateFromFormat } from "../../audio.js";
 import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
-const DEFAULT_IDLE_TTL_MS = 30 * 60 * 1000;
-// A client that leaves a speech session open without sending anything must not pin the worker.
-const DEFAULT_SESSION_IDLE_TTL_MS = 5 * 60 * 1000;
-const MAX_STT_TIMEOUT_MS = 5 * 60 * 1000;
-export function localSttTimeout(
-  audioDurationMs: number,
-  base = DEFAULT_REQUEST_TIMEOUT_MS,
-): number {
-  return Math.min(
-    MAX_STT_TIMEOUT_MS,
-    base + 3 * (Number.isFinite(audioDurationMs) ? Math.max(0, audioDurationMs) : 0),
-  );
-}
-export function localAudioDurationMs(audio: Buffer, format: string): number {
-  try {
-    if (/audio\/(?:x-)?wav/i.test(format)) {
-      const parsed = parsePcm16MonoWav(audio);
-      return (parsed.pcm16.length / (parsed.sampleRate * 2)) * 1000;
-    }
-    if (/audio\/pcm/i.test(format))
-      return (audio.length / ((parsePcmRateFromFormat(format, 16000) ?? 16000) * 2)) * 1000;
-  } catch {
-    /* malformed audio will be refused by the worker */
-  }
-  return 0;
-}
+const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_LOCAL_SAMPLE_RATE = 16000;
 const STDERR_TAIL_MAX_CHARS = 8000;
 const USER_ERROR_STDERR_MAX_CHARS = 1000;
@@ -73,7 +46,6 @@ interface LocalSpeechWorkerProcess {
   send(message: LocalSpeechWorkerRequest, callback: (error: Error | null) => void): boolean;
   disconnect(): void;
   kill(): boolean;
-  on(event: "error", listener: (error: Error) => void): this;
   on(event: "message", listener: (message: LocalSpeechWorkerToParentMessage) => void): this;
   on(event: "close", listener: (code: number | null, signal: NodeJS.Signals | null) => void): this;
 }
@@ -92,7 +64,6 @@ interface LocalSpeechWorkerClientOptions {
   logger: pino.Logger;
   requestTimeoutMs?: number;
   idleTtlMs?: number;
-  sessionIdleTtlMs?: number;
   forkWorker?: () => LocalSpeechWorkerProcess;
 }
 
@@ -111,17 +82,16 @@ export function resolveWorkerExecArgv(moduleUrl: string = import.meta.url): stri
   );
 }
 
-export function forkLocalSpeechWorker(): LocalSpeechWorkerProcess {
+export function forkLocalSpeechWorker(forkChild: typeof fork = fork): LocalSpeechWorkerProcess {
   const env = { ...process.env };
   applySherpaLoaderEnv(env);
-  const worker = fork(fileURLToPath(resolveWorkerUrl()), [], {
+  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
     env,
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "ignore", "pipe", "ipc"],
-  });
-  limitChildOutput(worker);
-  return worker as LocalSpeechWorkerProcess;
+    windowsHide: true,
+  }) as LocalSpeechWorkerProcess;
 }
 
 function isResponse(
@@ -190,9 +160,11 @@ function buildWorkerExitMessage(params: {
           .map(formatPendingRequestForMessage)
           .join(", ")}`
       : "";
+  const crashLogs =
+    process.platform === "darwin" ? "daemon.log and macOS DiagnosticReports" : "daemon.log";
   const stderr = params.stderrTail
     ? ` Last stderr: ${truncateStart(params.stderrTail, USER_ERROR_STDERR_MAX_CHARS)}`
-    : " Check daemon.log and macOS DiagnosticReports for Fulcra Voice crash details.";
+    : ` Check ${crashLogs} for Paseo Voice crash details.`;
   return `Local speech worker exited (${formatExitStatus(params.code, params.signal)})${pending}.${stderr}`;
 }
 
@@ -201,12 +173,9 @@ export class LocalSpeechWorkerClient {
   private readonly logger: pino.Logger;
   private readonly requestTimeoutMs: number;
   private readonly idleTtlMs: number;
-  private readonly sessionIdleTtlMs: number;
-  private readonly sessionIdleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly forkWorker: () => LocalSpeechWorkerProcess;
   private readonly pendingRequests = new Map<string, PendingRequest>();
   private readonly activeSessionIds = new Set<string>();
-  private readonly sessionAudioBytes = new Map<string, number>();
   private readonly sessionEmitters = new Map<string, EventEmitter>();
   private worker: LocalSpeechWorkerProcess | null = null;
   private workerPid: number | null = null;
@@ -221,8 +190,7 @@ export class LocalSpeechWorkerClient {
     this.logger = options.logger.child({ component: "local-speech-worker-client" });
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
-    this.sessionIdleTtlMs = options.sessionIdleTtlMs ?? DEFAULT_SESSION_IDLE_TTL_MS;
-    this.forkWorker = options.forkWorker ?? forkLocalSpeechWorker;
+    this.forkWorker = options.forkWorker ?? (() => forkLocalSpeechWorker());
   }
 
   async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
@@ -250,26 +218,20 @@ export class LocalSpeechWorkerClient {
   async createSession(
     kind: LocalSpeechSessionKind,
     emitter: EventEmitter,
-    options: { silenceMs?: number } = {},
   ): Promise<{ sessionId: string; requiredSampleRate: number }> {
     const sessionId = randomUUID();
     this.activeSessionIds.add(sessionId);
-    this.sessionAudioBytes.set(sessionId, 0);
     this.sessionEmitters.set(sessionId, emitter);
-    this.touchSession(sessionId);
     try {
       const result = await this.sendRequest<LocalSpeechCreateSessionResult>({
         type: "session.create",
         config: this.config,
         sessionId,
         kind,
-        ...(options.silenceMs ? { silenceMs: options.silenceMs } : {}),
       });
       return { sessionId, requiredSampleRate: result.requiredSampleRate };
     } catch (err) {
-      this.clearSessionIdleTimer(sessionId);
       this.activeSessionIds.delete(sessionId);
-      this.sessionAudioBytes.delete(sessionId);
       this.sessionEmitters.delete(sessionId);
       this.scheduleIdleShutdownIfReady();
       throw err;
@@ -277,11 +239,6 @@ export class LocalSpeechWorkerClient {
   }
 
   appendSessionAudio(sessionId: string, audio: Buffer): void {
-    this.touchSession(sessionId);
-    this.sessionAudioBytes.set(
-      sessionId,
-      (this.sessionAudioBytes.get(sessionId) ?? 0) + audio.length,
-    );
     void this.sendRequest({
       type: "session.append",
       sessionId,
@@ -292,39 +249,31 @@ export class LocalSpeechWorkerClient {
   }
 
   commitSession(sessionId: string): void {
-    this.touchSession(sessionId);
     void this.sendRequest({ type: "session.commit", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   clearSession(sessionId: string): void {
-    this.touchSession(sessionId);
-    this.sessionAudioBytes.set(sessionId, 0);
     void this.sendRequest({ type: "session.clear", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   flushSession(sessionId: string): void {
-    this.touchSession(sessionId);
     void this.sendRequest({ type: "session.flush", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   resetSession(sessionId: string): void {
-    this.touchSession(sessionId);
-    this.sessionAudioBytes.set(sessionId, 0);
     void this.sendRequest({ type: "session.reset", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
 
   closeSession(sessionId: string): void {
-    this.clearSessionIdleTimer(sessionId);
     this.activeSessionIds.delete(sessionId);
-    this.sessionAudioBytes.delete(sessionId);
     this.sessionEmitters.delete(sessionId);
     void this.sendRequest({ type: "session.close", sessionId }).catch(() => {
       // Closing is best-effort; the parent already dropped the session.
@@ -334,11 +283,8 @@ export class LocalSpeechWorkerClient {
 
   shutdown(): void {
     this.clearIdleTimer();
-    for (const timer of this.sessionIdleTimers.values()) clearTimeout(timer);
-    this.sessionIdleTimers.clear();
     this.rejectAllPending(new Error("Local speech worker shut down"));
     this.activeSessionIds.clear();
-    this.sessionAudioBytes.clear();
     this.sessionEmitters.clear();
     const worker = this.worker;
     this.worker = null;
@@ -363,18 +309,6 @@ export class LocalSpeechWorkerClient {
     const requestId = randomUUID();
     const message = { ...input, requestId } as LocalSpeechWorkerRequest;
     const requestSummary = summarizeWorkerRequest(message);
-    let audioDurationMs = 0;
-    if ("sessionId" in input) {
-      audioDurationMs =
-        ((this.sessionAudioBytes.get(input.sessionId) ?? 0) / (DEFAULT_LOCAL_SAMPLE_RATE * 2)) *
-        1000;
-    } else if (input.type === "stt.transcribe") {
-      audioDurationMs = localAudioDurationMs(workerBytesToBuffer(input.audio), input.format);
-    }
-    const requestTimeout =
-      input.type === "stt.transcribe" || ["session.flush", "session.commit"].includes(input.type)
-        ? localSttTimeout(audioDurationMs, this.requestTimeoutMs)
-        : this.requestTimeoutMs;
     this.inFlightRequests++;
     this.clearIdleTimer();
 
@@ -384,7 +318,7 @@ export class LocalSpeechWorkerClient {
         this.inFlightRequests = Math.max(0, this.inFlightRequests - 1);
         this.scheduleIdleShutdownIfReady();
         reject(new Error(`Local speech worker request timed out: ${input.type}`));
-      }, requestTimeout);
+      }, this.requestTimeoutMs);
       this.pendingRequests.set(requestId, {
         resolve: (value) => resolve(value as T),
         reject,
@@ -431,9 +365,6 @@ export class LocalSpeechWorkerClient {
       "Local speech worker spawned",
     );
     worker.stderr?.on("data", (chunk: Buffer | string) => this.handleWorkerStderr(chunk));
-    worker.on("error", (error) => {
-      if (this.worker === worker) this.stderrTail = error.message;
-    });
     worker.on("message", (message) => this.handleWorkerMessage(message));
     worker.on("close", (code, signal) => this.handleWorkerExit(worker, code, signal));
     return worker;
@@ -638,24 +569,6 @@ export class LocalSpeechWorkerClient {
     );
   }
 
-  private touchSession(sessionId: string): void {
-    if (!this.activeSessionIds.has(sessionId)) return;
-    this.clearSessionIdleTimer(sessionId);
-    const timer = setTimeout(() => {
-      this.sessionIdleTimers.delete(sessionId);
-      this.logger.warn({ sessionId }, "Closing idle local speech session");
-      this.closeSession(sessionId);
-    }, this.sessionIdleTtlMs);
-    timer.unref?.();
-    this.sessionIdleTimers.set(sessionId, timer);
-  }
-
-  private clearSessionIdleTimer(sessionId: string): void {
-    const timer = this.sessionIdleTimers.get(sessionId);
-    if (timer) clearTimeout(timer);
-    this.sessionIdleTimers.delete(sessionId);
-  }
-
   private scheduleIdleShutdownIfReady(): void {
     if (!this.worker || this.inFlightRequests > 0 || this.activeSessionIds.size > 0) {
       return;
@@ -706,8 +619,8 @@ export class WorkerBackedTurnDetectionProvider implements TurnDetectionProvider 
 
   constructor(private readonly client: LocalSpeechWorkerClient) {}
 
-  createSession(params: { logger: pino.Logger; silenceMs?: number }): TurnDetectionSession {
-    return new WorkerBackedTurnDetectionSession(this.client, params.silenceMs);
+  createSession(_params: { logger: pino.Logger }): TurnDetectionSession {
+    return new WorkerBackedTurnDetectionSession(this.client);
   }
 }
 
@@ -785,10 +698,7 @@ class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetec
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
 
-  constructor(
-    private readonly client: LocalSpeechWorkerClient,
-    private readonly silenceMs?: number,
-  ) {
+  constructor(private readonly client: LocalSpeechWorkerClient) {
     super();
   }
 
@@ -804,7 +714,7 @@ class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetec
 
   private async connectRemoteSession(): Promise<void> {
     try {
-      const result = await this.client.createSession("vad", this, { silenceMs: this.silenceMs });
+      const result = await this.client.createSession("vad", this);
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
     } finally {

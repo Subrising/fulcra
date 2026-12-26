@@ -1,7 +1,7 @@
 import { Asset } from "expo-asset";
 import { getDesktopHost } from "@/desktop/host";
 import { parseNotificationOpenTarget, WEB_NOTIFICATION_CLICK_EVENT } from "@/notification-open";
-import { getIsElectron, isNative } from "@/constants/platform";
+import { isNative } from "@/constants/platform";
 
 interface OsNotificationPayload {
   title: string;
@@ -129,7 +129,7 @@ function dispatchWebNotificationClick(detail: WebNotificationClickDetail): boole
       cancelable: true,
     },
   );
-  return !dispatch(event);
+  return !dispatch.call(globalThis, event);
 }
 
 function attachWebClickHandler(
@@ -137,20 +137,15 @@ function attachWebClickHandler(
   data: Record<string, unknown> | undefined,
 ): void {
   notification.addEventListener("click", () => {
-    dispatchWebNotificationClick({ data });
+    globalThis.focus?.();
+    if (hasNotificationClickTarget(data)) {
+      dispatchWebNotificationClick({ data });
+    }
   });
 }
 
 export async function sendOsNotification(payload: OsNotificationPayload): Promise<boolean> {
-  // Agent attention belongs to the desktop; other generic web notifications keep their routing.
-  if (
-    typeof payload.data?.agentId === "string" &&
-    typeof payload.data?.reason === "string" &&
-    !getIsElectron()
-  ) {
-    return false;
-  }
-  // Native clients display attention in the app, without OS alerts.
+  // Mobile/native notifications should be remote push only.
   if (isNative) {
     return false;
   }
@@ -169,9 +164,7 @@ export async function sendOsNotification(payload: OsNotificationPayload): Promis
         data: payload.data,
         icon: getWebNotificationIconUrl(),
       }) as WebNotificationInstance;
-      if (hasNotificationClickTarget(payload.data)) {
-        attachWebClickHandler(notification, payload.data);
-      }
+      attachWebClickHandler(notification, payload.data);
       return true;
     }
   }

@@ -9,6 +9,8 @@ import {
 import {
   clearWorkspaceArchivePending,
   markWorkspaceArchivePending,
+  markWorkspaceArchiveUndoPending,
+  settleWorkspaceArchiveIntent,
 } from "@/contexts/session-workspace-upserts";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { WorkspaceDirectoryReplica } from "./workspace-replica";
@@ -58,6 +60,58 @@ it("commits workspace and project-parent state with filtered removals", () => {
   const session = useSessionStore.getState().sessions[serverId];
   expect(Array.from(session?.workspaces.keys() ?? [])).toEqual(["kept"]);
   expect(Array.from(session?.projects.keys() ?? [])).toEqual(["empty"]);
+  store.clearSession(serverId);
+});
+
+it("keeps a workspace with no project through project updates and removals", () => {
+  const serverId = "no-project-replica";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+  const scratch = normalizeWorkspaceDescriptor({
+    ...workspace("scratch"),
+    projectId: null,
+    projectDisplayName: null,
+    projectRootPath: null,
+    projectKind: null,
+    workspaceDirectory: "/managed/scratch",
+  });
+  const owned = normalizeWorkspaceDescriptor(workspace("owned", "paseo"));
+  const paseo = normalizeProjectDescriptor({
+    projectId: "paseo",
+    projectDisplayName: "Paseo",
+    projectRootPath: "/repo/paseo",
+    projectKind: "git",
+  });
+
+  replica.commitSnapshot(
+    {
+      workspaces: new Map([
+        [scratch.id, scratch],
+        [owned.id, owned],
+      ]),
+      projects: new Map([[paseo.projectId, paseo]]),
+    },
+    [
+      {
+        kind: "upsert",
+        project: {
+          projectId: "paseo",
+          projectDisplayName: "Renamed",
+          projectRootPath: "/repo/paseo",
+          projectKind: "git",
+        },
+      },
+      { kind: "remove", projectId: "paseo" },
+    ],
+  );
+
+  const session = useSessionStore.getState().sessions[serverId];
+  expect(Array.from(session?.workspaces.keys() ?? [])).toEqual(["scratch"]);
+  expect(session?.workspaces.get("scratch")).toMatchObject({
+    projectId: null,
+    projectDisplayName: null,
+  });
   store.clearSession(serverId);
 });
 
@@ -232,80 +286,6 @@ it("does not restore a targeted cached workspace while its archive is pending", 
   }
 });
 
-it("pin hydration retains opaque host identities and a buffered unpin wins its older snapshot", () => {
-  const store = useSessionStore.getState();
-  const serverIds = ["pin-mini", "pin-book"];
-  for (const serverId of serverIds)
-    store.initializeSession(serverId, null as unknown as DaemonClient);
-  try {
-    const mini = new WorkspaceDirectoryReplica(serverIds[0]);
-    const book = new WorkspaceDirectoryReplica(serverIds[1]);
-    const cached = normalizeWorkspaceDescriptor({
-      ...workspace("same-id"),
-      pinnedAt: "2026-10-01T00:00:00.000Z",
-    });
-    mini.commitCached({ workspaces: new Map([[cached.id, cached]]), projects: new Map() });
-    book.commitCached({ workspaces: new Map([[cached.id, cached]]), projects: new Map() });
-    mini.commitSnapshot({ workspaces: new Map([[cached.id, cached]]), projects: new Map() }, [
-      { kind: "upsert", workspace: { ...workspace("same-id"), pinnedAt: null } },
-    ]);
-    expect(
-      useSessionStore.getState().sessions[serverIds[0]]?.workspaces.get("same-id")?.pinnedAt,
-    ).toBeNull();
-    expect(
-      useSessionStore.getState().sessions[serverIds[1]]?.workspaces.get("same-id")?.pinnedAt,
-    ).toBe(cached.pinnedAt);
-    mini.commitCached({ workspaces: new Map([[cached.id, cached]]), projects: new Map() });
-    expect(
-      useSessionStore.getState().sessions[serverIds[0]]?.workspaces.get("same-id")?.pinnedAt,
-    ).toBeNull();
-    book.commitSnapshot({ workspaces: new Map([[cached.id, cached]]), projects: new Map() }, []);
-    expect(
-      useSessionStore.getState().sessions[serverIds[1]]?.workspaces.get("same-id"),
-    ).toMatchObject({ id: "same-id", pinnedAt: cached.pinnedAt, projectId: "project" });
-  } finally {
-    for (const serverId of serverIds) store.clearSession(serverId);
-  }
-});
-it("pin deltas publish new store maps without mutating the prior sidebar snapshot", () => {
-  const serverId = "pin-subscription";
-  const store = useSessionStore.getState();
-  store.initializeSession(serverId, null as unknown as DaemonClient);
-  try {
-    const replica = new WorkspaceDirectoryReplica(serverId);
-    replica.commitSnapshot(
-      {
-        workspaces: new Map([
-          ["same-id", normalizeWorkspaceDescriptor({ ...workspace("same-id"), pinnedAt: null })],
-        ]),
-        projects: new Map(),
-      },
-      [],
-    );
-    const previous = useSessionStore.getState().sessions[serverId]!.workspaces;
-    let notifications = 0;
-    const unsubscribe = useSessionStore.subscribe((state, before) => {
-      if (state.sessions[serverId]?.workspaces !== before.sessions[serverId]?.workspaces)
-        notifications++;
-    });
-    try {
-      replica.applyDelta({
-        kind: "upsert",
-        workspace: { ...workspace("same-id"), pinnedAt: "2026-10-03T00:00:00.000Z" },
-      });
-      expect(notifications).toBe(1);
-      expect(previous.get("same-id")?.pinnedAt).toBeNull();
-      expect(
-        useSessionStore.getState().sessions[serverId]!.workspaces.get("same-id")?.pinnedAt,
-      ).toBe("2026-10-03T00:00:00.000Z");
-    } finally {
-      unsubscribe();
-    }
-  } finally {
-    store.clearSession(serverId);
-  }
-});
-
 it("setup metadata from directory snapshots and transitions resets failure surfacing without details", () => {
   const serverId = "setup-metadata";
   useSessionStore.getState().initializeSession(serverId, null as unknown as DaemonClient);
@@ -449,6 +429,56 @@ it("restores a missing workspace after an archive failure without replacing a li
     );
   } finally {
     clearWorkspaceArchivePending({ serverId, workspaceId: initial.id });
+    store.clearSession(serverId);
+  }
+});
+
+it("keeps a workspace whose archive is being undone when the host reports its removal", () => {
+  const serverId = "workspace-archive-undo";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+  const restored = normalizeWorkspaceDescriptor(workspace("restored"));
+
+  const undo = markWorkspaceArchiveUndoPending({ serverId, workspaceId: restored.id });
+  try {
+    replica.acceptWorkspaces([restored]);
+
+    expect(replica.applyDelta({ kind: "remove", id: restored.id })).toEqual([]);
+    expect(useSessionStore.getState().sessions[serverId]?.workspaces.has(restored.id)).toBe(true);
+
+    settleWorkspaceArchiveIntent(undo);
+    replica.applyDelta({ kind: "remove", id: restored.id });
+    expect(useSessionStore.getState().sessions[serverId]?.workspaces.has(restored.id)).toBe(false);
+  } finally {
+    settleWorkspaceArchiveIntent(undo);
+    store.clearSession(serverId);
+  }
+});
+
+it("keeps a workspace whose archive is being undone when a refresh snapshot omits it", () => {
+  const serverId = "workspace-archive-undo-refresh";
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, null as unknown as DaemonClient);
+  const replica = new WorkspaceDirectoryReplica(serverId);
+  const restored = normalizeWorkspaceDescriptor(workspace("restored"));
+  const other = normalizeWorkspaceDescriptor(workspace("other"));
+  const workspaceIds = () => [
+    ...(useSessionStore.getState().sessions[serverId]?.workspaces.keys() ?? []),
+  ];
+
+  const undo = markWorkspaceArchiveUndoPending({ serverId, workspaceId: restored.id });
+  try {
+    replica.acceptWorkspaces([restored]);
+
+    replica.commitSnapshot({ workspaces: new Map([[other.id, other]]), projects: new Map() }, []);
+    expect(workspaceIds().sort()).toEqual(["other", "restored"]);
+
+    settleWorkspaceArchiveIntent(undo);
+    replica.commitSnapshot({ workspaces: new Map([[other.id, other]]), projects: new Map() }, []);
+    expect(workspaceIds()).toEqual(["other"]);
+  } finally {
+    settleWorkspaceArchiveIntent(undo);
     store.clearSession(serverId);
   }
 });

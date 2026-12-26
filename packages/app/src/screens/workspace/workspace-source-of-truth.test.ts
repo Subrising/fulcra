@@ -11,7 +11,6 @@ import {
 } from "./workspace-header-source";
 import { createSidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
-import { selectSidebarConversationLabels } from "@/hooks/sidebar-conversation-labels";
 
 function createWorkspaceDescriptor(input: Partial<WorkspaceDescriptor> = {}): WorkspaceDescriptor {
   return {
@@ -35,90 +34,6 @@ function createWorkspaceDescriptor(input: Partial<WorkspaceDescriptor> = {}): Wo
 }
 
 describe("workspace source of truth consumption", () => {
-  const generatedName = "0a2a9b27-e6eb-4de9-beff-840240cbb59e";
-  function headerWithObservedConversation(
-    workspace: WorkspaceDescriptor,
-    agentServerId = "srv",
-    agentWorkspaceId = workspace.id,
-    title: string | null = "Orca leadership",
-  ) {
-    const conversation = {
-      id: "leader",
-      serverId: agentServerId,
-      workspaceId: agentWorkspaceId,
-      title,
-      createdAt: new Date(1000),
-      archivedAt: null,
-      parentAgentId: null,
-    };
-    const labels = selectSidebarConversationLabels(
-      {
-        srv: {
-          agents: new Map([[conversation.id, conversation]]),
-          workspaces: new Map([[workspace.id, workspace]]),
-        },
-      },
-      ["srv"],
-    );
-    return resolveWorkspaceHeaderRenderState({
-      workspace,
-      checkoutState: { kind: "pending" },
-      conversationLabel: labels.get(`srv:${workspace.id}`),
-    });
-  }
-
-  it("uses the sidebar conversation label for generated non-git header names", () => {
-    const workspace = createWorkspaceDescriptor({
-      projectKind: "non_git",
-      name: generatedName,
-      projectDisplayName: generatedName,
-    });
-    const before = structuredClone(workspace);
-    expect(headerWithObservedConversation(workspace)).toMatchObject({
-      kind: "ready",
-      title: "Orca leadership",
-      subtitle: "Orca leadership",
-      isSubtitleDistinct: false,
-    });
-    expect(workspace).toEqual(before);
-  });
-
-  it.each([
-    { projectKind: "non_git" as const, name: "Research", projectDisplayName: "Orca" },
-    {
-      projectKind: "non_git" as const,
-      name: "My workspace",
-      title: "My workspace",
-      projectDisplayName: "My project",
-      projectCustomName: "My project",
-    },
-  ])("keeps saved and git identity in header: $name", (input) => {
-    const workspace = createWorkspaceDescriptor(input);
-    expect(headerWithObservedConversation(workspace)).toMatchObject({
-      title: workspace.name,
-      subtitle: workspace.projectDisplayName,
-    });
-  });
-
-  it.each([
-    { host: "other-host", workspaceId: "/repo/main", title: "Foreign conversation" },
-    { host: "srv", workspaceId: "/other-workspace", title: "Other workspace" },
-    { host: "srv", workspaceId: "/repo/main", title: null },
-  ])(
-    "does not borrow missing or foreign conversation metadata: $host $workspaceId",
-    ({ host, workspaceId, title }) => {
-      const workspace = createWorkspaceDescriptor({
-        projectKind: "non_git",
-        name: generatedName,
-        projectDisplayName: generatedName,
-      });
-      expect(headerWithObservedConversation(workspace, host, workspaceId, title)).toMatchObject({
-        title: "Untitled session",
-        subtitle: "Untitled session",
-      });
-    },
-  );
-
   it("uses the same descriptor name in header and sidebar row", () => {
     const workspace = createWorkspaceDescriptor();
 
@@ -195,6 +110,30 @@ describe("workspace source of truth consumption", () => {
       isSubtitleDistinct: true,
       isGitCheckout: false,
       currentBranchName: null,
+    });
+  });
+
+  it("shows no project line for a workspace that belongs to no project", () => {
+    expect(
+      resolveWorkspaceHeaderRenderState({
+        workspace: createWorkspaceDescriptor({
+          projectId: null,
+          projectDisplayName: null,
+          projectRootPath: null,
+          projectKind: null,
+          workspaceKind: "directory",
+          workspaceDirectory: "/home/me/.paseo/workspaces/scratch",
+          name: "scratch",
+        }),
+        checkoutState: { kind: "ready", checkout: { isGit: true, currentBranch: "main" } },
+      }),
+    ).toEqual({
+      kind: "ready",
+      title: "scratch",
+      subtitle: null,
+      isSubtitleDistinct: false,
+      isGitCheckout: true,
+      currentBranchName: "main",
     });
   });
 
@@ -293,18 +232,4 @@ describe("workspace source of truth consumption", () => {
       }),
     ).toBe(false);
   });
-});
-
-it("a workspace title takes precedence over stale conversation metadata", () => {
-  expect(
-    resolveWorkspaceHeader({
-      workspace: createWorkspaceDescriptor({
-        name: "00000000-0000-4000-8000-000000000001",
-        title: "Fixture custom title",
-        projectDisplayName: "00000000-0000-4000-8000-000000000002",
-        projectCustomName: "Fixture project",
-      }),
-      conversationLabel: { workspaceName: "Old agent title", projectName: "Old project title" },
-    }),
-  ).toEqual({ title: "Fixture custom title", subtitle: "Fixture project" });
 });

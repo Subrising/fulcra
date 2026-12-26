@@ -1,18 +1,10 @@
-import {
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-  existsSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, realpathSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
+import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
 
 // Update-7 (Fulcra account pool): an account's token reaches the Claude CLI through the environment the
 // agent.session_open hook returns, never through argv. This runs the real SDK query and the real spawn wrapper against
@@ -22,7 +14,7 @@ const TOKEN = `sk-ant-oat01-${"T".repeat(48)}`;
 let dir: string | null = null;
 
 afterEach(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  if (dir) removeTempDirSync(dir);
   dir = null;
 });
 
@@ -37,7 +29,7 @@ async function waitFor(file: string, timeoutMs = 20000): Promise<void> {
 // The real SDK spawn uses a POSIX executable stub; Windows provider/env adapter coverage remains elsewhere.
 describe.runIf(process.platform !== "win32")("Claude launch credential", () => {
   test("a pooled account's token is in the CLI's environment and nowhere in its argv", async () => {
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "fulcra-claude-argv-")));
+    dir = realpathSync(createTempDirSync("fulcra-claude-argv-"));
     const argvFile = path.join(dir, "argv.json");
     const envFile = path.join(dir, "env.json");
     const stub = path.join(dir, "claude");
@@ -90,7 +82,7 @@ describe.runIf(process.platform !== "win32")("Claude launch credential", () => {
 test.runIf(process.platform === "win32")(
   "Windows cannot report a successful Claude turn through a POSIX credential stub",
   async () => {
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "claude-posix-stub-windows-")));
+    dir = realpathSync(createTempDirSync("claude-posix-stub-windows-"));
     const marker = path.join(dir, "executed");
     const stub = path.join(dir, "claude");
     writeFileSync(stub, `#!/bin/sh\ntouch '${marker}'\n`);
@@ -110,7 +102,7 @@ test.runIf(process.platform === "win32")(
 
 describe.runIf(process.platform !== "win32")("API key helper launch", () => {
   test("the real SDK passes only a helper setting and removes API keys from the CLI and tool environment", async () => {
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "fulcra-api-helper-")));
+    dir = realpathSync(createTempDirSync("fulcra-api-helper-"));
     const capture = path.join(dir, "capture.json");
     const stub = path.join(dir, "claude");
     const key = `sk-ant-api03-${"SYNTHETIC".repeat(8)}`;
@@ -201,7 +193,7 @@ for (const source of ["user", "project", "local"] as const) {
   test(`an API launch refuses a saved ${source} key before a failing helper can fall back`, async () => {
     const { assertSafeClaudeApiSettings } = await import("./api-key-settings.js");
     const { mkdirSync } = await import("node:fs");
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "api-native-settings-")));
+    dir = realpathSync(createTempDirSync("api-native-settings-"));
     const home = path.join(dir, "home");
     const cwd = path.join(dir, "project");
     mkdirSync(path.join(home, ".claude"), { recursive: true });
@@ -214,7 +206,7 @@ for (const source of ["user", "project", "local"] as const) {
     writeFileSync(
       file,
       JSON.stringify({
-        env: { ANTHROPIC_API_KEY: "sk-ant-api03-SYNTHETIC-LEGACY-ONLY" },
+        env: { ANTHROPIC_API_KEY: "fixture" },
         apiKeyHelper: "false",
       }),
     );
@@ -230,7 +222,7 @@ for (const field of ["policyHelper", "policyHelpers"] as const) {
   test(`an API launch refuses dynamic ${field} settings`, async () => {
     const { assertSafeClaudeApiSettings } = await import("./api-key-settings.js");
     const { mkdirSync } = await import("node:fs");
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "api-policy-helper-")));
+    dir = realpathSync(createTempDirSync("api-policy-helper-"));
     mkdirSync(path.join(dir, ".claude"));
     writeFileSync(
       path.join(dir, ".claude/settings.json"),

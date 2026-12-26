@@ -1,4 +1,8 @@
 import type { Logger } from "pino";
+import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentStorage } from "./agent/agent-storage.js";
+import { defaultLedgerDir, readOpenLedgerRows } from "./ledger-items.js";
+import { stat } from "node:fs/promises";
 import {
   MAIN_ASSISTANT_ROLE,
   PARENT_AGENT_ID_LABEL,
@@ -9,7 +13,7 @@ import {
 import { isArchiveLead } from "./agent/archive-policy.js";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import type { LedgerRow } from "./ledger-items.js";
-import { parseWorkerResult } from "./ledger-routing/service.js";
+import { parseWorkerResult } from "./ledger-routing/result.js";
 
 // FU-462: idle sessions that nobody needs are archived by the daemon, one at a time.
 //
@@ -139,7 +143,7 @@ export function openLedgerTextOf(rows: readonly LedgerRow[]): string {
 
 export interface AutoArchiveIdleDeps {
   logger: Logger;
-  loadedRecords: () => readonly StoredAgentRecord[];
+  loadedRecords: () => readonly StoredAgentRecord[] | Promise<readonly StoredAgentRecord[]>;
   lifecycleOf: (id: string) => string | null;
   lastMessageOf: (id: string) => string | null;
   readOpenLedgerRows: () => Promise<LedgerRow[]>;
@@ -158,7 +162,7 @@ export interface AutoArchiveIdleDeps {
  * and the next candidate is tried in the same pass. Returns the id archived, or null.
  */
 export async function runAutoArchivePass(deps: AutoArchiveIdleDeps): Promise<string | null> {
-  const records = deps.loadedRecords();
+  const records = await deps.loadedRecords();
   const refused = deps.refused ?? new Map<string, string>();
   const stamps = new Map(records.map((r) => [r.id, r.lastActivityAt ?? r.updatedAt]));
   const scheduled = (await deps.scheduledAgentIds?.()) ?? new Set<string>();
@@ -206,4 +210,114 @@ export function startAutoArchiveIdle(deps: AutoArchiveIdleDeps): () => void {
   }, CHECK_MS);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+/** Require positive worker and delivery evidence before applying the old idle policy. */
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
+export function confirmedWorker(record: StoredAgentRecord): boolean {
+  const notice = record.finishNotice;
+  return (
+    !record.internal &&
+    !isArchiveLead(record) &&
+    !record.labels[SEAT_LABEL] &&
+    !record.owner &&
+    !record.interruptedTurn &&
+    !record.resumeOnStartup &&
+    !record.archivedAt &&
+    !record.labels["fulcra.limit-resume-at"] &&
+    (!record.requiresAttention || record.attentionReason === "finished") &&
+    notice?.status === "delivered" &&
+    notice.reason === "finished" &&
+    !!notice.turnId &&
+    record.lastSettledTurnId === notice.turnId &&
+    !!notice.endedAt &&
+    (!record.lastUserMessageAt || Date.parse(record.lastUserMessageAt) <= notice.endedAt) &&
+    (record.labels[REPORTS_TO_LABEL] ?? record.labels[PARENT_AGENT_ID_LABEL]) === notice.parentId &&
+    !(record.previousFinishNotices ?? []).some(
+      (n) => n.status !== "delivered" && n.status !== "cancelled",
+    )
+  );
+}
+
+export function archiveHours(settings?: {
+  autoArchiveFinishedWorkers?: boolean;
+  autoArchiveClosedAfterHours?: number;
+}): number {
+  if (settings?.autoArchiveFinishedWorkers !== true || settings.autoArchiveClosedAfterHours === 0)
+    return 0;
+  return Math.max(
+    DEFAULT_CLOSED_AFTER_HOURS,
+    settings.autoArchiveClosedAfterHours ?? DEFAULT_CLOSED_AFTER_HOURS,
+  );
+}
+
+export function watchFinishedWorkers(input: {
+  logger: Logger;
+  manager: AgentManager;
+  storage: AgentStorage;
+  hours: number;
+  protectedIds(): Promise<Set<string>>;
+}) {
+  const { manager, storage } = input;
+  const last = new Map<string, string>();
+  const turns = new Map<string, string>();
+  const ledger = async () => {
+    const dir = defaultLedgerDir();
+    if (!(await stat(dir)).isDirectory()) throw new Error("Missing ledger directory");
+    return readOpenLedgerRows(dir, true);
+  };
+  const lifecycleOf = (id: string) => manager.getAgent(id)?.lifecycle ?? null;
+  const read = async () => {
+    const records = await storage.listActive();
+    last.clear();
+    turns.clear();
+    for (const record of records) {
+      if (!confirmedWorker(record) || Date.now() - idleSince(record) < DONE_IDLE_MS) continue;
+      const message = await manager.getLastAssistantMessage(record.id, record.lastSettledTurnId!);
+      if (message && parseWorkerResult(message)?.state === "DONE") {
+        last.set(record.id, message);
+        turns.set(record.id, record.lastSettledTurnId!);
+      }
+    }
+    return records;
+  };
+  return startAutoArchiveIdle({
+    logger: input.logger,
+    loadedRecords: read,
+    lifecycleOf,
+    lastMessageOf: (id) => last.get(id) ?? null,
+    scheduledAgentIds: input.protectedIds,
+    closedAfterHours: () => input.hours,
+    readOpenLedgerRows: ledger,
+    archive: async (candidate) => {
+      if (!last.has(candidate.id)) return "skipped";
+      return manager.archiveIdleWorker(candidate.id, candidate.lastUserMessageAt, async () => {
+        const protectedIds = await input.protectedIds();
+        const openLedgerText = openLedgerTextOf(await ledger());
+        const message = await manager.getLastAssistantMessage(
+          candidate.id,
+          turns.get(candidate.id),
+        );
+        const records = await storage.listActive();
+        const current = records.find((r) => r.id === candidate.id);
+        if (
+          !current ||
+          !confirmedWorker(current) ||
+          current.lastSettledTurnId !== turns.get(current.id) ||
+          (current.lastUserMessageAt ?? null) !== candidate.lastUserMessageAt ||
+          message !== last.get(candidate.id)
+        )
+          return false;
+        return pickAutoArchive({
+          records,
+          now: Date.now(),
+          closedAfterHours: input.hours,
+          lifecycleOf,
+          lastMessageOf: (id) => last.get(id) ?? null,
+          openLedgerText,
+          protectedIds,
+        }).some((c) => c.id === candidate.id);
+      });
+    },
+  });
 }

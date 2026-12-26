@@ -16,6 +16,7 @@ export interface FormInitialValues {
   modeId?: string | null;
   model?: string | null;
   thinkingOptionId?: string | null;
+  systemPrompt?: string | null;
 }
 
 export interface FormState {
@@ -23,6 +24,7 @@ export interface FormState {
   modeId: string;
   model: string;
   thinkingOptionId: string;
+  systemPrompt: string;
 }
 
 export interface UserModifiedFields {
@@ -30,6 +32,7 @@ export interface UserModifiedFields {
   modeId: boolean;
   model: boolean;
   thinkingOptionId: boolean;
+  systemPrompt: boolean;
 }
 
 export type ProviderModelsByProvider = Map<AgentProvider, AgentModelDefinition[] | null>;
@@ -52,6 +55,7 @@ export const INITIAL_USER_MODIFIED: UserModifiedFields = {
   modeId: false,
   model: false,
   thinkingOptionId: false,
+  systemPrompt: false,
 };
 
 export const PENDING_AGENT_FORM_RESOLUTION: AgentFormResolutionState = { status: "pending" };
@@ -102,6 +106,7 @@ export type AgentFormAction =
       modelId: string;
       modeId: string;
       thinkingOptionId: string;
+      systemPrompt: string;
       providerDef: AgentProviderDefinition | undefined;
       providerModels: AgentModelDefinition[] | null;
       providerPrefs?: ProviderPrefs | undefined;
@@ -141,7 +146,11 @@ function resolveCanonicalModelId(
 ): string {
   const normalizedModelId = normalizeSelectedModelId(modelId);
   if (!normalizedModelId || !availableModels) return normalizedModelId;
-  return findModelByReference(availableModels, normalizedModelId)?.id ?? "";
+  const model = findModelByReference(availableModels, normalizedModelId);
+  if (model) return model.id;
+  // COMPAT(default-model-id): added in v0.7.2, remove after 2026-12-06.
+  // Older drafts used "default" before providers exposed concrete model IDs.
+  return normalizedModelId === "default" ? resolveDefaultModelId(availableModels) : "";
 }
 
 export function resolveEffectiveModel(
@@ -161,15 +170,18 @@ function resolvePreferredThinkingOptionId(input: {
   const model = findModelByReference(input.availableModels, input.modelId);
   const modelReferences = model ? [model.id, ...(model.aliases ?? [])] : [input.modelId];
   for (const modelReference of modelReferences) {
-    // Only an effort the user picked for this model. A stored effort with no mark was resolved -- from
-    // the model's own default, or from an earlier stored value -- and honouring it kept a profile on the
-    // High it happened to be created with, instead of the Medium the model itself defaults to. See
-    // ProviderPreferences.thinkingChosenByModel.
-    if (input.providerPrefs?.thinkingChosenByModel?.[modelReference] !== true) continue;
     const thinkingOptionId = input.providerPrefs?.thinkingByModel?.[modelReference]?.trim();
     if (thinkingOptionId) return thinkingOptionId;
   }
   return "";
+}
+
+// COMPAT(claudeUltracodePreference): added in v0.17.0, remove after 2027-05-18.
+export function findThinkingOptionReplacement(
+  options: NonNullable<AgentModelDefinition["thinkingOptions"]>,
+  legacyId: string,
+): string | undefined {
+  return options.find((option) => option.metadata?.replacesThinkingOptionId === legacyId)?.id;
 }
 
 export function resolveThinkingOptionId(args: {
@@ -188,26 +200,22 @@ export function resolveThinkingOptionId(args: {
   ) {
     return normalizedThinkingOptionId;
   }
+  if (findThinkingOptionReplacement(thinkingOptions, normalizedThinkingOptionId)) {
+    return normalizedThinkingOptionId;
+  }
 
   return effectiveModel?.defaultThinkingOptionId ?? thinkingOptions[0]?.id ?? "";
 }
 
 const normalizeSelectedModeId = normalizeSelectedModelId;
 
-// The saved mode, but only when the user picked it. Read through this everywhere rather than off the
-// preferences directly: the marker is worth nothing if one reader forgets it, and a mode is read in four
-// places. See ProviderPreferences.modeChosenByUser.
-function chosenModeOf(providerPrefs: ProviderPrefs | undefined): string | undefined {
-  return providerPrefs?.modeChosenByUser === true ? providerPrefs.mode : undefined;
-}
-
 function resolvePreferredModeId(input: {
   initialModeId?: string | null;
   preferredModeId?: string | null;
   providerDef: AgentProviderDefinition | undefined;
 }): string {
-  // A saved mode the user CHOSE is user intent, and the caller passes only those. Provider create config
-  // validates unknown modes at submission time, so background form resolution should not erase them.
+  // Saved modes are user intent. Provider create config validates unknown modes
+  // at submission time, so background form resolution should not erase them.
   const initialModeId = normalizeSelectedModeId(input.initialModeId);
   if (initialModeId) return initialModeId;
 
@@ -239,7 +247,8 @@ export function hasFormStateChanged(prev: FormState, next: FormState): boolean {
     prev.provider !== next.provider ||
     prev.modeId !== next.modeId ||
     prev.model !== next.model ||
-    prev.thinkingOptionId !== next.thinkingOptionId
+    prev.thinkingOptionId !== next.thinkingOptionId ||
+    prev.systemPrompt !== next.systemPrompt
   );
 }
 
@@ -276,21 +285,11 @@ function resolveProvider(input: {
   userModified: boolean;
   initialValues: FormInitialValues | undefined;
   preferences: FormPreferences | null;
-  allowedProviderMap: Map<AgentProvider, AgentProviderDefinition>;
 }): AgentProvider | null {
-  const { currentProvider, userModified, initialValues, preferences, allowedProviderMap } = input;
+  const { currentProvider, userModified, initialValues, preferences } = input;
   // Discovery readiness does not change the user's saved or explicit choice.
   if (userModified) return currentProvider;
-  // With nothing explicit, remembered or already selected, take the host's first usable provider, in the
-  // host's own order, rather than leaving a fresh draft on "Select model". Model, mode and effort then
-  // follow that provider's own defaults below.
-  return (
-    initialValues?.provider ??
-    preferences?.provider ??
-    currentProvider ??
-    allowedProviderMap.keys().next().value ??
-    null
-  );
+  return initialValues?.provider ?? preferences?.provider ?? currentProvider;
 }
 
 function resolveModeId(input: {
@@ -307,10 +306,7 @@ function resolveModeId(input: {
   if (!provider) return "";
   return resolvePreferredModeId({
     initialModeId: initialValues?.modeId,
-    // Only a mode the user picked, for the reason on ProviderPreferences.modeChosenByUser: an unmarked
-    // saved "default" (Always Ask) written before the app told chosen from resolved outranked the
-    // adapter's own `auto` on every new chat, which is one third of the defect this change exists for.
-    preferredModeId: chosenModeOf(providerPrefs),
+    preferredModeId: providerPrefs?.mode,
     providerDef,
   });
 }
@@ -328,34 +324,18 @@ function resolveModelField(input: {
   if (userModified) return currentModel;
   if (!provider) return "";
   const initialModel = normalizeSelectedModelId(initialValues?.model);
-  // Only a model the user picked is a preference. A saved model with no marker was written back by a form
-  // that merely resolved one -- see ProviderPreferences.modelChosenByUser -- and treating it as intent is
-  // what pinned a profile to an older model and stopped the host's own default from ever applying.
-  const preferredModel = normalizeSelectedModelId(
-    providerPrefs?.modelChosenByUser === true ? providerPrefs.model : undefined,
-  );
-  // COMPAT(default-model-id): added in v0.7.2, remove after 2026-12-06.
-  // Older drafts used "default" before providers exposed concrete model IDs.
-  if ((initialModel || preferredModel) === "default" && availableModels?.length) {
-    return (
-      findModelByReference(availableModels, "default")?.id || resolveDefaultModelId(availableModels)
-    );
-  }
+  const preferredModel = normalizeSelectedModelId(providerPrefs?.model);
   if (initialModel) {
     return !availableModels
       ? initialModel
       : resolveCanonicalModelId(availableModels, initialModel) || initialModel;
   }
   if (preferredModel) {
-    return !availableModels
+    return !availableModels?.length
       ? preferredModel
-      : resolveCanonicalModelId(availableModels, preferredModel) || preferredModel;
+      : resolveCanonicalModelId(availableModels, preferredModel) ||
+          resolveDefaultModelId(availableModels);
   }
-  // Deliberately EMPTY rather than the host's default model id, and this is load-bearing for the defect
-  // above rather than an omission. Empty means "no model was chosen", which the composer already renders
-  // as the default model's label (resolveSelectedModelLabel) and submits as no model at all -- so the
-  // session follows whatever the host advertises, then and later. Filling in the id here would show the
-  // same label while PINNING that id into the created session, which is the behaviour being removed.
   return "";
 }
 
@@ -379,8 +359,11 @@ function resolveThinkingOption(input: {
   } = input;
   if (!provider) return "";
   if (userModified) return currentThinkingOptionId;
+  const initialModel = normalizeSelectedModelId(initialValues?.model);
+  const matchesInitialModel =
+    !initialModel || resolveCanonicalModelId(availableModels, initialModel) === modelId;
   const initialThinkingOptionId =
-    typeof initialValues?.thinkingOptionId === "string"
+    matchesInitialModel && typeof initialValues?.thinkingOptionId === "string"
       ? initialValues.thinkingOptionId.trim()
       : "";
   const preferredThinking = resolvePreferredThinkingOptionId({
@@ -408,9 +391,12 @@ export function resolveFormState(
     userModified: userModified.provider,
     initialValues,
     preferences,
-    allowedProviderMap,
   });
 
+  const providerInitialValues =
+    initialValues?.provider && initialValues.provider !== result.provider
+      ? undefined
+      : initialValues;
   const providerDef = result.provider ? allowedProviderMap.get(result.provider) : undefined;
   const providerPrefs = result.provider
     ? preferences?.providerPreferences?.[result.provider]
@@ -420,7 +406,7 @@ export function resolveFormState(
     provider: result.provider,
     userModified: userModified.modeId,
     currentModeId: result.modeId,
-    initialValues,
+    initialValues: providerInitialValues,
     providerDef,
     providerPrefs,
   });
@@ -429,7 +415,7 @@ export function resolveFormState(
     provider: result.provider,
     userModified: userModified.model,
     currentModel: result.model,
-    initialValues,
+    initialValues: providerInitialValues,
     providerPrefs,
     availableModels,
   });
@@ -439,7 +425,7 @@ export function resolveFormState(
     userModified: userModified.thinkingOptionId,
     currentThinkingOptionId: result.thinkingOptionId,
     modelId: result.model,
-    initialValues,
+    initialValues: providerInitialValues,
     providerPrefs,
     availableModels,
   });
@@ -451,6 +437,10 @@ export function resolveFormState(
       requestedThinkingOptionId: result.thinkingOptionId,
     });
   }
+
+  result.systemPrompt = userModified.systemPrompt
+    ? result.systemPrompt
+    : normalizeSelectedModelId(initialValues?.systemPrompt);
 
   return result;
 }
@@ -491,7 +481,7 @@ function pickNextModeForProvider(input: {
 }): string {
   const { providerDef, providerPrefs } = input;
   return resolvePreferredModeId({
-    preferredModeId: chosenModeOf(providerPrefs),
+    preferredModeId: providerPrefs?.mode,
     providerDef,
   });
 }
@@ -568,22 +558,22 @@ function completeResolution(
     state.form,
     action.allowedProviderMap,
   );
-  const nextState = { ...state, resolution: { status: "completed" } as const };
-  if (!hasFormStateChanged(state.form, resolved)) return nextState;
-  return { ...nextState, form: resolved };
+  const waitingForModels =
+    resolved.provider !== null && action.providerModelsByProvider.get(resolved.provider) === null;
+  const resolution = waitingForModels
+    ? PENDING_AGENT_FORM_RESOLUTION
+    : ({ status: "completed" } as const);
+  const form = hasFormStateChanged(state.form, resolved) ? resolved : state.form;
+  if (form === state.form && resolution.status === state.resolution.status) return state;
+  return { ...state, resolution, form };
 }
 
 function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) {
-  // A profile's own values win; what falls through to the saved preference falls through to a CHOSEN one
-  // only, for the reason on ProviderPreferences.modelChosenByUser / .modeChosenByUser.
-  const preferredModelId =
-    action.modelId ||
-    (action.providerPrefs?.modelChosenByUser === true ? action.providerPrefs.model : "") ||
-    "";
+  const preferredModelId = action.modelId || action.providerPrefs?.model || "";
   const normalizedModelId = resolveCanonicalModelId(action.providerModels, preferredModelId);
   const nextModelId = normalizedModelId || resolveDefaultModelId(action.providerModels);
   const availableModeIds = new Set(action.providerDef?.modes.map((mode) => mode.id) ?? []);
-  const preferredModeId = action.modeId || chosenModeOf(action.providerPrefs) || "";
+  const preferredModeId = action.modeId || action.providerPrefs?.mode || "";
   const defaultModeId = action.providerDef?.defaultModeId ?? "";
   let nextModeId = "";
   if (availableModeIds.has(preferredModeId)) {
@@ -606,16 +596,15 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
       model: nextModelId,
       modeId: nextModeId,
       thinkingOptionId: nextThinkingOptionId,
+      systemPrompt: action.systemPrompt,
     },
     userModified: {
       ...state.userModified,
       provider: true,
       model: true,
-      // nextModeId falls back to the saved preference and then the provider default, so a profile
-      // that supplies no mode would otherwise mark whatever was resolved as the user's intent --
-      // pinning a default that should stay free to change.
-      modeId: Boolean(action.modeId) || state.userModified.modeId,
+      modeId: true,
       thinkingOptionId: true,
+      systemPrompt: true,
     },
   };
 }
@@ -625,7 +614,8 @@ function sameInitialValues(left: FormInitialValues = {}, right: FormInitialValue
     left.provider === right.provider &&
     left.model === right.model &&
     left.modeId === right.modeId &&
-    left.thinkingOptionId === right.thinkingOptionId
+    left.thinkingOptionId === right.thinkingOptionId &&
+    left.systemPrompt === right.systemPrompt
   );
 }
 
@@ -695,16 +685,9 @@ export function resolveAgentForm(
           model: nextModelId,
           modeId: nextModeId,
           thinkingOptionId: nextThinkingOptionId,
+          systemPrompt: "",
         },
-        userModified: {
-          ...state.userModified,
-          provider: true,
-          model: true,
-          // pickNextModeForProviderAndModel resolves a fresh mode whenever the provider actually
-          // changed, so carrying the old flag over would persist a choice made for one provider as
-          // a choice for another.
-          ...(action.provider === state.form.provider ? {} : { modeId: false }),
-        },
+        userModified: { ...state.userModified, provider: true, model: true, systemPrompt: true },
       };
     }
 
@@ -736,8 +719,9 @@ export function resolveAgentForm(
           ...state.form,
           model: nextModelId,
           thinkingOptionId: nextThinkingOptionId,
+          systemPrompt: "",
         },
-        userModified: { ...state.userModified, model: true },
+        userModified: { ...state.userModified, model: true, systemPrompt: true },
       };
     }
 
@@ -750,6 +734,7 @@ export function resolveAgentForm(
           model: "",
           modeId: "",
           thinkingOptionId: "",
+          systemPrompt: "",
         },
         userModified: {
           ...state.userModified,
@@ -757,6 +742,7 @@ export function resolveAgentForm(
           model: true,
           modeId: true,
           thinkingOptionId: true,
+          systemPrompt: true,
         },
       };
 

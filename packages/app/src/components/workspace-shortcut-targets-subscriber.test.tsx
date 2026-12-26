@@ -15,7 +15,7 @@ import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import type { HostProfile } from "@/types/host-connection";
 import { WorkspaceShortcutTargetsSubscriber } from "./workspace-shortcut-targets-subscriber";
-import { SidebarModelProvider } from "./sidebar/sidebar-model";
+import { SidebarModelProvider } from "@/components/sidebar/workspaces/model";
 import { defaultHostAppearance } from "@/hosts/appearance";
 
 vi.hoisted(() => {
@@ -76,19 +76,6 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
   let container: HTMLElement | null = null;
 
   beforeEach(() => {
-    // These are online workspace-order fixtures. Empty connection lists otherwise
-    // make the real runtime correctly move every row into the Offline group.
-    const runtime = getHostRuntimeStore();
-    const readSnapshot = runtime.getSnapshot.bind(runtime);
-    const onlineSnapshots = new WeakMap();
-    vi.spyOn(runtime, "getSnapshot").mockImplementation((serverId) => {
-      const snapshot = readSnapshot(serverId);
-      if (!snapshot) return snapshot;
-      if (!onlineSnapshots.has(snapshot)) {
-        onlineSnapshots.set(snapshot, { ...snapshot, connectionStatus: "online" });
-      }
-      return onlineSnapshots.get(snapshot);
-    });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -127,7 +114,6 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
         root?.unmount();
       });
     }
-    vi.restoreAllMocks();
     root = null;
     container?.remove();
     container = null;
@@ -137,6 +123,20 @@ describe("WorkspaceShortcutTargetsSubscriber", () => {
       useSessionStore.getState().clearSession("host-a");
       useSessionStore.getState().clearSession("host-b");
     });
+  });
+
+  it("keeps keyboard navigation populated when the sidebar starts hidden", async () => {
+    await act(async () => {
+      root?.render(
+        <SidebarModelProvider active={false} keyboardNavigationActive>
+          <WorkspaceShortcutTargetsSubscriber enabled />
+        </SidebarModelProvider>,
+      );
+    });
+    expect(useKeyboardShortcutsStore.getState().sidebarShortcutWorkspaceTargets).toEqual([
+      { serverId: "srv", workspaceId: "ws-1" },
+      { serverId: "srv", workspaceId: "ws-2" },
+    ]);
   });
 
   it("publishes workspace shortcut targets without rendering the sidebar", async () => {

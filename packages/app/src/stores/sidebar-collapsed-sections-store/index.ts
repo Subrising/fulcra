@@ -9,9 +9,10 @@ import {
   PersistedCollapsedProjectsSchema,
   serializeCollapsedProjects,
   setProjectCollapsed,
-  toggleAllSessionsCollapsed,
-  toggleLeadsCollapsed,
+  toggleArchivedExpanded,
   togglePinnedCollapsed,
+  togglePluginsCollapsed,
+  toggleWorkspacesCollapsed,
   toggleProjectCollapsed,
   toggleWorkspaceGroupCollapsed,
 } from "./state";
@@ -21,8 +22,9 @@ interface SidebarCollapsedSectionsState extends CollapsedProjectsState {
   setProjectCollapsed: (projectKey: string, collapsed: boolean) => void;
   toggleWorkspaceGroupCollapsed: (workspaceGroupKey: string) => void;
   togglePinnedCollapsed: () => void;
-  toggleLeadsCollapsed: () => void;
-  toggleAllSessionsCollapsed: () => void;
+  toggleWorkspacesCollapsed: () => void;
+  togglePluginsCollapsed: () => void;
+  toggleArchivedExpanded: () => void;
 }
 
 export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsState>()(
@@ -31,8 +33,9 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       collapsedProjectKeys: new Set(),
       collapsedWorkspaceGroupKeys: new Set(),
       collapsedPinned: false,
-      collapsedLeads: false,
-      collapsedAllSessions: false,
+      collapsedWorkspaces: false,
+      collapsedPlugins: false,
+      expandedArchived: false,
       toggleProjectCollapsed: (projectKey) =>
         set((state) => toggleProjectCollapsed(state, projectKey)),
       setProjectCollapsed: (projectKey, collapsed) =>
@@ -40,8 +43,9 @@ export const useSidebarCollapsedSectionsStore = create<SidebarCollapsedSectionsS
       toggleWorkspaceGroupCollapsed: (workspaceGroupKey) =>
         set((state) => toggleWorkspaceGroupCollapsed(state, workspaceGroupKey)),
       togglePinnedCollapsed: () => set((state) => togglePinnedCollapsed(state)),
-      toggleLeadsCollapsed: () => set((state) => toggleLeadsCollapsed(state)),
-      toggleAllSessionsCollapsed: () => set((state) => toggleAllSessionsCollapsed(state)),
+      toggleWorkspacesCollapsed: () => set((state) => toggleWorkspacesCollapsed(state)),
+      togglePluginsCollapsed: () => set((state) => togglePluginsCollapsed(state)),
+      toggleArchivedExpanded: () => set((state) => toggleArchivedExpanded(state)),
     }),
     {
       name: "sidebar-collapsed-sections",

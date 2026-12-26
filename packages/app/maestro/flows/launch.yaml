@@ -27,6 +27,6 @@ appId: sh.paseo
 
 - runFlow:
     when:
-      visible: "Welcome to Fulcra"
+      visible: "Welcome to Paseo"
     commands:
-      - assertVisible: "Welcome to Fulcra"
+      - assertVisible: "Welcome to Paseo"

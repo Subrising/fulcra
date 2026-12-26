@@ -1,7 +1,3 @@
-import { getDaemonStartService } from "@/runtime/daemon-start-service";
-import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import { ExplainBudgetCard } from "@/screens/settings/explain-budget-card";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, { type ReactElement, useCallback, useMemo, useState } from "react";
 import { Alert, Text, View } from "react-native";
@@ -9,8 +5,10 @@ import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { settingsStyles } from "@/styles/settings";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { Copy, FileText, Activity } from "lucide-react-native";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import Copy from "lucide-react-native/icons/copy";
+import FileText from "lucide-react-native/icons/file-text";
+import Activity from "lucide-react-native/icons/activity";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -147,7 +145,7 @@ function DaemonLogsModal({ visible, onClose, daemonLogs }: DaemonLogsModalProps)
       snapPoints={LOGS_MODAL_SNAP_POINTS}
     >
       <View style={styles.modalBody}>
-        <Text style={settingsStyles.rowHint}>
+        <Text style={styles.modalLogPath}>
           {daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
         </Text>
         <Text style={styles.logOutput} selectable dataSet={CODE_SURFACE_DATASET}>
@@ -190,12 +188,10 @@ function DaemonCliStatusModal({
           {cliStatusOutput ?? ""}
         </Text>
         <View style={styles.modalActions}>
-          <Button variant="outline" size="sm" onPress={onClose}>
+          <Button variant="outline" onPress={onClose}>
             {t("common.actions.close")}
           </Button>
-          <Button size="sm" onPress={onCopy}>
-            {t("common.actions.copy")}
-          </Button>
+          <Button onPress={onCopy}>{t("common.actions.copy")}</Button>
         </View>
       </View>
     </AdaptiveModalSheet>
@@ -203,7 +199,6 @@ function DaemonCliStatusModal({
 }
 
 interface DaemonInfoCardProps {
-  commandCentreEnabled: boolean;
   daemonStatusStateText: string;
   daemonStatusDetailText: string;
   isDaemonManagementPaused: boolean;
@@ -244,57 +239,50 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
   } = props;
 
   return (
-    <View style={settingsStyles.card}>
-      <View style={settingsStyles.row}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.status.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.status.builtInOnly")}</Text>
-        </View>
+    <SettingsCard>
+      <SettingsRow
+        label={t("desktop.daemon.status.title")}
+        hint={t("desktop.daemon.status.builtInOnly")}
+      >
         <View style={styles.statusValueGroup}>
           <Text style={styles.valueText}>{daemonStatusStateText}</Text>
           <Text style={styles.valueSubtext}>{daemonStatusDetailText}</Text>
         </View>
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.management.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.management.hint")}</Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.management.title")}
+        hint={t("desktop.daemon.management.hint")}
+      >
         <Switch
           value={!isDaemonManagementPaused}
           onValueChange={handleToggleDaemonManagement}
-          disabled={isUpdatingDaemonManagement || props.commandCentreEnabled}
+          disabled={isUpdatingDaemonManagement}
           accessibilityLabel={t("desktop.daemon.management.title")}
         />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.keepRunning.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.keepRunning.hint")}</Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.keepRunning.title")}
+        hint={t("desktop.daemon.keepRunning.hint")}
+      >
         <Switch
           value={keepRunningAfterQuit}
           onValueChange={handleToggleKeepRunningAfterQuit}
-          disabled={isUpdatingKeepRunningAfterQuit || props.commandCentreEnabled}
+          disabled={isUpdatingKeepRunningAfterQuit}
           accessibilityLabel={t("desktop.daemon.keepRunning.title")}
         />
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.logs.title")}</Text>
-          <Text style={settingsStyles.rowHint}>
-            {daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
-          </Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.logs.title")}
+        hint={daemonLogs?.logPath ?? t("desktop.daemon.logs.unavailable")}
+      >
         <View style={styles.actionGroup}>
           {daemonLogs?.logPath ? (
-            <Button variant="outline" size="sm" leftIcon={copyIcon} onPress={handleCopyLogPath}>
+            <Button variant="outline" leftIcon={copyIcon} onPress={handleCopyLogPath}>
               {t("desktop.daemon.logs.copyPath")}
             </Button>
           ) : null}
           <Button
             variant="outline"
-            size="sm"
             leftIcon={fileTextIcon}
             onPress={handleOpenLogs}
             disabled={!daemonLogs}
@@ -302,82 +290,21 @@ function DaemonInfoCard(props: DaemonInfoCardProps) {
             {t("desktop.daemon.logs.open")}
           </Button>
         </View>
-      </View>
-      <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-        <View style={settingsStyles.rowContent}>
-          <Text style={settingsStyles.rowTitle}>{t("desktop.daemon.fullStatus.title")}</Text>
-          <Text style={settingsStyles.rowHint}>{t("desktop.daemon.fullStatus.hint")}</Text>
-        </View>
+      </SettingsRow>
+      <SettingsRow
+        label={t("desktop.daemon.fullStatus.title")}
+        hint={t("desktop.daemon.fullStatus.hint")}
+      >
         <Button
           variant="outline"
-          size="sm"
           leftIcon={activityIcon}
           onPress={handleRunCliStatus}
           disabled={isLoadingCliStatus}
         >
           {isLoadingCliStatus ? t("common.states.loading") : t("desktop.daemon.fullStatus.view")}
         </Button>
-      </View>
-    </View>
-  );
-}
-
-export function CommandCentreSection() {
-  return shouldUseDesktopDaemon() ? <DesktopCommandCentreSection /> : null;
-}
-
-function DesktopCommandCentreSection() {
-  const { settings, updateSettings, isLoading } = useDesktopSettings();
-  const localServerId = useLocalDaemonServerId();
-  const daemonSettings = settings.daemon;
-  const [isUpdatingCommandCentre, setIsUpdatingCommandCentre] = useState(false);
-  const updateDaemonSettings = useCallback(
-    (updates: Partial<DesktopDaemonSettings>) => updateSettings({ daemon: updates }),
-    [updateSettings],
-  );
-  const { refetch } = useDaemonStatus();
-  const handleToggleCommandCentre = useCallback(
-    (value: boolean) => {
-      setIsUpdatingCommandCentre(true);
-      void updateDaemonSettings({ commandCentreEnabled: value })
-        .then(async () => {
-          await refetch();
-          if (value) {
-            const result = await getDaemonStartService({
-              store: getHostRuntimeStore(),
-            }).start();
-            if (!result.ok) Alert.alert("Command Centre", result.error);
-          }
-          return undefined;
-        })
-        .catch((error) => Alert.alert("Command Centre", String(error)))
-        .finally(() => setIsUpdatingCommandCentre(false));
-    },
-    [updateDaemonSettings, refetch],
-  );
-
-  return (
-    <SettingsSection title="Command Centre">
-      {" "}
-      <View style={settingsStyles.card}>
-        <View style={settingsStyles.row}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>Enable Command Centre</Text>
-            <Text style={settingsStyles.rowHint}>
-              Changing this restarts the background service. Fulcra keeps running in the background
-              while Command Centre is on.
-            </Text>
-          </View>
-          <Switch
-            disabled={isLoading || isUpdatingCommandCentre}
-            accessibilityLabel="Enable Command Centre"
-            value={daemonSettings.commandCentreEnabled === true}
-            onValueChange={handleToggleCommandCentre}
-          />
-        </View>
-      </View>
-      {localServerId ? <ExplainBudgetCard serverId={localServerId} /> : null}
-    </SettingsSection>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -462,12 +389,25 @@ export function LocalDaemonSection() {
     [theme.iconSize.sm, theme.colors.foreground],
   );
 
+  const advancedSettingsLink = useMemo(
+    () => ({
+      href: ADVANCED_DAEMON_SETTINGS_URL,
+      label: t("desktop.daemon.advancedSettings"),
+      accessibilityLabel: t("desktop.daemon.openAdvancedSettings"),
+    }),
+    [t],
+  );
+
   if (!showSection) {
     return null;
   }
 
   return (
-    <SettingsSection title={t("desktop.daemon.title")} testID="host-page-daemon-lifecycle-card">
+    <SettingsSection
+      title={t("desktop.daemon.title")}
+      link={advancedSettingsLink}
+      testID="host-page-daemon-lifecycle-card"
+    >
       {isLoading || isLoadingSettings ? (
         <View style={[settingsStyles.card, styles.loadingCard]}>
           <LoadingSpinner size="small" color={theme.colors.foregroundMuted} />
@@ -475,7 +415,6 @@ export function LocalDaemonSection() {
       ) : (
         <>
           <DaemonInfoCard
-            commandCentreEnabled={daemonSettings.commandCentreEnabled === true}
             daemonStatusStateText={daemonStatusStateText}
             daemonStatusDetailText={daemonStatusDetailText}
             isDaemonManagementPaused={isDaemonManagementPaused}
@@ -495,22 +434,23 @@ export function LocalDaemonSection() {
           />
 
           {daemonStatus?.pid ? (
-            <View style={settingsStyles.card}>
-              <View style={settingsStyles.row}>
-                <View style={settingsStyles.rowContent}>
-                  <Text style={settingsStyles.rowTitle}>
-                    {daemonStatus.ownedByDesktop
+            <View style={styles.lifecycleCard}>
+              <SettingsCard>
+                <SettingsRow
+                  label={
+                    daemonStatus.ownedByDesktop
                       ? t("desktop.daemon.lifecycle.owned")
-                      : t("desktop.daemon.lifecycle.attached")}
-                  </Text>
-                  <Text style={settingsStyles.rowHint}>{daemonStatus.home}</Text>
-                </View>
-                <Button variant="outline" size="sm" onPress={handleStop} disabled={isStopping}>
-                  {isStopping
-                    ? t("desktop.daemon.lifecycle.stopping")
-                    : t("desktop.daemon.lifecycle.stop")}
-                </Button>
-              </View>
+                      : t("desktop.daemon.lifecycle.attached")
+                  }
+                  hint={daemonStatus.home}
+                >
+                  <Button variant="outline" onPress={handleStop} disabled={isStopping}>
+                    {isStopping
+                      ? t("desktop.daemon.lifecycle.stopping")
+                      : t("desktop.daemon.lifecycle.stop")}
+                  </Button>
+                </SettingsRow>
+              </SettingsCard>
             </View>
           ) : null}
 
@@ -537,6 +477,8 @@ export function LocalDaemonSection() {
     </SettingsSection>
   );
 }
+
+const ADVANCED_DAEMON_SETTINGS_URL = "https://paseo.sh/docs/configuration";
 
 const styles = StyleSheet.create((theme) => ({
   actionGroup: {
@@ -578,6 +520,13 @@ const styles = StyleSheet.create((theme) => ({
   modalBody: {
     gap: theme.spacing[3],
     paddingBottom: theme.spacing[2],
+  },
+  modalLogPath: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  lifecycleCard: {
+    marginTop: theme.spacing[3],
   },
   logOutput: {
     color: theme.colors.foregroundMuted,

@@ -1,5 +1,3 @@
-// FULCRA(trusted-bundle): configured routing preserves verified bundle/principal/lifetime admission.
-import { LEGACY_CONTROLLER_PLUGIN_ID } from "@getpaseo/protocol/bundled-controller";
 import type { PluginScreenLocation, PluginScreenParams } from "@getpaseo/plugin/client";
 import {
   parsePluginScreenParams,
@@ -7,6 +5,26 @@ import {
   pluginScreenParamsFromRoute,
 } from "./routes";
 import type { InstalledPlugin } from "./types";
+import type { PluginCatalogStatus } from "./registry";
+import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+
+export type PluginSurfacePlaceholderStatus = "loading" | "offline" | "error" | "unavailable";
+
+interface PluginSurfacePlaceholderInput {
+  connectionStatus: HostRuntimeConnectionStatus;
+  catalogStatus: PluginCatalogStatus;
+}
+
+export function resolvePluginSurfacePlaceholder({
+  connectionStatus,
+  catalogStatus,
+}: PluginSurfacePlaceholderInput): PluginSurfacePlaceholderStatus {
+  if (connectionStatus === "offline" || connectionStatus === "error") return "offline";
+  if (connectionStatus !== "online") return "loading";
+  if (catalogStatus === "loading") return "loading";
+  if (catalogStatus === "error") return "error";
+  return "unavailable";
+}
 
 export type PluginSurfaceContributionIdentity =
   | { kind: "sidebar"; id: string }
@@ -100,22 +118,4 @@ export function getPluginSurfaceContributionServerIds(
         resolvePluginSurfaceContribution(installation, identity).surface !== null,
     )
     .map((installation) => installation.serverId);
-}
-
-/** A surface opened without a sidebar item: its id in words ("team-map" reads "Team map"), never the raw id. */
-export function surfaceIdTitle(id: string): string {
-  const words = id.replace(/[-_]+/g, " ").trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : id;
-}
-
-/** Host-owned fallback remains available when untrusted code is never installed. */
-export function pluginSurfaceTitle(
-  pluginId: string,
-  contributionTitle?: string,
-  controllerPluginId: string = LEGACY_CONTROLLER_PLUGIN_ID,
-): string {
-  return (
-    contributionTitle ??
-    (pluginId === controllerPluginId ? "Fulcra Command Centre" : pluginId || "Plugin")
-  );
 }

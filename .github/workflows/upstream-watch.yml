@@ -1,7 +1,6 @@
 name: Upstream watch
 
-# Opens "Sync <upstream> <version>" PRs for new Paseo, Radius and Archify releases.
-# Never merges. See "Upstream watcher" in docs/fork-patches.md.
+# Opens "Sync <upstream> <version>" PRs for new Paseo releases. Never merges.
 #
 # Trust split: only `watch` holds a write token, and it runs no npm code. `verify`
 # installs and typechecks the merged upstream tree with a read-only token and no
@@ -16,9 +15,9 @@ on:
         type: boolean
         default: false
       only:
-        description: Limit to one upstream (paseo, radius or archify)
+        description: Limit to one upstream
         type: choice
-        options: ["", paseo, radius, archify]
+        options: ["", paseo]
         default: ""
 
 permissions: {}

@@ -1,9 +1,9 @@
 import type { ComponentType, ReactNode } from "react";
 import { Pressable, Text } from "react-native";
 import { useTranslation } from "react-i18next";
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
-import { Info } from "lucide-react-native";
+import Info from "lucide-react-native/icons/info";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
@@ -41,7 +41,6 @@ export function SettingsInfoTip({
   testID,
 }: SettingsInfoTipProps) {
   const { t } = useTranslation();
-  const touch = useTouchTargets();
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile>
       <TooltipTrigger asChild>
@@ -50,7 +49,7 @@ export function SettingsInfoTip({
           accessibilityLabel={accessibilityLabel ?? t("settings.groupInfo", { title })}
           testID={testID}
           hitSlop={8}
-          style={[styles.button, touch && touchTargetStyles.iconButton]}
+          style={styles.button}
         >
           <ThemedTipIcon icon={icon} uniProps={mutedIconMapping} />
         </Pressable>
@@ -63,7 +62,12 @@ export function SettingsInfoTip({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Touch: a real 48 box. A press area that only floats over the row loses to the hint text below it.
   button: {
+    minWidth: bySizing({ touch: TOUCH_TARGET, pointer: 0 }),
+    minHeight: bySizing({ touch: TOUCH_TARGET, pointer: 0 }),
+    alignItems: "center",
+    justifyContent: "center",
     padding: theme.spacing[1],
     marginLeft: -theme.spacing[1],
   },

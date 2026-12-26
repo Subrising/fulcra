@@ -1,12 +1,11 @@
 import { packagedInspectorFlags } from "./inspector-flavour.js";
 
 /**
- * Node flags for a Node child that the daemon starts (FU-466). The packaged inspector flags come first, so no
- * child opens an inspector on SIGUSR1 (FU-79). A source (.ts) run adds the loader flags after them. The parent's
- * own execArgv is never inherited.
+ * Node flags for a Node child that the daemon starts. The inspector flags come first, so no child
+ * opens an inspector on SIGUSR1. A source (.ts) run adds the loader flags after them.
  */
 export function daemonChildExecArgv(moduleUrl: string, loaderUrl: URL): string[] {
-  const flags = packagedInspectorFlags().filter((flag) => flag.length > 0);
+  const flags = packagedInspectorFlags();
   if (!moduleUrl.endsWith(".ts")) return flags;
   const importSource = [
     'import { register } from "node:module";',

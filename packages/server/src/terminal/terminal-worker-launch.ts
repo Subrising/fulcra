@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { packagedInspectorFlags } from "../server/inspector-flavour.js";
 import { buildSelfNodeCommand } from "../server/paseo-env.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
 import {
@@ -35,6 +36,7 @@ export async function launchTerminalWorker(input: {
   ensurePrivateDirectory(terminalWorkerDirectory(input.paseoHome));
   const entry = input.entry ?? resolveTerminalWorkerEntry(input);
   const launch = buildSelfNodeCommand([
+    ...packagedInspectorFlags(),
     ...entry.execArgv,
     entry.scriptPath,
     "--launch",

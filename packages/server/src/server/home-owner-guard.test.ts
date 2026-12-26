@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { access, readFile, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test } from "vitest";
 import { findOtherHomeOwner } from "./home-owner-guard.js";
+import { createTempDir } from "../test-utils/temp-dir.js";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -13,9 +14,7 @@ afterEach(async () => {
 });
 
 async function makeHome(): Promise<string> {
-  const home = await mkdtemp(path.join(tmpdir(), "home-owner-guard-"));
-  cleanup.push(() => rm(home, { recursive: true, force: true }));
-  return home;
+  return createTempDir("home-owner-guard-");
 }
 
 async function writeLock(home: string, pid: number): Promise<void> {
@@ -81,7 +80,13 @@ describe("one daemon per home", () => {
     }
 
     const worker = spawn(process.execPath, ["--import", "tsx", workerEntry], {
-      env: { ...env, PASEO_HOME: home, PASEO_LISTEN: "127.0.0.1:0", PASEO_RELAY_ENABLED: "false" },
+      env: {
+        ...env,
+        HOME: home,
+        PASEO_HOME: home,
+        PASEO_LISTEN: "127.0.0.1:0",
+        PASEO_RELAY_ENABLED: "false",
+      },
       stdio: ["ignore", "ignore", "pipe"],
     });
     let stderr = "";

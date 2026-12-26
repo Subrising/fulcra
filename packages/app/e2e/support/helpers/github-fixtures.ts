@@ -65,61 +65,20 @@ export interface LocalGhPrFixture {
   cleanup(): Promise<void>;
 }
 
-// FU-695: the clone and push URLs carry the GitHub token. A failed command puts its arguments and git's own output
-// into the error, so every fixture error is rebuilt with the token masked. The original error is not kept as the
-// cause, because it still holds the token.
-const knownTokens = new Set<string>();
-
-export function redactGithubSecrets(text: string): string {
-  let out = text.replace(/(x-access-token:)[^@\s/]+@/gi, "$1***@");
-  out = out.replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "***");
-  for (const token of knownTokens) out = out.split(token).join("***");
-  return out;
-}
-
-function rememberToken(token: string): string {
-  if (token) knownTokens.add(token);
-  return token;
-}
-
-function outputText(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (Buffer.isBuffer(value)) return value.toString("utf8");
-  return "";
-}
-
-export function runFixtureCommand(
-  command: "gh" | "git",
-  args: string[],
-  opts?: { cwd?: string },
-): string {
-  try {
-    return execFileSync(command, args, {
-      cwd: opts?.cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
-  } catch (error) {
-    const failure = error as { message?: unknown; stderr?: unknown; status?: unknown };
-    const stderr = outputText(failure.stderr).trim();
-    const message = [
-      `${command} ${args.join(" ")} failed (exit ${String(failure.status ?? "unknown")})`,
-      stderr,
-    ]
-      .filter(Boolean)
-      .join(": ");
-    // The original error holds the token, so it is not attached as the cause (FU-695).
-    // oxlint-disable-next-line preserve-caught-error
-    throw new Error(redactGithubSecrets(message));
-  }
-}
-
 function gh(args: string[], opts?: { cwd?: string }): string {
-  return runFixtureCommand("gh", args, opts);
+  return execFileSync("gh", args, {
+    cwd: opts?.cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 }
 
 function git(args: string[], cwd: string): string {
-  return runFixtureCommand("git", args, { cwd });
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
 }
 
 async function seedPr(args: {
@@ -183,7 +142,7 @@ async function seedPr(args: {
   git(["clone", authedUrl, localPath, "--quiet", "-b", branch], basePath);
   // Clean remote URL (no embedded token) so gh can parse owner/repo
   git(["remote", "set-url", "origin", `https://github.com/${fullName}.git`], localPath);
-  git(["config", "user.email", "paseo-e2e@users.noreply.github.com"], localPath);
+  git(["config", "user.email", "e2e@paseo.test"], localPath);
   git(["config", "user.name", "Paseo E2E"], localPath);
   git(["config", "commit.gpgsign", "false"], localPath);
 
@@ -225,7 +184,7 @@ export async function createTempGithubRepo(options: {
   // Bootstrap local git repo
   const basePath = await mkdtemp(path.join("/tmp", `${repoName}-base-`));
   git(["init", "-b", defaultBranch], basePath);
-  git(["config", "user.email", "paseo-e2e@users.noreply.github.com"], basePath);
+  git(["config", "user.email", "e2e@paseo.test"], basePath);
   git(["config", "user.name", "Paseo E2E"], basePath);
   git(["config", "commit.gpgsign", "false"], basePath);
   await writeFile(path.join(basePath, "README.md"), "# E2E Test Repo\n");
@@ -237,7 +196,7 @@ export async function createTempGithubRepo(options: {
 
   const owner = gh(["api", "user", "--jq", ".login"]);
   const fullName = `${owner}/${repoName}`;
-  const token = rememberToken(gh(["auth", "token"]));
+  const token = gh(["auth", "token"]);
   const authedUrl = `https://x-access-token:${token}@github.com/${fullName}.git`;
 
   // Switch remote to authed URL for subsequent pushes
@@ -308,20 +267,16 @@ export async function createTempGithubRepo(options: {
 export async function cloneGithubRepoDefaultBranchOnly(
   repo: Pick<GhRepoFixture, "fullName" | "name" | "defaultBranch">,
 ): Promise<GhDefaultBranchClone> {
-  const token = rememberToken(gh(["auth", "token"]));
+  const token = gh(["auth", "token"]);
   const authedUrl = `https://x-access-token:${token}@github.com/${repo.fullName}.git`;
   const clonePath = await mkdtemp(path.join("/tmp", `${repo.name}-${repo.defaultBranch}-only-`));
 
-  runFixtureCommand("git", [
-    "clone",
-    "--quiet",
-    "--single-branch",
-    "--branch",
-    repo.defaultBranch,
-    authedUrl,
-    clonePath,
-  ]);
-  git(["config", "user.email", "paseo-e2e@users.noreply.github.com"], clonePath);
+  execFileSync(
+    "git",
+    ["clone", "--quiet", "--single-branch", "--branch", repo.defaultBranch, authedUrl, clonePath],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  git(["config", "user.email", "e2e@paseo.test"], clonePath);
   git(["config", "user.name", "Paseo E2E"], clonePath);
   git(["config", "commit.gpgsign", "false"], clonePath);
 
@@ -342,7 +297,7 @@ export async function createLocalGithubPrFixture(): Promise<LocalGhPrFixture> {
   await mkdir(basePath);
 
   git(["init", "-b", "main"], basePath);
-  git(["config", "user.email", "paseo-e2e@users.noreply.github.com"], basePath);
+  git(["config", "user.email", "e2e@paseo.test"], basePath);
   git(["config", "user.name", "Paseo E2E"], basePath);
   git(["config", "commit.gpgsign", "false"], basePath);
   await writeFile(path.join(basePath, "README.md"), "# Local GitHub fixture\n");
@@ -365,7 +320,7 @@ export async function createLocalGithubPrFixture(): Promise<LocalGhPrFixture> {
   );
   git(["remote", "set-url", "origin", githubUrl], checkoutPath);
   git(["config", `url.${remotePath}.insteadOf`, githubUrl], checkoutPath);
-  git(["config", "user.email", "paseo-e2e@users.noreply.github.com"], checkoutPath);
+  git(["config", "user.email", "e2e@paseo.test"], checkoutPath);
   git(["config", "user.name", "Paseo E2E"], checkoutPath);
   git(["config", "commit.gpgsign", "false"], checkoutPath);
 

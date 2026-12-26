@@ -22,11 +22,7 @@ const TEST_ENV_DEFAULTS = {
 
 function testEnvironment(paseoHome: string): NodeJS.ProcessEnv {
   return {
-    ...Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([key]) => !key.startsWith("PASEO_") && !key.startsWith("FULCRA_"),
-      ),
-    ),
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_"))),
     ...TEST_ENV_DEFAULTS,
     PASEO_HOME: paseoHome,
     HOME: paseoHome,

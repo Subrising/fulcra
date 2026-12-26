@@ -46,7 +46,6 @@ interface Operation {
   modern: boolean;
   recovering: boolean;
   stopObserving?: () => void;
-  timer?: ReturnType<typeof setTimeout>;
 }
 
 /** Client-owned observation and compatibility. UI callbacks never advance creation. */
@@ -64,8 +63,12 @@ export class CreationClient {
       if (request.workspaceId || request.agent?.agentId)
         throw new Error("Update the host to use caller-selected creation IDs.");
       const { agent, ...workspaceInput } = request;
-      const sourceCwd =
-        request.source.kind === "directory" ? request.source.path : request.source.cwd;
+      let sourceCwd: string | undefined;
+      if (request.source.kind === "directory") {
+        sourceCwd = request.source.path;
+      } else if (request.source.kind === "worktree") {
+        sourceCwd = request.source.cwd;
+      }
       const relativeCwd =
         agent && sourceCwd ? relativeDirectory(agent.config!.cwd, sourceCwd) : undefined;
       const workspace = await this.deps.legacyWorkspace(workspaceInput);
@@ -82,9 +85,13 @@ export class CreationClient {
         error: null,
       });
       if (!agent) return workspace;
-      const cwd = `${workspace.workspace.workspaceDirectory!.replace(/[\\/]+$/, "")}${
-        relativeCwd ?? relativeDirectory(agent.config!.cwd, workspace.workspace.projectRootPath)
-      }`;
+      const cwd =
+        request.source.kind === "managed_directory"
+          ? workspace.workspace.workspaceDirectory!
+          : `${workspace.workspace.workspaceDirectory!.replace(/[\\/]+$/, "")}${
+              relativeCwd ??
+              relativeDirectory(agent.config!.cwd, workspace.workspace.projectRootPath ?? "")
+            }`;
       const created = await this.legacyAgent({
         ...agent,
         config: { ...agent.config!, cwd },
@@ -153,15 +160,6 @@ export class CreationClient {
       recovering: false,
     };
     this.operations.set(identity, operation);
-    // This deadline spans requests, disconnects, and observation. A receipt can outlive the CLI.
-    operation.timer = setTimeout(() => {
-      this.fail(
-        operation,
-        new Error(
-          `Creation ${kind}/${key} timed out after 240000ms. Check its receipt before retrying.`,
-        ),
-      );
-    }, 240_000);
     if (operation.modern) void this.submit(operation);
     else
       void legacy(operation).then(
@@ -233,7 +231,6 @@ export class CreationClient {
   private finish(operation: Operation, result: CreationResult): void {
     if (operation.settled) return;
     operation.settled = true;
-    clearTimeout(operation.timer);
     operation.stopObserving?.();
     operation.resolve(result);
     operation.observers.clear();
@@ -242,7 +239,6 @@ export class CreationClient {
   private fail(operation: Operation, error: unknown): void {
     if (operation.settled) return;
     operation.settled = true;
-    clearTimeout(operation.timer);
     operation.stopObserving?.();
     operation.reject(error instanceof Error ? error : new Error(String(error)));
     operation.observers.clear();

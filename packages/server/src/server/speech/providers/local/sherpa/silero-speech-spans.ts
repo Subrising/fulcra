@@ -1,5 +1,5 @@
 import type { SpeechSpan } from "./dictation-speech-trim.js";
-import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
+import { loadSherpaOnnxNode, type SherpaOnnxNodeModule } from "./sherpa-onnx-node-loader.js";
 import { resolveBundledSileroVadModelPath } from "./silero-vad-session.js";
 
 const WINDOW_SIZE = 512;
@@ -35,8 +35,13 @@ export interface SpeechSpanDetector {
 export class SileroSpeechSpanDetector implements SpeechSpanDetector {
   private readonly vad: SherpaSpanVadHandle;
 
-  constructor(params: { modelPath?: string; sampleRate: number; threshold?: number }) {
-    const sherpa = loadSherpaOnnxNode() as unknown as SherpaSpanVadModule;
+  constructor(params: {
+    modelPath?: string;
+    sampleRate: number;
+    threshold?: number;
+    loadNative?: () => SherpaOnnxNodeModule;
+  }) {
+    const sherpa = (params.loadNative ?? loadSherpaOnnxNode)() as unknown as SherpaSpanVadModule;
     this.vad = new sherpa.Vad(
       {
         sileroVad: {

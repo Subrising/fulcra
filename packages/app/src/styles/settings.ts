@@ -2,8 +2,7 @@ import { StyleSheet } from "react-native-unistyles";
 
 export const settingsStyles = StyleSheet.create((theme) => ({
   section: {
-    // FU-396: groups read as groups: more space between them and a label with some weight.
-    marginBottom: theme.spacing[8],
+    marginBottom: theme.spacing[6],
   },
   sectionHeader: {
     alignItems: "center",
@@ -15,16 +14,12 @@ export const settingsStyles = StyleSheet.create((theme) => ({
   sectionHeaderTitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
+    fontWeight: theme.fontWeight.normal,
   },
   sectionHeaderLink: {
     alignItems: "center",
     flexDirection: "row",
     gap: theme.spacing[1],
-  },
-  sectionHeaderLinkText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
   },
   card: {
     backgroundColor: theme.colors.surface1,
@@ -33,29 +28,9 @@ export const settingsStyles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.border,
     overflow: "hidden",
   },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-  },
   rowBorder: {
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
-  },
-  rowContent: {
-    flex: 1,
-    marginRight: theme.spacing[3],
-  },
-  rowTitle: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-  },
-  rowHint: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    marginTop: theme.spacing[1],
   },
   rowError: {
     color: theme.colors.statusDanger,

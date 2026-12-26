@@ -9,6 +9,24 @@ import {
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
 describe("create agent preferences", () => {
+  it("forgets a cleared Codex option without losing other preferences", () => {
+    const next = mergeProviderPreferences({
+      preferences: {
+        providerPreferences: {
+          codex: { options: { sandbox_mode: "read-only", plan_mode: false } },
+          claude: { options: { fast_mode: true } },
+        },
+      },
+      provider: "codex",
+      updates: { options: { sandbox_mode: null } },
+    });
+
+    expect(next.providerPreferences).toEqual({
+      codex: { options: { plan_mode: false } },
+      claude: { options: { fast_mode: true } },
+    });
+  });
+
   it("keeps the selected mode after saving model and thinking", async () => {
     const storage = new FakeCreateAgentPreferenceStorage();
     const preferences = new CreateAgentPreferencesService(storage);
@@ -80,7 +98,7 @@ describe("create agent preferences", () => {
         modelId: "gpt-5.5",
         modeId: "full-access",
         thinkingOptionId: "high",
-        featureValues: { fast_mode: true },
+        options: { service_tier: "fast" },
       }),
     );
 
@@ -93,12 +111,9 @@ describe("create agent preferences", () => {
       providerPreferences: {
         codex: {
           model: "gpt-5.5",
-          modelChosenByUser: true,
           mode: "full-access",
-          modeChosenByUser: true,
           thinkingByModel: { "gpt-5.5": "high" },
-          thinkingChosenByModel: { "gpt-5.5": true },
-          featureValues: { fast_mode: true },
+          options: { service_tier: "fast" },
         },
       },
     });
@@ -122,7 +137,7 @@ describe("create agent preferences", () => {
           model: "gpt-5.6",
           mode: undefined,
           thinkingByModel: undefined,
-          featureValues: undefined,
+          options: undefined,
         },
       }),
     ).toEqual({
@@ -150,7 +165,7 @@ describe("create agent preferences", () => {
       }),
     ).toEqual({
       provider: "pi",
-      providerPreferences: { pi: { model: "anthropic/sonnet", modelChosenByUser: true } },
+      providerPreferences: { pi: { model: "anthropic/sonnet" } },
     });
   });
 
@@ -170,115 +185,13 @@ describe("create agent preferences", () => {
         modelId: "one-minute-stream",
         modeId: "approval-test",
         thinkingOptionId: "",
-        featureValues: {},
+        options: {},
       }),
     ).toEqual({
       provider: "mock",
       providerPreferences: {
         pi: { model: "anthropic/sonnet" },
-        mock: {
-          model: "one-minute-stream",
-          modelChosenByUser: true,
-          mode: "approval-test",
-          modeChosenByUser: true,
-          featureValues: {},
-        },
-      },
-    });
-  });
-
-  // The marker describes the model CURRENTLY stored, so a write that does not claim the model was chosen
-  // has to clear it. Leaving it would let the next resolved model inherit an earlier pick's authority --
-  // the same ratchet, one step removed -- and the value it pins is exactly the one the host wanted to move.
-  it("clears the chosen marker when a later write does not claim a choice", () => {
-    expect(
-      mergeProviderPreferences({
-        preferences: {
-          providerPreferences: { codex: { model: "gpt-5.5", modelChosenByUser: true } },
-        },
-        provider: "codex",
-        updates: { model: "gpt-5.4" },
-      }).providerPreferences?.codex,
-    ).toEqual({ model: "gpt-5.4" });
-  });
-
-  it("leaves the marker alone when a write touches neither the model nor the marker", () => {
-    expect(
-      mergeProviderPreferences({
-        preferences: {
-          providerPreferences: { codex: { model: "gpt-5.5", modelChosenByUser: true } },
-        },
-        provider: "codex",
-        updates: { thinkingByModel: { "gpt-5.5": "high" } },
-      }).providerPreferences?.codex,
-    ).toEqual({
-      model: "gpt-5.5",
-      modelChosenByUser: true,
-      thinkingByModel: { "gpt-5.5": "high" },
-    });
-  });
-
-  // A profile written by an older build has a model and no marker. It parses, and the resolution path
-  // treats it as "not chosen" -- see resolve-agent-form.test.ts. Nothing here rejects or rewrites it.
-  it("loads a model saved before the marker existed, without inventing one", () => {
-    expect(
-      parseFormPreferences({ providerPreferences: { claude: { model: "claude-opus-5" } } }),
-    ).toEqual({ providerPreferences: { claude: { model: "claude-opus-5" } } });
-  });
-
-  // The same three rules for the mode and the per-model effort. Each marker is separate on purpose: a
-  // single "the user configured something" flag would let choosing a mode revive a model nobody picked.
-  it("clears the chosen marker for a mode a later write does not claim", () => {
-    expect(
-      mergeProviderPreferences({
-        preferences: { providerPreferences: { claude: { mode: "auto", modeChosenByUser: true } } },
-        provider: "claude",
-        updates: { mode: "default" },
-      }).providerPreferences?.claude,
-    ).toEqual({ mode: "default" });
-  });
-
-  it("drops both the mode and its marker when a write erases the mode", () => {
-    expect(
-      mergeProviderPreferences({
-        preferences: { providerPreferences: { claude: { mode: "auto", modeChosenByUser: true } } },
-        provider: "claude",
-        updates: { mode: null },
-      }).providerPreferences?.claude,
-    ).toEqual({});
-  });
-
-  it("marks the effort per model, and one model's effort does not unmark another's", () => {
-    const after = mergeProviderPreferences({
-      preferences: {
-        providerPreferences: {
-          claude: {
-            thinkingByModel: { "claude-opus-5": "high", "claude-opus-5-5": "high" },
-            thinkingChosenByModel: { "claude-opus-5": true, "claude-opus-5-5": true },
-          },
-        },
-      },
-      provider: "claude",
-      // An effort resolved for 5.5 only: it clears 5.5's mark and leaves Opus 5's choice alone.
-      updates: { thinkingByModel: { "claude-opus-5-5": "medium" } },
-    }).providerPreferences?.claude;
-    expect(after?.thinkingByModel).toEqual({
-      "claude-opus-5": "high",
-      "claude-opus-5-5": "medium",
-    });
-    expect(after?.thinkingChosenByModel).toEqual({ "claude-opus-5": true });
-  });
-
-  it("loads a mode and an effort saved before the markers existed, without inventing one", () => {
-    expect(
-      parseFormPreferences({
-        providerPreferences: {
-          claude: { mode: "default", thinkingByModel: { "claude-opus-5": "high" } },
-        },
-      }),
-    ).toEqual({
-      providerPreferences: {
-        claude: { mode: "default", thinkingByModel: { "claude-opus-5": "high" } },
+        mock: { model: "one-minute-stream", mode: "approval-test", options: {} },
       },
     });
   });
@@ -311,6 +224,60 @@ describe("create agent preferences", () => {
         },
       },
     });
+  });
+
+  it("reads preferences saved as featureValues as options", () => {
+    expect(
+      parseFormPreferences({
+        provider: "codex",
+        providerPreferences: { codex: { featureValues: { service_tier: "priority" } } },
+      }),
+    ).toEqual({
+      provider: "codex",
+      providerPreferences: { codex: { options: { service_tier: "priority" } } },
+    });
+  });
+
+  it("reads a remembered Codex fast_mode as the service tier it meant, so the draft shows Fast", () => {
+    expect(
+      parseFormPreferences({
+        provider: "codex",
+        providerPreferences: {
+          codex: { options: { fast_mode: true, sandbox_mode: "read-only" } },
+          claude: { options: { fast_mode: true } },
+        },
+      }),
+    ).toEqual({
+      provider: "codex",
+      providerPreferences: {
+        codex: { options: { service_tier: "fast", sandbox_mode: "read-only" } },
+        claude: { options: { fast_mode: true } },
+      },
+    });
+
+    expect(
+      parseFormPreferences({
+        providerPreferences: { codex: { featureValues: { fast_mode: false } } },
+      }),
+    ).toEqual({ providerPreferences: { codex: { options: { service_tier: "default" } } } });
+
+    // A tier already remembered wins over the key it replaced.
+    expect(
+      parseFormPreferences({
+        providerPreferences: { codex: { options: { fast_mode: true, service_tier: "default" } } },
+      }),
+    ).toEqual({ providerPreferences: { codex: { options: { service_tier: "default" } } } });
+  });
+
+  it("keeps options that are not booleans or strings, such as a profile's sandbox settings", () => {
+    const options = {
+      sandbox_workspace_write: { network_access: true, writable_roots: ["/tmp"] },
+      max_turns: 3,
+    };
+
+    expect(
+      parseFormPreferences({ provider: "codex", providerPreferences: { codex: { options } } }),
+    ).toEqual({ provider: "codex", providerPreferences: { codex: { options } } });
   });
 
   it("rejects unknown persisted fields outside the explicit legacy shape", () => {
@@ -380,16 +347,5 @@ describe("create agent preferences", () => {
 
   it("rejects an unknown launch target kind as invalid stored preferences", () => {
     expect(parseFormPreferences({ launchTarget: { kind: "shell" } })).toEqual({});
-  });
-
-  it("remembers the role, and reads a role this build does not know as none without losing the rest", () => {
-    expect(parseFormPreferences({ provider: "claude", role: "planning" })).toEqual({
-      provider: "claude",
-      role: "planning",
-    });
-    expect(parseFormPreferences({ provider: "claude", role: "reviewer" })).toEqual({
-      provider: "claude",
-    });
-    expect(parseFormPreferences({ provider: "claude" })).toEqual({ provider: "claude" });
   });
 });

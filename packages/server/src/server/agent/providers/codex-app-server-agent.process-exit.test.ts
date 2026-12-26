@@ -38,7 +38,7 @@ async function withPendingPlan(
     cwd: workdir,
     modeId: "auto",
     model: "gpt-5.4",
-    featureValues: { plan_mode: true },
+    providerOptions: { plan_mode: true },
   });
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
@@ -526,7 +526,7 @@ test("idle provider exit preserves a synthetic plan approval across reconnect", 
         cwd: workdir,
         modeId: "auto",
         model: "gpt-5.4",
-        featureValues: { plan_mode: true },
+        providerOptions: { plan_mode: true },
       },
       undefined,
       { workspaceId: undefined },
@@ -587,6 +587,10 @@ test("concurrent session APIs share one reconnect after an idle provider exit", 
     createFakeCodexAppServer(),
   ];
   let spawnCount = 0;
+  let markReconnectStarted!: () => void;
+  const reconnectStarted = new Promise<void>((resolve) => {
+    markReconnectStarted = resolve;
+  });
   let releaseReconnect: (() => void) | undefined;
   const reconnectGate = new Promise<void>((resolve) => {
     releaseReconnect = resolve;
@@ -602,6 +606,7 @@ test("concurrent session APIs share one reconnect after an idle provider exit", 
       }
       spawnCount += 1;
       if (spawnCount > 1) {
+        markReconnectStarted();
         await reconnectGate;
       }
       return appServer.child;
@@ -614,12 +619,14 @@ test("concurrent session APIs share one reconnect after an idle provider exit", 
 
     const runtimeInfo = session.getRuntimeInfo();
     const turnStart = session.startTurn("continue after reconnect");
+    await reconnectStarted;
     const reconnectSpawnCount = spawnCount - 1;
     releaseReconnect?.();
 
     await expect(runtimeInfo).resolves.toMatchObject({ provider: "codex" });
     await expect(turnStart).resolves.toMatchObject({ turnId: expect.any(String) });
     expect(reconnectSpawnCount).toBe(1);
+    expect(spawnCount).toBe(2);
   } finally {
     releaseReconnect?.();
     await session.close();
@@ -681,26 +688,5 @@ test("session close disposes a provider that arrives from an in-flight reconnect
     releaseReconnect?.();
     await session.close();
     rmSync(workdir, { recursive: true, force: true });
-  }
-});
-
-test("H1 clears the native root PID and client on unexpected termination", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "codex-root-retire-")),
-    server = createFakeCodexAppServer();
-  Object.defineProperty(server.child, "pid", { value: 43210, configurable: true });
-  const session = await new ProcessExitCodexClient([server]).createSession({
-    provider: "codex",
-    cwd: dir,
-  });
-  try {
-    expect(session.getProcessId?.()).toBe(43210);
-    Object.defineProperty(server.child, "exitCode", { value: 17, configurable: true });
-    server.child.emit("exit", 17, null);
-    expect(session.getProcessId?.()).toBeNull();
-  } finally {
-    Object.defineProperty(server.child, "pid", { value: undefined, configurable: true });
-    Object.defineProperty(server.child, "exitCode", { value: 17, configurable: true });
-    await session.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -13,10 +14,6 @@ interface SurfaceRect {
 interface LayoutObservation {
   active: boolean;
   layoutShift: number;
-  shiftSources: Array<{
-    value: number;
-    nodes: Array<{ tag: string | null; testId: string | null; inPanel: boolean }>;
-  }>;
   samples: Record<string, SurfaceRect[]>;
 }
 
@@ -30,73 +27,33 @@ const SURFACE_SELECTORS = {
   input: '[data-testid="command-center-input"]',
   fileSearchStatus: '[data-testid="command-center-file-search-status"]',
   results: '[data-testid="command-center-results"]',
-  scope: '[data-testid="command-center-files-scope"]',
+  sublistHeader: '[data-testid="command-center-sublist-header"]',
   fileRow: '[data-testid^="command-center-file-row-"]',
   fileIcon: '[data-testid="command-center-file-icon"]',
   fileLine: '[data-testid="command-center-file-line"]',
 } as const;
 
 function parseSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    const envelope = JSON.parse(raw) as { type?: unknown; message?: unknown };
-    return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
-      ? (envelope.message as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: unknown }>(message);
+  if (!envelope) return null;
+  return envelope.type === "session" && envelope.message && typeof envelope.message === "object"
+    ? (envelope.message as Record<string, unknown>)
+    : null;
 }
 
-export async function holdDirectorySuggestionResponses(page: Page) {
-  let heldQuery: string | null = null;
-  const requestIds = new Set<string>();
-  const releases: Array<() => void> = [];
-  let responseArrived = Promise.withResolvers<void>();
+export async function delayDirectorySuggestionResponses(page: Page, delayMs = 400): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
-    ws.onMessage((message) => {
-      const request = parseSessionMessage(message);
-      if (
-        heldQuery !== null &&
-        request?.type === "directory_suggestions_request" &&
-        request.query === heldQuery &&
-        typeof request.requestId === "string"
-      ) {
-        requestIds.add(request.requestId);
-      }
-      server.send(message);
-    });
+    ws.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const sessionMessage = parseSessionMessage(message);
-      const payload = sessionMessage?.payload;
-      if (
-        sessionMessage?.type === "directory_suggestions_response" &&
-        payload &&
-        typeof payload === "object" &&
-        "requestId" in payload &&
-        typeof payload.requestId === "string" &&
-        requestIds.delete(payload.requestId)
-      ) {
-        releases.push(() => ws.send(message));
-        responseArrived.resolve();
+      if (sessionMessage?.type === "directory_suggestions_response") {
+        setTimeout(() => ws.send(message), delayMs);
         return;
       }
       ws.send(message);
     });
   });
-  return {
-    holdQuery(query: string) {
-      heldQuery = query;
-      responseArrived = Promise.withResolvers<void>();
-    },
-    waitForResponse: () => responseArrived.promise,
-    release() {
-      heldQuery = null;
-      requestIds.clear();
-      for (const send of releases.splice(0)) send();
-    },
-  };
 }
 
 export async function failDirectorySuggestionRequests(page: Page): Promise<void> {
@@ -133,17 +90,13 @@ export async function failDirectorySuggestionRequests(page: Page): Promise<void>
 export async function startCommandCenterLayoutObservation(page: Page): Promise<void> {
   await page.evaluate((selectors) => {
     const oracleWindow = window as LayoutOracleWindow;
-    const observation: LayoutObservation = {
-      active: true,
-      layoutShift: 0,
-      shiftSources: [],
-      samples: {},
-    };
+    const observation: LayoutObservation = { active: true, layoutShift: 0, samples: {} };
     oracleWindow.__commandCenterLayoutObservation = observation;
 
     const observedElements = new WeakSet<Element>();
     const resizeObserver = new ResizeObserver(record);
     const mutationObserver = new MutationObserver(discover);
+    let performanceObserver: PerformanceObserver | undefined;
 
     function record(): void {
       if (!observation.active) return;
@@ -177,6 +130,7 @@ export async function startCommandCenterLayoutObservation(page: Page): Promise<v
       if (!observation.active) {
         mutationObserver.disconnect();
         resizeObserver.disconnect();
+        performanceObserver?.disconnect();
         return;
       }
       record();
@@ -186,25 +140,16 @@ export async function startCommandCenterLayoutObservation(page: Page): Promise<v
 
     if (typeof PerformanceObserver !== "undefined") {
       try {
-        const performanceObserver = new PerformanceObserver((list) => {
+        performanceObserver = new PerformanceObserver((list) => {
+          const panel = document.querySelector(selectors.panel);
           for (const entry of list.getEntries()) {
             const shift = entry as PerformanceEntry & {
-              value?: number;
-              sources?: Array<{ node?: Node }>;
+              value: number;
+              sources: Array<{ node: Node | null }>;
             };
-            const panel = document.querySelector('[data-testid="command-center-panel"]');
-            observation.layoutShift += shift.value ?? 0;
-            observation.shiftSources.push({
-              value: shift.value ?? 0,
-              nodes: (shift.sources ?? []).map(({ node }) => ({
-                tag: node?.nodeName ?? null,
-                testId:
-                  node instanceof Element
-                    ? (node.closest("[data-testid]")?.getAttribute("data-testid") ?? null)
-                    : null,
-                inPanel: Boolean(node && panel?.contains(node)),
-              })),
-            });
+            if (shift.sources.some((source) => source.node && panel?.contains(source.node))) {
+              observation.layoutShift += shift.value;
+            }
           }
         });
         performanceObserver.observe({ type: "layout-shift", buffered: false });
@@ -216,11 +161,8 @@ export async function startCommandCenterLayoutObservation(page: Page): Promise<v
 }
 
 export async function expectStableCommandCenterLayout(page: Page): Promise<void> {
-  const observation = await page.evaluate(async () => {
-    // Include the final committed layout without a wall-clock delay.
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
+  await page.waitForTimeout(500);
+  const observation = await page.evaluate(() => {
     const state = (window as LayoutOracleWindow).__commandCenterLayoutObservation;
     if (!state) throw new Error("Command center layout observer was not installed");
     state.active = false;
@@ -238,7 +180,54 @@ export async function expectStableCommandCenterLayout(page: Page): Promise<void>
       ).toBeLessThanOrEqual(1);
     }
   }
-  expect(observation.layoutShift, JSON.stringify(observation)).toBeLessThanOrEqual(0.001);
+  expect(
+    observation.layoutShift,
+    `command center layoutShift: ${JSON.stringify(observation)}`,
+  ).toBeLessThanOrEqual(0.001);
+}
+
+/** Exercise an unrelated page shift while the real search panel is being observed. */
+export async function shiftOutsideCommandCenter(page: Page): Promise<void> {
+  await shiftLayoutProbe(page.locator("body"));
+}
+
+export async function expectLayoutObservationToCatchPanelShift(page: Page): Promise<void> {
+  await startCommandCenterLayoutObservation(page);
+  await shiftLayoutProbe(page.getByTestId("command-center-panel"));
+  await expect(expectStableCommandCenterLayout(page)).rejects.toThrow("command center layoutShift");
+}
+
+async function shiftLayoutProbe(parent: Locator): Promise<void> {
+  const recordedShift = await parent.evaluate(async (container) => {
+    const sibling = document.createElement("div");
+    sibling.textContent = "Layout probe";
+    sibling.style.cssText =
+      "position:fixed;left:0;top:0;width:300px;height:100px;background:white;z-index:99999";
+    container.append(sibling);
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    const value = await new Promise<number>((resolve) => {
+      const observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const shift = entry as PerformanceEntry & {
+            value: number;
+            sources: Array<{ node: Node | null }>;
+          };
+          if (shift.sources.some((source) => source.node === sibling)) {
+            observer.disconnect();
+            resolve(shift.value);
+          }
+        }
+      });
+      observer.observe({ type: "layout-shift", buffered: false });
+      sibling.style.left = "400px";
+    });
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    sibling.remove();
+    return value;
+  });
+  expect(recordedShift, "the browser recorded a substantial probe shift").toBeGreaterThan(0.001);
 }
 
 export async function expectOneLineTruncatedFileResult(
@@ -267,7 +256,7 @@ export async function expectOneLineTruncatedFileResult(
   expect(lineBox).not.toBeNull();
   expect(filenameBox).not.toBeNull();
   expect(pathBox).not.toBeNull();
-  // COMMAND_CENTER_LIST_METRICS.desktop.singleLineRow (list-metrics imports react-native).
+  // Default desktop height for a single-line Command Center row.
   expect(rowBox?.height).toBe(32);
   expect(Math.abs((filenameBox?.y ?? 0) - (pathBox?.y ?? 0))).toBeLessThanOrEqual(1);
   expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
@@ -275,8 +264,8 @@ export async function expectOneLineTruncatedFileResult(
   expect(overflow.whiteSpace).toBe("nowrap");
 }
 
-/** Hold every real daemon response until the user has finished the interaction under test. */
-export async function holdAllDirectorySuggestionResponses(page: Page) {
+/** Hold real daemon responses until the user has finished the interaction under test. */
+export async function holdDirectorySuggestionResponses(page: Page) {
   let holding = false;
   const pending: Array<() => void> = [];
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {

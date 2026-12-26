@@ -34,18 +34,42 @@ describe("pid-lock ownership", () => {
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(ownerPid);
       expect(lock?.listen).toBeNull();
+      expect(lock?.ownerEndpoint).toBeUndefined();
       expect(lock?.heartbeat).toBe(true);
 
-      await (
-        updatePidLock as unknown as (
-          home: string,
-          patch: { listen: string },
-          options: { ownerPid: number },
-        ) => Promise<void>
-      )(paseoHome, { listen: "127.0.0.1:6767" }, { ownerPid });
+      await updatePidLock(
+        paseoHome,
+        {
+          listen: "127.0.0.1:6767",
+          serverId: "srv_test",
+          ownerEndpoint: "/run/user/1000/paseo/owner-1234567890abcdef.sock",
+        },
+        { ownerPid },
+      );
 
       const updatedLock = await getPidLockInfo(paseoHome);
       expect(updatedLock?.listen).toBe("127.0.0.1:6767");
+      expect(updatedLock?.ownerEndpoint).toBe("/run/user/1000/paseo/owner-1234567890abcdef.sock");
+
+      // Degraded worker without ownerEndpoint clears the previous ownerEndpoint.
+      await updatePidLock(
+        paseoHome,
+        { listen: "127.0.0.1:6767", serverId: "srv_test" },
+        { ownerPid },
+      );
+      const degradedLock = await getPidLockInfo(paseoHome);
+      expect(degradedLock?.listen).toBe("127.0.0.1:6767");
+      expect(degradedLock?.ownerEndpoint).toBeUndefined();
+
+      // Worker exit clears both listen and ownerEndpoint.
+      await updatePidLock(
+        paseoHome,
+        { listen: null, serverId: null, ownerEndpoint: undefined },
+        { ownerPid },
+      );
+      const clearedLock = await getPidLockInfo(paseoHome);
+      expect(clearedLock?.listen).toBeNull();
+      expect(clearedLock?.ownerEndpoint).toBeUndefined();
 
       await (
         releasePidLock as unknown as (home: string, options: { ownerPid: number }) => Promise<void>
@@ -87,7 +111,7 @@ describe("pid-lock ownership", () => {
       await expect(isLocked(paseoHome)).resolves.toMatchObject({ locked: true });
       await expect(
         acquirePidLock(paseoHome, null, { ownerPid: replacementOwnerPid }),
-      ).rejects.toThrow("Another Fulcra daemon is already running");
+      ).rejects.toThrow("Another Paseo daemon is already running");
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(process.pid);
@@ -119,7 +143,7 @@ describe("pid-lock ownership", () => {
 
       await expect(
         acquirePidLock(paseoHome, null, { ownerPid: replacementOwnerPid }),
-      ).rejects.toThrow("Another Fulcra daemon is already running");
+      ).rejects.toThrow("Another Paseo daemon is already running");
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(process.pid);
@@ -150,7 +174,7 @@ describe("pid-lock ownership", () => {
 
       await expect(
         acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 }),
-      ).rejects.toThrow("Another Fulcra daemon is already running");
+      ).rejects.toThrow("Another Paseo daemon is already running");
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(process.pid);
@@ -181,7 +205,7 @@ describe("pid-lock ownership", () => {
 
       await expect(
         acquirePidLock(paseoHome, null, { ownerPid: replacementOwnerPid }),
-      ).rejects.toThrow("Another Fulcra daemon is already running");
+      ).rejects.toThrow("Another Paseo daemon is already running");
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(process.pid);
@@ -247,7 +271,7 @@ describe("pid-lock ownership", () => {
 
       await expect(
         acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 }),
-      ).rejects.toThrow("Another Fulcra daemon is already running");
+      ).rejects.toThrow("Another Paseo daemon is already running");
 
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(process.pid);

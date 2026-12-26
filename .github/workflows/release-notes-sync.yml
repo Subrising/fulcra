@@ -1,16 +1,7 @@
 name: Release Notes Sync
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
-  push:
-    tags:
-      # Private-preview tags are outside the inherited release contract; see
-      # desktop-release.yml and docs/pipelines.md.
-      - "v*"
-      - "!v*-private-preview"
-    branches:
-      - main
-    paths:
-      - "CHANGELOG.md"
   workflow_dispatch:
     inputs:
       tag:
@@ -29,11 +20,12 @@ concurrency:
 
 jobs:
   sync-release-notes:
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 

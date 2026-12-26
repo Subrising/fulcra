@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -21,7 +21,6 @@ function isProcessRunning(pid: number): boolean {
 
 async function runSupervisorFixture(options: {
   workerSource: string;
-  workerExecArgv?: string[];
   restartOnCrash?: boolean;
   timeoutMs?: number;
   /** POSIX RLIMIT_FSIZE for the supervisor, in 512-byte blocks: writes past it fail like a full disk. */
@@ -30,8 +29,6 @@ async function runSupervisorFixture(options: {
   blockLogPath?: boolean;
   /** Close the reading end of the supervisor's stdout and stderr as soon as it starts. */
   closeOutput?: boolean;
-  /** A shorter forced-kill deadline than the 30 s default. */
-  terminationGraceMs?: number;
   env?: NodeJS.ProcessEnv;
 }): Promise<{
   code: number | null;
@@ -64,9 +61,8 @@ async function runSupervisorFixture(options: {
         resolveWorkerEntry: () => ${JSON.stringify(workerPath)},
         workerArgs: [],
         workerEnv: process.env,
-        workerExecArgv: ${JSON.stringify(options.workerExecArgv ?? [])},
+        workerExecArgv: [],
         restartOnCrash: ${JSON.stringify(options.restartOnCrash ?? false)},
-        ${options.terminationGraceMs === undefined ? "" : `timings: { terminationGraceMs: ${options.terminationGraceMs} },`}
         logFile: {
           path: ${JSON.stringify(logPath)},
           rotate: { maxSize: "1m", maxFiles: 2 },
@@ -150,7 +146,7 @@ describe("supervisor durable logging", () => {
 
     expect(logFile).toEqual({
       path: path.join(paseoHome, "daemon.log"),
-      rotate: { maxSize: "10m", maxFiles: 10 },
+      rotate: { maxSize: "10m", maxFiles: 3 },
     });
   });
 
@@ -350,7 +346,6 @@ describe("supervisor durable logging", () => {
   test("forces shutdown when a worker ignores the graceful shutdown request", async () => {
     const result = await runSupervisorFixture({
       timeoutMs: 15_000,
-      terminationGraceMs: 2_000,
       workerSource: `
           process.send?.({ type: "paseo:shutdown", reason: "stalled_worker_shutdown" });
           setInterval(() => {}, 1_000);
@@ -472,40 +467,98 @@ describe("supervisor durable logging", () => {
     expect(result.log).toContain("line after daemon.log is writable\n");
     expect(result.log).toContain('"reason":"log_recovery_probe"');
   });
-});
 
-test.skipIf(isPlatform("win32"))(
-  "forced shutdown kills an owned detached helper and preserves a detached job",
-  async () => {
-    const spawnModule = pathToFileURL(
-      path.join(repoRoot, "packages/server/src/utils/spawn.ts"),
-    ).href;
-    const result = await runSupervisorFixture({
-      workerExecArgv: ["--import", "tsx"],
-      terminationGraceMs: 100,
-      workerSource: `
-      import {spawn} from 'node:child_process';
-      import {spawnProcess} from ${JSON.stringify(spawnModule)};
-      const job = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {detached:true, stdio:'ignore'});
-      const helper = spawnProcess(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {detached:true, stdio:'ignore'});
-      process.stdout.write('JOB_PID='+job.pid+'\\nHELPER_PID='+helper.pid+'\\n');
-      job.unref(); helper.unref();
-      process.send({type:'paseo:shutdown', reason:'owned_helper_cleanup'});
-      setInterval(()=>{},1000);
-    `,
-    });
-    const jobPid = Number(result.stdout.match(/JOB_PID=(\d+)/)?.[1]);
-    const helperPid = Number(result.stdout.match(/HELPER_PID=(\d+)/)?.[1]);
-    try {
-      expect(Number.isInteger(jobPid)).toBe(true);
-      expect(Number.isInteger(helperPid)).toBe(true);
-      expect(result.code).toBe(0);
-      expect(isProcessRunning(jobPid)).toBe(true);
-      expect(isProcessRunning(helperPid)).toBe(false);
-    } finally {
-      for (const pid of [jobPid, helperPid]) {
-        if (Number.isInteger(pid) && isProcessRunning(pid)) process.kill(pid, "SIGKILL");
+  // Windows kill("SIGINT") terminates Node without invoking signal handlers.
+  test.skipIf(isPlatform("win32"))(
+    "forwards SIGINT to graceful worker shutdown with ignored worker stdin",
+    async () => {
+      const tempDir = await mkdtemp(path.join(tmpdir(), "paseo-supervisor-sigint-"));
+      try {
+        const logPath = path.join(tempDir, "daemon.log");
+        const workerPath = path.join(tempDir, "worker.mjs");
+        const runnerPath = path.join(tempDir, "runner.mjs");
+
+        await writeFile(
+          workerPath,
+          `
+            process.on("message", (message) => {
+              if (message?.type === "paseo:graceful-shutdown") {
+                process.stdout.write("worker_graceful_shutdown\\n");
+                process.exit(0);
+              }
+            });
+            process.send?.({ type: "paseo:ready", listen: "fixture", serverId: "srv_sigint" });
+            process.stdout.write("worker_ready\\n");
+            setInterval(() => {}, 1_000);
+          `,
+        );
+        await writeFile(
+          runnerPath,
+          `
+            import { runSupervisor } from ${JSON.stringify(pathToFileURL(supervisorPath).href)};
+
+            runSupervisor({
+              name: "TestSupervisor",
+              startupMessage: "starting sigint fixture",
+              resolveWorkerEntry: () => ${JSON.stringify(workerPath)},
+              workerArgs: [],
+              workerEnv: process.env,
+              workerExecArgv: [],
+              logFile: {
+                path: ${JSON.stringify(logPath)},
+                rotate: { maxSize: "1m", maxFiles: 2 },
+              },
+            });
+          `,
+        );
+
+        const child = spawn(process.execPath, ["--import", "tsx", runnerPath], {
+          cwd: repoRoot,
+          env: { ...process.env, NO_COLOR: undefined, FORCE_COLOR: undefined },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+
+        const result = await new Promise<{
+          code: number | null;
+          signal: NodeJS.Signals | null;
+        }>((resolve, reject) => {
+          let sentSigint = false;
+          const timeout = setTimeout(() => {
+            child.kill("SIGKILL");
+            reject(new Error(`supervisor SIGINT test timed out: ${stdout}\n${stderr}`));
+          }, 10_000);
+
+          child.stdout.on("data", (chunk: string) => {
+            stdout += chunk;
+            if (!sentSigint && stdout.includes("worker_ready")) {
+              sentSigint = true;
+              child.kill("SIGINT");
+            }
+          });
+          child.stderr.on("data", (chunk: string) => {
+            stderr += chunk;
+          });
+          child.on("error", (error) => {
+            clearTimeout(timeout);
+            reject(error);
+          });
+          child.on("close", (code, signal) => {
+            clearTimeout(timeout);
+            resolve({ code, signal });
+          });
+        });
+
+        const log = await readLogIfWritten(logPath);
+        expect(result).toEqual({ code: 0, signal: null });
+        expect(stdout).toContain("worker_graceful_shutdown");
+        expect(log).toContain('"reason":"supervisor_received_SIGINT"');
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
       }
-    }
-  },
-);
+    },
+  );
+});

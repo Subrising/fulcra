@@ -1,3 +1,4 @@
+import { OWNER_IDENTITY, wrongFields } from "../../scripts/check-commit-identity.mjs";
 import { assertPRHead, selectPassedCI } from "./ci-check.mjs";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -7,14 +8,16 @@ const shaPattern = /^[a-f0-9]{40}$/;
 
 // API-only proof. The trusted handler never imports code from the PR.
 function validateMerge(merge, head, sha) {
+  const { author, committer } = merge.commit;
+  const [by, from] = [author, committer].map(({ name, email }) => `${name} <${email}>`);
+  // Merge PR writes the owner. A merge made by GitHub's API has the bot and GitHub.
+  const known = by === OWNER_IDENTITY ? from === by : by.startsWith("github-actions[bot] ");
   if (
     merge.parents.length !== 2 ||
     merge.parents[1].sha !== sha ||
     merge.commit.tree.sha !== head.commit.tree.sha ||
-    merge.commit.author.name !== "github-actions[bot]" ||
-    merge.commit.author.email !== "41898282+github-actions[bot]@users.noreply.github.com" ||
-    merge.commit.committer.name !== "GitHub" ||
-    merge.commit.committer.email !== "noreply@github.com"
+    !known ||
+    wrongFields(by, from).length
   )
     throw new Error("Merge tree or identity differs");
 }

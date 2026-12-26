@@ -1,4 +1,6 @@
+import { text as readText } from "node:stream/consumers";
 import { Command } from "commander";
+import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import type { HostSummary, HostUpdate } from "@getpaseo/client";
 import {
   withOutput,
@@ -36,11 +38,34 @@ interface Options extends CommandOptions {
   connection?: string;
   replaceIdentity?: boolean;
 }
+// FULCRA(pairing): other programs on this computer can read the command line.
+export function warnPasswordInArguments(connection: string | undefined): void {
+  if (!connection) return;
+  let password: string | undefined;
+  try {
+    password = parseHostTarget(connection).password;
+  } catch {
+    return; // The daemon refuses the connection with its own text.
+  }
+  if (!password) return;
+  process.stderr.write(
+    "Warning: the password is in the command line, where other programs can read it. " +
+      'Use "host add -" (or "host update <id> --connection -") and give the link on stdin.\n',
+  );
+}
+async function readConnection(connection: string | undefined): Promise<string | undefined> {
+  if (connection === "-") return (await readText(process.stdin)).trim();
+  warnPasswordInArguments(connection);
+  return connection;
+}
 async function run(
   action: string,
   id: string | undefined,
   options: Options,
 ): Promise<CommandResult<HostSummary>> {
+  // FULCRA(pairing): a pairing link is a secret; `-` keeps it out of the process list.
+  if (action === "add") id = await readConnection(id);
+  options.connection = await readConnection(options.connection);
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     if (action === "add")
@@ -88,7 +113,7 @@ export function createHostCommand(): Command {
   addJsonAndDaemonHostOptions(
     host
       .command("add")
-      .argument("<connection>")
+      .argument("<connection>", "Host connection; - reads it from stdin")
       .option("--label <name>")
       .option("--meta <key=value>", "Set metadata", collectMultiple, []),
   ).action(
@@ -101,7 +126,7 @@ export function createHostCommand(): Command {
       .command("update")
       .argument("<registration-id>")
       .option("--label <name>")
-      .option("--connection <connection>")
+      .option("--connection <connection>", "Replace the connection; - reads it from stdin")
       .option("--replace-identity", "Accept a new destination identity")
       .option("--meta <key=value>", "Replace supplied metadata keys", collectMultiple, [])
       .option("--remove-meta <key>", "Remove a metadata key", collectMultiple, []),

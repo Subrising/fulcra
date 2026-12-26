@@ -80,3 +80,66 @@ test("real git: a global-style hooksPath is kept, and a non-checkout exits 0", (
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("real git: a global core.hooksPath folder does not change, and without one lefthook installs", () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "install-hooks-global-")));
+  try {
+    const repo = path.join(root, "repo");
+    const guards = path.join(root, "guards");
+    const bin = path.join(root, "bin");
+    for (const directory of [repo, guards, bin]) fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(guards, "dispatch"), "#!/bin/sh\n# guard\n", { mode: 0o755 });
+    fs.symlinkSync("dispatch", path.join(guards, "pre-commit"));
+    // A stand-in for lefthook: it writes a hook where git looks for hooks, as "lefthook install" does.
+    fs.writeFileSync(
+      path.join(bin, "lefthook"),
+      '#!/bin/sh\n[ "$*" = install ] || exit 9\necho lefthook > "$(git rev-parse --git-path hooks)/pre-commit"\n',
+      { mode: 0o755 },
+    );
+    const globalConfig = path.join(root, "gitconfig");
+    fs.writeFileSync(globalConfig, "");
+    const env = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: globalConfig,
+      GIT_CONFIG_NOSYSTEM: "1",
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+    };
+    const state = () =>
+      fs.readdirSync(guards).map((name) => {
+        const info = fs.lstatSync(path.join(guards, name));
+        return [
+          name,
+          info.mtimeMs,
+          info.isSymbolicLink(),
+          fs.readFileSync(path.join(guards, name), "utf8"),
+        ];
+      });
+    execFileSync("git", ["init", "-q"], { cwd: repo, env });
+    const hook = path.join(repo, ".git", "hooks", "pre-commit");
+    fs.mkdirSync(path.dirname(hook), { recursive: true });
+
+    execFileSync("git", ["config", "--global", "core.hooksPath", guards], { env });
+    const before = state();
+    const guarded = spawnSync("node", [script], { cwd: repo, env, encoding: "utf8" });
+    assert.equal(guarded.status, 0, guarded.stderr);
+    assert.deepEqual(state(), before);
+    assert.equal(fs.existsSync(hook), false);
+
+    execFileSync("git", ["config", "--global", "--unset", "core.hooksPath"], { env });
+    const plain = spawnSync("node", [script], { cwd: repo, env, encoding: "utf8" });
+    assert.equal(plain.status, 0, plain.stderr);
+    assert.equal(fs.readFileSync(hook, "utf8"), "lefthook\n");
+    assert.deepEqual(state(), before);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("package.json prepares the hooks with this script and nothing calls lefthook install directly", () => {
+  const { scripts } = JSON.parse(
+    fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  );
+  assert.equal(scripts.prepare, "node scripts/install-git-hooks.mjs");
+  for (const [name, command] of Object.entries(scripts))
+    assert.doesNotMatch(command, /lefthook/, name);
+});

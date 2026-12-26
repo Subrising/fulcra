@@ -65,23 +65,24 @@ export class SherpaParakeetRealtimeTranscriptionSession
       return;
     }
 
+    const segmentId = this.currentSegmentId;
+    const previousSegmentId = this.previousSegmentId;
+    const committedPcm16 = this.pcm16;
+    this.previousSegmentId = segmentId;
+    this.currentSegmentId = uuidv4();
+    this.lastPartialText = "";
+    this.pcm16 = Buffer.alloc(0);
+    this.emit("committed", { segmentId, previousSegmentId });
+
     void (async () => {
       try {
         const finalText = decodeDictationFinal({
           engine: this.engine,
           detector: this.speechSpans,
-          pcm16: this.pcm16,
+          pcm16: committedPcm16,
         });
-        const segmentId = this.currentSegmentId!;
-        const previousSegmentId = this.previousSegmentId;
-
-        this.emit("committed", { segmentId, previousSegmentId });
+        this.lastDecodeAt = Date.now();
         this.emit("transcript", { segmentId, transcript: finalText, isFinal: true });
-
-        this.previousSegmentId = segmentId;
-        this.currentSegmentId = uuidv4();
-        this.lastPartialText = "";
-        this.pcm16 = Buffer.alloc(0);
       } catch (err) {
         this.emit("error", err instanceof Error ? err : new Error(String(err)));
       }
@@ -120,12 +121,15 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
     this.decoding = true;
     try {
-      const text = await this.decodeNow();
-      this.lastDecodeAt = Date.now();
+      const segmentId = this.currentSegmentId;
+      const text = await this.decodePcm16(this.pcm16);
+      if (!this.connected || this.currentSegmentId !== segmentId) {
+        return;
+      }
       if (text !== this.lastPartialText) {
         this.lastPartialText = text;
         this.emit("transcript", {
-          segmentId: this.currentSegmentId,
+          segmentId,
           transcript: text,
           isFinal: false,
         });
@@ -139,7 +143,9 @@ export class SherpaParakeetRealtimeTranscriptionSession
     }
   }
 
-  private async decodeNow(): Promise<string> {
-    return decodeDictationPartial(this.engine, this.pcm16);
+  private async decodePcm16(pcm16: Buffer): Promise<string> {
+    const text = decodeDictationPartial(this.engine, pcm16);
+    if (pcm16.length > 0) this.lastDecodeAt = Date.now();
+    return text;
   }
 }

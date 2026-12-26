@@ -1,21 +1,18 @@
-import { packagedPluginsDirectory } from "./plugins/packaged-directory.js";
 import { appendFileSync, mkdirSync } from "node:fs";
+import { STOP_DEADLINE_MS, startWorkerWatchdog } from "./worker-watchdog.js";
 import path from "node:path";
 import { initializeEnvironmentProxy } from "./network/index.js";
 import { createPaseoDaemon, formatListenTarget } from "./bootstrap.js";
 import { loadConfig } from "./config.js";
-import {
-  COMMAND_CENTRE_PASSWORD_FILE_ENV,
-  resolveCommandCentreAuth,
-} from "./command-centre-password.js";
 import { resolvePaseoHome } from "./paseo-home.js";
 import { findOtherHomeOwner, formatOtherHomeOwner } from "./home-owner-guard.js";
 import { createRootLogger } from "./logger.js";
+import { ignoredSettingsNotice, removeOldDefaultOrigin } from "./persisted-config.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
-import { STOP_DEADLINE_MS, startWorkerWatchdog } from "./worker-watchdog.js";
+import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
-process.title = "Fulcra Daemon";
+process.title = "Paseo Daemon";
 
 type SupervisorLifecycleMessage =
   | {
@@ -27,6 +24,7 @@ type SupervisorLifecycleMessage =
       type: "paseo:ready";
       listen: string;
       serverId: string;
+      ownerEndpoint?: string;
     }
   | {
       type: "paseo:restart";
@@ -34,8 +32,9 @@ type SupervisorLifecycleMessage =
       keepTerminals: boolean;
     }
   | {
-      // The answer to a supervisor heartbeat (FU-74).
-      type: "paseo:worker-heartbeat";
+      type: "paseo:fatal";
+      reason: string;
+      keepTerminals: false;
     };
 
 interface BootstrapResult {
@@ -84,23 +83,16 @@ function writeWorkerLifecycleLog(
 function bootstrapFromEnvironment(): BootstrapResult {
   try {
     const paseoHome = resolvePaseoHome();
+    const removedOrigin = removeOldDefaultOrigin(paseoHome);
     const config = loadConfig(paseoHome);
-    const commandCentreEnabled = process.env.FULCRA_COMMAND_CENTRE === "1";
-    const generatedAuthHash = process.env.FULCRA_COMMAND_CENTRE_AUTH_HASH;
-    const passwordFile = process.env[COMMAND_CENTRE_PASSWORD_FILE_ENV];
-    delete process.env.FULCRA_COMMAND_CENTRE_AUTH_HASH;
-    delete process.env[COMMAND_CENTRE_PASSWORD_FILE_ENV];
-    if (passwordFile && !commandCentreEnabled)
-      throw Error(`${COMMAND_CENTRE_PASSWORD_FILE_ENV} requires FULCRA_COMMAND_CENTRE=1`);
-    if (commandCentreEnabled) {
-      config.auth = resolveCommandCentreAuth(config, { passwordFile, generatedAuthHash });
-      Object.defineProperty(config, "bundledPluginsDirectory", {
-        value: packagedPluginsDirectory(import.meta.url, true),
-        enumerable: true,
-        writable: false,
-      });
-    }
     const logger = createRootLogger({ log: config.log }, { paseoHome, file: false });
+    const ignored = ignoredSettingsNotice(paseoHome);
+    if (ignored) logger.warn(ignored);
+    if (removedOrigin) {
+      logger.warn(
+        "Removed https://app.paseo.sh from daemon.cors.allowedOrigins in config.json: an earlier build wrote it as the default",
+      );
+    }
     return { paseoHome, logger, config };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -137,11 +129,13 @@ function applyCliFlagOverrides(config: ReturnType<typeof loadConfig>): void {
   }
   if (process.argv.includes("--no-mcp")) {
     config.mcpEnabled = false;
+    if (config.tools) config.tools = { ...config.tools, enabled: false };
     cli.mcpEnabled = false;
     override("daemon.mcp.enabled");
   }
   if (process.argv.includes("--no-inject-mcp")) {
     config.mcpInjectIntoAgents = false;
+    if (config.tools) config.tools = { ...config.tools, enabled: false };
     cli.mcpInjectIntoAgents = false;
     override("daemon.mcp.injectIntoAgents");
   }
@@ -157,6 +151,7 @@ function applyCliFlagOverrides(config: ReturnType<typeof loadConfig>): void {
   }
 }
 
+/** One daemon per home: a worker whose home is locked by another live process does not start. */
 async function exitIfHomeHasOtherOwner(): Promise<void> {
   const home = resolvePaseoHome();
   const owner = await findOtherHomeOwner({ paseoHome: home, parentPid: process.ppid });
@@ -176,17 +171,16 @@ async function main() {
     });
   }
   let daemon: Awaited<ReturnType<typeof createPaseoDaemon>> | null = null;
+  // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+  let withdrawOwnerEndpoint: (() => Promise<void>) | null = null;
   let shutdownPromise: Promise<number> | null = null;
-  let exitHookInstalled = false;
-
-  applyCliFlagOverrides(config);
-
-  // FU-74: a thread that ends the process when a stop overruns or an orphan's main thread is silent, also while the
-  // main thread is blocked. The main thread proves it runs every second.
   const watchdog = startWorkerWatchdog({
     supervisorPid: typeof process.send === "function" ? process.ppid : 0,
   });
   setInterval(() => watchdog.beat(), 1000).unref();
+  let exitHookInstalled = false;
+
+  applyCliFlagOverrides(config);
 
   const installExitHook = () => {
     if (exitHookInstalled || !shutdownPromise) {
@@ -207,10 +201,10 @@ async function main() {
     },
   ) => {
     const reason = options?.reason ?? `worker_received_${signal}`;
-    watchdog.stopStarted();
     // Signals mean "stop and close terminals"; only an explicit keep request keeps them.
     const keepTerminals = options?.keepTerminals === true;
     if (!shutdownPromise) {
+      watchdog.stopStarted();
       logger.info(
         { signal, reason, keepTerminals, ...getProcessDiagnostics() },
         `${signal} received, shutting down gracefully...`,
@@ -231,7 +225,15 @@ async function main() {
             clearTimeout(forceExit);
             return 1;
           }
-          await daemon.stop({ keepTerminals });
+          try {
+            await daemon.stop({ keepTerminals });
+          } finally {
+            // Withdrawn only once the owner listener is closed, as paseo.pid keeps
+            // ownerEndpoint until the worker exits under a supervisor that publishes it.
+            await withdrawOwnerEndpoint?.().catch((err: unknown) => {
+              logger.warn({ err }, "Failed to withdraw the worker owner endpoint");
+            });
+          }
           clearTimeout(forceExit);
           logger.info("Server closed");
           return options?.successExitCode ?? 0;
@@ -265,6 +267,28 @@ async function main() {
   };
 
   const handleLifecycleIntent = (intent: DaemonLifecycleIntent) => {
+    if (intent.type === "fatal") {
+      const fields = {
+        reason: intent.reason,
+        keepTerminals: intent.keepTerminals,
+      };
+      logger.fatal(fields, "Fatal daemon error; shutting down without restart");
+      const sent = sendSupervisorLifecycleMessage({
+        type: "paseo:fatal",
+        reason: intent.reason,
+        keepTerminals: false,
+      });
+      recordLifecycleIntentDispatched(intent.type, fields);
+      if (sent) {
+        return;
+      }
+      beginShutdown("fatal lifecycle intent", {
+        reason: intent.reason,
+        successExitCode: 1,
+        keepTerminals: false,
+      });
+      return;
+    }
     const fields = {
       clientId: intent.clientId,
       requestId: intent.requestId,
@@ -348,8 +372,6 @@ async function main() {
       const type = (message as { type?: unknown }).type;
       if (type === "paseo:supervisor-heartbeat") {
         lastSupervisorHeartbeatAt = Date.now();
-        // FU-74: the answer proves this main thread runs; the supervisor restarts a worker that stops answering.
-        sendSupervisorLifecycleMessage({ type: "paseo:worker-heartbeat" });
         return;
       }
       if (type === "paseo:graceful-shutdown") {
@@ -404,10 +426,25 @@ async function main() {
     if (!listen) {
       throw new Error("Daemon did not expose a listen target after startup");
     }
+    const ownerEndpoint = daemon.getOwnerEndpoint();
+    if (ownerEndpoint && typeof process.send === "function") {
+      // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+      // Published before readiness so a supervisor that drops ownerEndpoint never exposes a
+      // listener that local commands cannot reach.
+      withdrawOwnerEndpoint = await publishWorkerOwnerEndpoint(paseoHome, {
+        ownerEndpoint,
+        serverId: daemon.getServerId(),
+        supervisorPid: process.ppid,
+      }).catch((err: unknown) => {
+        logger.warn({ err }, "Failed to publish the worker owner endpoint");
+        return null;
+      });
+    }
     sendSupervisorLifecycleMessage({
       type: "paseo:ready",
       listen,
       serverId: daemon.getServerId(),
+      ...(ownerEndpoint ? { ownerEndpoint } : {}),
     });
   } catch (err) {
     logger.fatal({ err }, "Daemon failed to start listening");

@@ -1,7 +1,8 @@
 import path from "node:path";
+import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveProjectPath, runCreateCommand } from "./create.js";
-import { runDeleteCommand } from "./delete.js";
+import { formatProjectRemoveBlockedMessage, runDeleteCommand } from "./delete.js";
 import { createProjectCommand } from "./index.js";
 import { runLsCommand } from "./ls.js";
 import { resolveProjectName, runRenameCommand } from "./rename.js";
@@ -15,23 +16,6 @@ const project = {
 };
 const addProject = vi.fn(async () => ({ project, error: null }));
 const listProjects = vi.fn(async () => ({ projects: [project] }));
-const fetchWorkspaces = vi.fn(async () => ({
-  entries: [{ id: "workspace-1", projectId: "project-1" }],
-  pageInfo: { nextCursor: null },
-}));
-const fetchAgents = vi.fn(async () => ({
-  entries: [
-    {
-      agent: {
-        id: "agent-1",
-        cwd: "/tmp/paseo",
-        workspaceId: "workspace-1",
-        labels: { project: "fulcra" },
-      },
-    },
-  ],
-  pageInfo: { nextCursor: null },
-}));
 const renameProject = vi.fn(async (_projectId: string, name: string | null) => ({
   customName: name,
 }));
@@ -43,8 +27,6 @@ vi.mock("../../utils/client.js", () => ({
   connectToDaemon: vi.fn(async () => ({
     addProject,
     listProjects,
-    fetchWorkspaces,
-    fetchAgents,
     renameProject,
     removeProject,
     close,
@@ -107,16 +89,7 @@ describe("project commands", () => {
 
     expect(listProjects).toHaveBeenCalled();
     expect(result.data).toHaveLength(1);
-    expect(result.data[0]).toMatchObject({
-      projectId: "label:fulcra",
-      name: "fulcra",
-      sessions: 1,
-    });
-    const folders = await runLsCommand(
-      { daemonTarget: { kind: "instance", home: "/tmp/project-test" }, folders: true },
-      {} as never,
-    );
-    expect(folders.data[0]?.projectId).toBe("project-1");
+    expect(result.data[0]?.projectId).toBe("project-1");
   });
 
   it("renames and resets a project", async () => {
@@ -149,5 +122,114 @@ describe("project commands", () => {
       projectId: "project-1",
       removedWorkspaceIds: ["workspace-1"],
     });
+  });
+
+  it("exposes --force on project delete and forwards it to removeProject", async () => {
+    const deleteCommand = createProjectCommand().commands.find(
+      (command) => command.name() === "delete",
+    );
+    expect(deleteCommand?.options.some((option) => option.long === "--force")).toBe(true);
+
+    const result = await runDeleteCommand(
+      "project-1",
+      { daemonTarget: { kind: "instance", home: "/tmp/project-test" }, force: true },
+      {} as never,
+    );
+
+    expect(removeProject).toHaveBeenCalledWith("project-1", { force: true });
+    expect(result.data).toEqual({
+      projectId: "project-1",
+      removedWorkspaceIds: ["workspace-1"],
+    });
+  });
+
+  it("surfaces PROJECT_REMOVE_BLOCKED with warnings and --force guidance when blocked", async () => {
+    const blocked = [
+      {
+        workspaceId: "ws-dirty",
+        warnings: [
+          {
+            code: "worktree.uncommitted_changes",
+            params: { files: 2, additions: 5, deletions: 1 },
+            message: "2 files have uncommitted changes that will be deleted.",
+          },
+          {
+            message: "Preview is still running.",
+            plugin: { id: "preview-guard", name: "Preview Guard" },
+          },
+        ],
+      },
+    ];
+    removeProject.mockRejectedValueOnce(
+      new ProjectRemoveBlockedError("2 files have uncommitted changes that will be deleted.", {
+        projectId: "project-1",
+        blocked,
+        removedWorkspaceIds: [],
+      }),
+    );
+
+    await expect(
+      runDeleteCommand(
+        "project-1",
+        { daemonTarget: { kind: "instance", home: "/tmp/project-test" } },
+        {} as never,
+      ),
+    ).rejects.toEqual({
+      code: "PROJECT_REMOVE_BLOCKED",
+      message: formatProjectRemoveBlockedMessage(blocked),
+      details: {
+        projectId: "project-1",
+        blocked,
+      },
+    });
+
+    const formatted = formatProjectRemoveBlockedMessage(blocked);
+    expect(formatted).toContain("ws-dirty: 2 files have uncommitted changes that will be deleted.");
+    expect(formatted).toContain("ws-dirty: Preview Guard: Preview is still running.");
+    expect(formatted).toContain("Nothing was changed. Re-run with --force to remove anyway.");
+  });
+
+  it("reports already-archived workspaces when project delete is blocked partway", async () => {
+    const blocked = [
+      {
+        workspaceId: "ws-second",
+        warnings: [
+          {
+            code: "agents.running",
+            params: { count: 1 },
+            message: "1 agent is still running and will be stopped.",
+          },
+        ],
+      },
+    ];
+    removeProject.mockRejectedValueOnce(
+      new ProjectRemoveBlockedError("1 agent is still running and will be stopped.", {
+        projectId: "project-1",
+        blocked,
+        removedWorkspaceIds: ["ws-first"],
+      }),
+    );
+
+    await expect(
+      runDeleteCommand(
+        "project-1",
+        { daemonTarget: { kind: "instance", home: "/tmp/project-test" } },
+        {} as never,
+      ),
+    ).rejects.toEqual({
+      code: "PROJECT_REMOVE_BLOCKED",
+      message: formatProjectRemoveBlockedMessage(blocked, ["ws-first"]),
+      details: {
+        projectId: "project-1",
+        blocked,
+        removedWorkspaceIds: ["ws-first"],
+      },
+    });
+
+    const formatted = formatProjectRemoveBlockedMessage(blocked, ["ws-first"]);
+    expect(formatted).not.toContain("Nothing was changed.");
+    expect(formatted).toContain(
+      "Archived 1 workspace before removal stopped (ws-first); the project was kept.",
+    );
   });
 });

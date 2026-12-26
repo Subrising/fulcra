@@ -1,0 +1,1 @@
+{ "compilerOptions": { "strict": true, "alwaysStrict": false, "jsx": "react-jsx" } }

@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import YAML from "yaml";
@@ -183,6 +183,31 @@ try {
     assert.match(result.stderr, /127.0.0.1:1/);
   }
 
+  // Combined short flags (-qo json), --home --, and daemon -- status resolve against built CLI
+  {
+    const quietCombined = await runLocalPaseo(["daemon", "-qo", "json", "status"], {
+      PASEO_HOME: paseoHome,
+    });
+    assert.strictEqual(quietCombined.exitCode, 0, quietCombined.stderr);
+    assert.strictEqual(quietCombined.stdout.trim(), "daemon");
+
+    const dashHomeParent = await mkdtemp(join(tmpdir(), "paseo-dash-home-"));
+    try {
+      const dashHomeStatus = await runLocalPaseo(
+        ["--home", "--", "daemon", "status", "--json"],
+        {},
+        dashHomeParent,
+      );
+      assert.strictEqual(dashHomeStatus.exitCode, 0, dashHomeStatus.stderr);
+      assert.strictEqual(
+        JSON.parse(dashHomeStatus.stdout).home,
+        join(await realpath(dashHomeParent), "--"),
+      );
+    } finally {
+      await rm(dashHomeParent, { recursive: true, force: true });
+    }
+  }
+
   // Test 6: daemon stop handles daemon not running gracefully
   {
     console.log("Test 6: daemon stop handles daemon not running");
@@ -226,14 +251,6 @@ try {
     const workerArgs = workerEntry.endsWith(".ts")
       ? ["--import", "tsx", workerEntry, "--relay"]
       : [workerEntry, "--relay"];
-    // Capture the worker's own output. daemon.log belongs to the supervisor, and this
-    // fixture launches the worker directly, so tailDaemonLog has only ever been able to
-    // report "<daemon log unavailable>" — which is exactly what the CI failure printed
-    // where the daemon's account of itself should have been.
-    let workerOutput = "";
-    const recordWorkerOutput = (chunk: Buffer) => {
-      workerOutput = `${workerOutput}${chunk.toString()}`.slice(-8000);
-    };
     const worker = spawn(process.execPath, workerArgs, {
       cwd: join(import.meta.dirname, ".."),
       env: {
@@ -245,10 +262,8 @@ try {
         PASEO_VOICE_MODE_ENABLED: "0",
         CI: "true",
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
     });
-    worker.stdout?.on("data", recordWorkerOutput);
-    worker.stderr?.on("data", recordWorkerOutput);
 
     try {
       const relayProbe = await retryWhileWorkerRuns(
@@ -270,7 +285,6 @@ try {
             `status: ${result.statusResult.stdout || result.statusResult.stderr}`,
             `pairing: ${result.pairingResult.stdout || result.pairingResult.stderr}`,
             `daemon log:\n${await tailDaemonLog()}`,
-            `worker output:\n${workerOutput || "<none captured>"}`,
           ].join("\n"),
       );
       const { statusResult: status, statusPayload: payload, pairingResult: pairing } = relayProbe;

@@ -9,18 +9,17 @@ import {
   updatePidLock,
 } from "../src/server/pid-lock.js";
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
-import { packagedInspectorFlags } from "../src/server/inspector-flavour.js";
 import { daemonLogPath } from "../src/server/daemon-instance.js";
 import { PRIVATE_FILE_MODE } from "../src/server/private-files.js";
 import { loadPersistedConfig } from "../src/server/persisted-config.js";
-import { packagedWorkerSpawnSpec } from "./packaged-worker-spawn.js";
 import { reapTerminalWorkers } from "../src/terminal/terminal-worker-reaper.js";
+import { sourceLoaderExecArgv } from "../src/server/source-loader.js";
+import { packagedInspectorFlags } from "../src/server/inspector-flavour.js";
+import { packagedWorkerSpawnSpec } from "./packaged-worker-spawn.js";
 import { runSupervisor } from "./supervisor.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
 
-process.title = "Fulcra Supervisor";
-
-const DAEMON_WORKER_THREADPOOL_SIZE = "16";
+process.title = "Paseo Supervisor";
 
 interface DaemonRunnerConfig {
   devMode: boolean;
@@ -73,7 +72,7 @@ function resolveDevWorkerEntry(): string {
 }
 
 function resolveWorkerExecArgv(workerEntry: string, devMode: boolean): string[] {
-  const execArgv = workerEntry.endsWith(".ts") ? ["--import", "tsx"] : [];
+  const execArgv = sourceLoaderExecArgv(workerEntry);
   if (!devMode) {
     return [...packagedInspectorFlags(), ...execArgv];
   }
@@ -106,12 +105,10 @@ async function main(): Promise<void> {
   const config = parseConfig(process.argv.slice(2));
   const workerEntry = config.devMode ? resolveDevWorkerEntry() : resolveWorkerEntry();
   const workerExecArgv = resolveWorkerExecArgv(workerEntry, config.devMode);
-  // The default libuv pool has 4 threads. A burst of slow file work (for example archiving
-  // a large worktree) can fill it, and then every request that reads a file waits minutes.
-  // Agents and terminals inherit this value; libuv reads it only at start.
+  // As Fulcra 0.2.48: more file-system threads, so a few blocked reads cannot stall all file work.
   const workerEnv: NodeJS.ProcessEnv = {
     ...process.env,
-    UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? DAEMON_WORKER_THREADPOOL_SIZE,
+    UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? "16",
   };
   const packagedNodeEntrypointRunner =
     process.env.ELECTRON_RUN_AS_NODE === "1"
@@ -128,7 +125,7 @@ async function main(): Promise<void> {
     });
   } catch (error) {
     if (error instanceof PidLockError) {
-      failStartup(error.message, error.message);
+      return await failStartup(error.message, error.message);
     }
     throw error;
   }
@@ -174,11 +171,19 @@ async function main(): Promise<void> {
       : undefined,
     restartOnCrash: true,
     logFile: supervisorLogFile,
-    onWorkerReady: async ({ listen, serverId }) => {
-      await updatePidLock(paseoHome, { listen, serverId }, { ownerPid: process.pid });
+    onWorkerReady: async ({ listen, serverId, ownerEndpoint }) => {
+      await updatePidLock(
+        paseoHome,
+        { listen, serverId, ...(ownerEndpoint ? { ownerEndpoint } : {}) },
+        { ownerPid: process.pid },
+      );
     },
     onWorkerExit: () =>
-      updatePidLock(paseoHome, { listen: null, serverId: null }, { ownerPid: process.pid }),
+      updatePidLock(
+        paseoHome,
+        { listen: null, serverId: null, ownerEndpoint: undefined },
+        { ownerPid: process.pid },
+      ),
     onSupervisorExit: releaseLock,
     cleanupTerminals: async (log) => {
       const result = await reapTerminalWorkers({ paseoHome, log });
@@ -190,10 +195,10 @@ async function main(): Promise<void> {
 
 // The supervisor opens its log only after config and the PID lock succeed. A background
 // launch discards stderr, so earlier failures also go to the log the launcher points at.
-function failStartup(detail: string, summary: string): never {
+async function failStartup(detail: string, summary: string): Promise<never> {
   process.stderr.write(`${detail}\n`);
   try {
-    const logPath = daemonLogPath(resolvePaseoHome(process.env));
+    const logPath = await daemonLogPath(resolvePaseoHome(process.env));
     mkdirSync(path.dirname(logPath), { recursive: true });
     appendFileSync(
       logPath,
@@ -212,7 +217,7 @@ function failStartup(detail: string, summary: string): never {
   process.exit(1);
 }
 
-void main().catch((error) => {
-  if (error instanceof Error) failStartup(error.stack ?? error.message, error.message);
-  failStartup(String(error), String(error));
+void main().catch(async (error) => {
+  if (error instanceof Error) await failStartup(error.stack ?? error.message, error.message);
+  await failStartup(String(error), String(error));
 });

@@ -3,23 +3,12 @@ import { i18n } from "@/i18n/i18next";
 import { encodeFilePathForPathSegment, encodeWorkspaceIdForPathSegment } from "@/utils/host-routes";
 import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 
-/** Per-session "Notify me" control; absent when the host cannot apply a notification policy. */
-export interface AgentNotifyControls {
-  /** False when the host-wide setting is Off, so a per-session choice cannot take effect. */
-  available: boolean;
-  /** Explains unsupported/unknown policy without claiming effective On/Off. */
-  unavailableReason?: string;
-  isEnabled: (agentId: string) => boolean;
-  onToggle: (agentId: string, next: boolean) => Promise<void> | void;
-}
-
 export type WorkspaceTabMenuSurface = "desktop" | "mobile";
 
 export interface WorkspaceTabMenuLabels {
   copyResumeCommand: string;
   copyAgentId: string;
   copyTerminalId: string;
-  copyFilePath: string;
   rename: string;
   closeAbove: string;
   closeBelow: string;
@@ -35,7 +24,6 @@ export const DEFAULT_WORKSPACE_TAB_MENU_LABELS: WorkspaceTabMenuLabels = {
   copyResumeCommand: i18n.t("workspace.tabs.menu.copyResumeCommand"),
   copyAgentId: i18n.t("workspace.tabs.menu.copyAgentId"),
   copyTerminalId: i18n.t("workspace.tabs.menu.copyTerminalId"),
-  copyFilePath: i18n.t("workspace.tabs.menu.copyFilePath"),
   rename: i18n.t("workspace.tabs.menu.rename"),
   closeAbove: i18n.t("workspace.tabs.menu.closeAbove"),
   closeBelow: i18n.t("workspace.tabs.menu.closeBelow"),
@@ -59,8 +47,6 @@ export type WorkspaceTabMenuEntry =
         | "arrow-right-to-line"
         | "copy-x"
         | "pencil"
-        | "bell"
-        | "bell-off"
         | "x";
       hint?: string;
       tooltip?: string;
@@ -71,6 +57,11 @@ export type WorkspaceTabMenuEntry =
     }
   | {
       kind: "separator";
+      key: string;
+    }
+  | {
+      /** Where a file tab's reveal, open, download and copy rows go. */
+      kind: "file-actions";
       key: string;
     }
   | {
@@ -88,9 +79,7 @@ interface BuildWorkspaceTabMenuEntriesInput {
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
-  notifications?: AgentNotifyControls;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsBefore: (tabId: string) => Promise<void> | void;
@@ -106,9 +95,7 @@ interface BuildWorkspaceDesktopTabActionsInput {
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onCopyFilePath: (path: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
-  notifications?: AgentNotifyControls;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsToLeft: (tabId: string) => Promise<void> | void;
@@ -170,12 +157,7 @@ function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (tab.target.kind === "working_diff" || tab.target.kind === "changes_tree") {
     return `workspace-working-diff-close-${encodeFilePathForPathSegment(buildDeterministicWorkspaceTabId(tab.target))}`;
   }
-  if (
-    tab.target.kind === "files" ||
-    tab.target.kind === "pull_request" ||
-    tab.target.kind === "context" ||
-    tab.target.kind === "architecture_map"
-  ) {
+  if (tab.target.kind === "files" || tab.target.kind === "pull_request") {
     return `workspace-${tab.target.kind}-close`;
   }
   if (tab.target.kind === "plugin") {
@@ -199,9 +181,7 @@ export function buildWorkspaceTabMenuEntries(
     onCopyResumeCommand,
     onCopyAgentId,
     onCopyTerminalId,
-    onCopyFilePath,
     onReloadAgent,
-    notifications,
     onRenameTab,
     onCloseTab,
     onCloseTabsBefore,
@@ -237,21 +217,6 @@ export function buildWorkspaceTabMenuEntries(
         void onCopyAgentId(agentId);
       },
     });
-    if (notifications) {
-      const enabled = !notifications.unavailableReason && notifications.isEnabled(agentId);
-      entries.push({
-        kind: "item",
-        key: "notify-me",
-        label: "Notify me",
-        icon: notifications.unavailableReason || enabled ? "bell" : "bell-off",
-        hint: notifications.unavailableReason ?? (enabled ? "On" : "Off"),
-        disabled: !notifications.available,
-        testID: `${menuTestIDBase}-notify-me`,
-        onSelect: () => {
-          void notifications.onToggle(agentId, !enabled);
-        },
-      });
-    }
   }
 
   if (tab.target.kind === "terminal") {
@@ -270,18 +235,9 @@ export function buildWorkspaceTabMenuEntries(
   }
 
   if (tab.target.kind === "file") {
-    const filePath = tab.target.path;
-    entries.push({
-      kind: "item",
-      key: "copy-file-path",
-      label: labels.copyFilePath,
-      icon: "copy",
-      testID: `${menuTestIDBase}-copy-file-path`,
-      onSelect: () => {
-        void onCopyFilePath(filePath);
-      },
-    });
+    entries.push({ kind: "file-actions", key: "file-actions" });
     entries.push({ kind: "file-panel-open-with", key: "file-panel-open-with" });
+    entries.push({ kind: "separator", key: "file-separator" });
   }
 
   if (tab.target.kind === "agent" || tab.target.kind === "terminal") {
@@ -377,9 +333,7 @@ export function buildWorkspaceDesktopTabActions(
       onCopyResumeCommand: input.onCopyResumeCommand,
       onCopyAgentId: input.onCopyAgentId,
       onCopyTerminalId: input.onCopyTerminalId,
-      onCopyFilePath: input.onCopyFilePath,
       onReloadAgent: input.onReloadAgent,
-      notifications: input.notifications,
       onRenameTab: input.onRenameTab,
       onCloseTab: input.onCloseTab,
       onCloseTabsBefore: input.onCloseTabsToLeft,

@@ -6,8 +6,11 @@
  * throwaway home; every process it starts is stopped in `finally`.
  */
 
+import {
+  goneProcessPid,
+  plantUnclosableTerminalProgram,
+} from "../../../scripts/test-support/unclosable-terminal.mts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -142,76 +145,6 @@ async function expectClosed(pid: number, trigger: string) {
   await waitFor(() => !isAlive(pid), `${trigger}: terminal program ${pid} is still alive`, 15_000);
 }
 
-// A zombie: a real process with a birth time that SIGKILL cannot remove while its parent (an
-// exec'd `sleep` that never waits) lives. Cleanup can only report it as still alive.
-// The child exits 2 s after the pid is printed, so the shell has already exec'd into `sleep`
-// and cannot reap it. A child that exits at once can be reaped by the shell before the exec.
-// If the process is gone instead of a zombie, the parent is stopped and the fixture is retried.
-async function startZombie(): Promise<{ zombiePid: number; parentPid: number }> {
-  const attempts = 3;
-  for (let attempt = 1; ; attempt++) {
-    const parent = spawn("/bin/sh", ["-c", "sleep 2 & echo $!; exec sleep 600"], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    const zombiePid = await new Promise<number>((resolve) => {
-      parent.stdout!.once("data", (chunk: Buffer) => resolve(Number(chunk.toString().trim())));
-    });
-    parent.unref();
-    const state = await waitFor(async () => {
-      const stat = await psField(zombiePid, "stat");
-      return stat.startsWith("Z") || stat === "" ? stat || "gone" : null;
-    }, `process ${zombiePid} never became a zombie`);
-    if (state !== "gone") return { zombiePid, parentPid: parent.pid! };
-    parent.kill("SIGKILL");
-    if (attempt === attempts) {
-      throw new Error(
-        `process ${zombiePid} was gone before it became a zombie (${attempts} tries)`,
-      );
-    }
-  }
-}
-
-async function psField(pid: number, field: "stat" | "lstart"): Promise<string> {
-  const child = spawn("ps", ["-o", `${field}=`, "-p", String(pid)], {
-    env: { ...process.env, LC_ALL: "C" },
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  let out = "";
-  child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
-  await new Promise((resolve) => child.once("close", resolve));
-  return out.trim();
-}
-
-async function goneProcessPid(): Promise<number> {
-  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await new Promise((resolve) => child.once("exit", resolve));
-  return child.pid!;
-}
-
-// A record as a dead terminal worker leaves it, naming one terminal program that is a zombie.
-async function plantRecordNaming(programPid: number): Promise<void> {
-  const workerPid = await goneProcessPid();
-  const record = {
-    recordId: "planted-record",
-    pid: workerPid,
-    bootId: null,
-    createdAt: new Date().toISOString(),
-    identity: { startedAt: "Thu Jan  1 00:00:00 1970", commandLine: "planted-worker" },
-    protocolVersion: 1,
-    paseoVersion: "0.0.0-test",
-    socketPath: join(paseoHome, "planted-worker.sock"),
-    secret: "planted-secret",
-    terminals: [
-      { id: "planted-terminal", pid: programPid, startedAt: await psField(programPid, "lstart") },
-    ],
-  };
-  writeFileSync(
-    join(paseoHome, "terminal-worker", `${workerPid}.json`),
-    `${JSON.stringify(record, null, 2)}\n`,
-    { mode: 0o600 },
-  );
-}
-
 const trackedPids: number[] = [];
 
 try {
@@ -290,19 +223,20 @@ try {
   console.log("✓ closed and confirmed by the replacement\n");
 
   console.log("Test 8: restart --host --kill-terminals reports a process cleanup could not end");
-  const zombie = await startZombie();
-  trackedPids.push(zombie.parentPid);
-  await plantRecordNaming(zombie.zombiePid);
-  const unconfirmed = await paseo(
-    ["daemon", "restart", "--host", endpoint, "--kill-terminals"],
-    false,
-  );
-  assert.notEqual(unconfirmed.exitCode, 0, "the kill restart fails");
-  const output = unconfirmed.stdout + unconfirmed.stderr;
-  assert(output.includes("Terminal cleanup was not confirmed"), `names the failure:\n${output}`);
-  assert(output.includes(`pid ${zombie.zombiePid}`), `names the surviving pid:\n${output}`);
-  process.kill(zombie.parentPid, "SIGKILL");
-  await expectClosed(zombie.zombiePid, "zombie reaped once its parent exits");
+  const zombie = await plantUnclosableTerminalProgram(paseoHome);
+  try {
+    const unconfirmed = await paseo(
+      ["daemon", "restart", "--host", endpoint, "--kill-terminals"],
+      false,
+    );
+    assert.notEqual(unconfirmed.exitCode, 0, "the kill restart fails");
+    const output = unconfirmed.stdout + unconfirmed.stderr;
+    assert(output.includes("Terminal cleanup was not confirmed"), `names the failure:\n${output}`);
+    assert(output.includes(`pid ${zombie.pid}`), `names the surviving pid:\n${output}`);
+  } finally {
+    zombie.release();
+  }
+  await expectClosed(zombie.pid, "zombie reaped once its parent exits");
   await paseo(["daemon", "stop", "--home", paseoHome]);
   assert.equal(workerRecordCount(), 0, "the next stop retries the cleanup and retires the record");
   console.log("✓ reported, then retried by stop\n");

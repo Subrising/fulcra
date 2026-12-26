@@ -1,6 +1,4 @@
-import { sessionDisplayName } from "@/utils/session-display-name";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
-import type { SidebarConversationLabel } from "@/hooks/sidebar-conversation-labels";
 
 export type WorkspaceHeaderCheckoutState =
   | { kind: "pending" }
@@ -12,7 +10,8 @@ type WorkspaceHeaderRenderState =
   | {
       kind: "ready";
       title: string;
-      subtitle: string;
+      /** The project name, or null when the workspace belongs to no project. */
+      subtitle: string | null;
       /**
        * Whether the project name says anything the workspace name doesn't. It is the fact, not
        * the verdict: a header that stacks the two lines shows the project either way, and one
@@ -43,40 +42,25 @@ function areHeaderLabelsEquivalent(
   return normalizedA === normalizedB;
 }
 
-export function resolveWorkspaceHeader(input: {
-  workspace: WorkspaceDescriptor;
-  conversationLabel?: SidebarConversationLabel | null;
-}): {
+export function resolveWorkspaceHeader(input: { workspace: WorkspaceDescriptor }): {
   title: string;
-  subtitle: string;
+  subtitle: string | null;
 } {
   return {
-    title: sessionDisplayName(
-      input.workspace.name,
-      input.workspace.title,
-      input.conversationLabel?.workspaceName,
-    ),
-    subtitle: sessionDisplayName(
-      input.workspace.projectDisplayName,
-      input.workspace.projectCustomName,
-      input.conversationLabel?.projectName,
-    ),
+    title: input.workspace.name,
+    subtitle: input.workspace.projectDisplayName,
   };
 }
 
 export function resolveWorkspaceHeaderRenderState(input: {
   workspace: WorkspaceDescriptor | null;
   checkoutState: WorkspaceHeaderCheckoutState;
-  conversationLabel?: SidebarConversationLabel | null;
 }): WorkspaceHeaderRenderState {
   if (!input.workspace) {
     return { kind: "skeleton" };
   }
 
-  const header = resolveWorkspaceHeader({
-    workspace: input.workspace,
-    conversationLabel: input.conversationLabel,
-  });
+  const header = resolveWorkspaceHeader({ workspace: input.workspace });
   const checkout = input.checkoutState.kind === "ready" ? input.checkoutState.checkout : null;
   const currentBranchName =
     checkout?.isGit && checkout.currentBranch !== "HEAD"
@@ -87,7 +71,8 @@ export function resolveWorkspaceHeaderRenderState(input: {
     kind: "ready",
     title: header.title,
     subtitle: header.subtitle,
-    isSubtitleDistinct: !areHeaderLabelsEquivalent(header.title, header.subtitle),
+    isSubtitleDistinct:
+      header.subtitle !== null && !areHeaderLabelsEquivalent(header.title, header.subtitle),
     isGitCheckout: checkout?.isGit ?? false,
     currentBranchName,
   };

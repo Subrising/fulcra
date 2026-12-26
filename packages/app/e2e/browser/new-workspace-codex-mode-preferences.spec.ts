@@ -46,13 +46,10 @@ async function seedCodexDefaultPermissionPreferences(page: Page, cwd: string): P
             providerPreferences: {
               codex: {
                 model: modelId,
-                modelChosenByUser: true,
-                modeChosenByUser: true,
-                thinkingChosenByModel: { [modelId]: true },
                 mode: "auto",
                 thinkingByModel: { [modelId]: thinkingOptionId },
               },
-              mock: { model: "ten-second-stream", modelChosenByUser: true },
+              mock: { model: "ten-second-stream" },
             },
           } satisfies FormPreferences),
         );
@@ -89,7 +86,7 @@ async function selectMode(page: Page, label: string): Promise<void> {
   await expect(popup).toBeVisible({ timeout: 10_000 });
   await expectNoTruncation(popup);
 
-  const searchInput = page.getByRole("textbox", { name: /search mode/i });
+  const searchInput = page.getByRole("combobox", { name: /search mode/i });
   await expect(searchInput).toBeVisible({ timeout: 10_000 });
   await searchInput.fill(label);
 

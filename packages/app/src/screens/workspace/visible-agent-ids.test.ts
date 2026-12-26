@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import type { WorkspaceLayout } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { agentIdForViewedTab, selectVisibleAgentIds } from "./visible-agent-ids";
+import { selectVisibleAgentIds } from "./visible-agent-ids";
 
 test("selects only the active agent tab in every visible pane", () => {
   const layout: WorkspaceLayout = {
@@ -111,40 +111,6 @@ test("pane retargeting replaces the viewed agent and duplicate panes collapse to
   }).toEqual({ duplicate: ["agent-a"], retargeted: ["agent-a", "agent-b"] });
 });
 
-test("the selected agent panel keeps its native chat visible and focused", () => {
-  const target = {
-    kind: "plugin" as const,
-    pluginId: "orca-organization-next",
-    panelId: "switch-account",
-    context: "agent" as const,
-    agentId: "viewed",
-  };
-  const layout: WorkspaceLayout = {
-    focusedPaneId: "main",
-    root: { kind: "pane", pane: { id: "main", tabIds: ["panel", "other"], focusedTabId: "panel" } },
-  };
-  const tabs: WorkspaceTab[] = [
-    { tabId: "panel", target, createdAt: 1 },
-    { tabId: "other", target: { kind: "agent", agentId: "hidden" }, createdAt: 2 },
-  ];
-  expect(agentIdForViewedTab(target)).toBe("viewed");
-  expect(
-    selectVisibleAgentIds({ layout, tabs, routeFocused: true, focusedPaneOnly: true }),
-  ).toEqual(["viewed"]);
-  expect(
-    agentIdForViewedTab({
-      kind: "plugin",
-      pluginId: "orca-organization-next",
-      panelId: "settings",
-      context: "workspace",
-    }),
-  ).toBeNull();
-  expect(agentIdForViewedTab({ kind: "terminal", terminalId: "terminal" })).toBeNull();
-  expect(
-    selectVisibleAgentIds({ layout, tabs, routeFocused: false, focusedPaneOnly: true }),
-  ).toEqual([]);
-});
-
 test("single-pane tablet includes its visible Explorer agent without including other splits", () => {
   const layout: WorkspaceLayout = {
     focusedPaneId: "main",
@@ -176,4 +142,43 @@ test("single-pane tablet includes its visible Explorer agent without including o
       explorerPaneId: "explorer",
     }),
   ).toEqual(["a", "b"]);
+});
+
+// A phone's Explorer is an overlay; its pane stays hidden in the layout while it is open.
+test("the shown Explorer contributes its chat even while its pane is hidden", () => {
+  const layout: WorkspaceLayout = {
+    focusedPaneId: "main",
+    root: {
+      kind: "group",
+      group: {
+        id: "root",
+        direction: "horizontal",
+        sizes: [0.78, 0.22],
+        children: [
+          { kind: "pane", pane: { id: "main", tabIds: ["a"], focusedTabId: "a" } },
+          {
+            kind: "pane",
+            pane: { id: "explorer", tabIds: ["b"], focusedTabId: "b", hidden: true },
+          },
+        ],
+      },
+    },
+  };
+  const tabs: WorkspaceTab[] = [
+    { tabId: "a", target: { kind: "agent", agentId: "agent-a" }, createdAt: 1 },
+    { tabId: "b", target: { kind: "agent", agentId: "agent-b" }, createdAt: 2 },
+  ];
+  const compact = {
+    layout,
+    tabs,
+    routeFocused: true,
+    focusedPaneOnly: true,
+    explorerPaneId: "explorer",
+  };
+
+  expect(selectVisibleAgentIds({ ...compact, explorerVisible: true })).toEqual([
+    "agent-a",
+    "agent-b",
+  ]);
+  expect(selectVisibleAgentIds({ ...compact, explorerVisible: false })).toEqual(["agent-a"]);
 });

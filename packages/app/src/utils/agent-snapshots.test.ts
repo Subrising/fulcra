@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { isControlActive, readSelectOption } from "@/agent-controls/option-controls";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "./agent-snapshots";
-import { runtimeUsageRevision } from "@/context/account-session-revision";
 
 function createSnapshot(
   input: Partial<Omit<AgentSnapshotPayload, "labels">> & {
@@ -33,10 +33,40 @@ function createSnapshot(
     persistence: input.persistence ?? null,
     title: input.title ?? null,
     labels: (input.labels ?? {}) as AgentSnapshotPayload["labels"],
+    ...(input.controls ? { controls: input.controls } : {}),
+    ...(input.options ? { options: input.options } : {}),
+    ...(input.sessionMetrics ? { sessionMetrics: input.sessionMetrics } : {}),
   };
 }
 
 describe("normalizeAgentSnapshot", () => {
+  it("keeps a closed agent's stored options and controls, so its Fast control draws", () => {
+    const speed = {
+      type: "select" as const,
+      key: "service_tier",
+      label: "Speed",
+      defaultValue: "default",
+      choices: [
+        { value: "default", label: "Normal" },
+        { value: "priority", label: "Fast" },
+      ],
+    };
+    const agent = normalizeAgentSnapshot(
+      createSnapshot({
+        status: "closed",
+        controls: [speed],
+        options: { service_tier: "priority", sandbox_mode: "read-only" },
+      }),
+      "server-1",
+    );
+
+    expect(agent.status).toBe("closed");
+    expect(agent.controls).toEqual([speed]);
+    expect(agent.options).toEqual({ service_tier: "priority", sandbox_mode: "read-only" });
+    expect(readSelectOption(speed, agent.options ?? {})).toBe("priority");
+    expect(isControlActive(speed, agent.options ?? {})).toBe(true);
+  });
+
   it("round-trips identified active turns through the canonical snapshot boundary", () => {
     const snapshot = createSnapshot({
       status: "running",
@@ -47,6 +77,15 @@ describe("normalizeAgentSnapshot", () => {
       status: "running",
       activeTurn: snapshot.activeTurn,
     });
+  });
+
+  it("round-trips session metrics through the canonical snapshot boundary", () => {
+    const sessionMetrics = [{ label: "Cost", value: "$0.42", tone: "warning" as const }];
+
+    const agent = normalizeAgentSnapshot(createSnapshot({ sessionMetrics }), "server-1");
+
+    expect(agent.sessionMetrics).toEqual(sessionMetrics);
+    expect(projectAgentSnapshot(agent).sessionMetrics).toEqual(sessionMetrics);
   });
 
   it("normalizes identified and legacy active turns at the snapshot boundary", () => {
@@ -115,25 +154,4 @@ describe("normalizeAgentSnapshot", () => {
     expect(empty.parentAgentId).toBeNull();
     expect(nonString.parentAgentId).toBeNull();
   });
-});
-
-it("retains existing live runtime identity for usage fencing without persisting it", () => {
-  const first = {
-    ...createSnapshot({ labels: { "fulcra.account-name": "A" } }),
-    runtimeInstanceId: "runtime-A1",
-  };
-  const agent = normalizeAgentSnapshot(first, "host");
-  const revision = runtimeUsageRevision([agent], agent.id, false);
-  expect(agent.runtimeInstanceId).toBe("runtime-A1");
-  expect(projectAgentSnapshot(agent)).not.toHaveProperty("runtimeInstanceId");
-  expect(runtimeUsageRevision([{ ...agent, updatedAt: new Date(99999999) }], agent.id, false)).toBe(
-    revision,
-  );
-  const secondA = normalizeAgentSnapshot({ ...first, runtimeInstanceId: "runtime-A3" }, "host");
-  expect(runtimeUsageRevision([secondA], agent.id, false)).not.toBe(revision);
-  const legacy = normalizeAgentSnapshot(createSnapshot(), "host");
-  expect(legacy.runtimeInstanceId).toBeUndefined();
-  expect(runtimeUsageRevision([legacy], legacy.id, false)).not.toBe(
-    runtimeUsageRevision([{ ...legacy, updatedAt: new Date(1) }], legacy.id, false),
-  );
 });

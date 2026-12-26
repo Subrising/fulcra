@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { afterEach, describe, expect, test } from "vitest";
 import pino from "pino";
 import net from "node:net";
@@ -70,7 +69,7 @@ async function getAvailablePort(): Promise<number> {
   });
 }
 
-describe("ConnectionOfferV3 (daemon E2E)", () => {
+describe("ConnectionOfferV2 (daemon E2E)", () => {
   const ORIGINAL_ENV = { ...process.env };
 
   afterEach(() => {
@@ -96,7 +95,7 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
         relayPublicEndpoint: daemon.config.relayPublicEndpoint,
         appBaseUrl: daemon.config.appBaseUrl,
       });
-      expect(offerUrl.startsWith("fulcra://pair#offer=")).toBe(true);
+      expect(offerUrl.startsWith("https://app.paseo.sh/#offer=")).toBe(true);
 
       const offer = decodeOfferFromFragmentUrl(offerUrl) as {
         v: number;
@@ -105,11 +104,11 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
         relay: { endpoint: string };
       };
 
-      expect(offer.v).toBe(3);
+      expect(offer.v).toBe(2);
       expect(typeof offer.serverId).toBe("string");
       expect(offer.serverId.length).toBeGreaterThan(0);
       expect(offer.serverId.startsWith("srv_")).toBe(true);
-      expect(offer.relay.endpoint).toBe(daemon.config.relayEndpoint);
+      expect(offer.relay.endpoint).toBe("relay.paseo.sh:443");
       expect(typeof offer.daemonPublicKeyB64).toBe("string");
       expect(offer.daemonPublicKeyB64.length).toBeGreaterThan(0);
       expect(() => Buffer.from(offer.daemonPublicKeyB64, "base64")).not.toThrow();
@@ -134,7 +133,7 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
       cleanup: false,
     });
 
-    let staticDir1: string | null = daemon1.staticDir;
+    let staticDir1: string | null = daemon1.workDir;
     let staticDir2: string | null = null;
 
     try {
@@ -161,7 +160,7 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
         paseoHomeRoot: tempHomeRoot,
         cleanup: false,
       });
-      staticDir2 = daemon2.staticDir;
+      staticDir2 = daemon2.workDir;
 
       try {
         const offerUrl2 = await getPairingOfferUrl({
@@ -265,14 +264,8 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
         cause: err,
       });
     } finally {
-      // Wait for the supervisor to exit before the home is removed. A worker that still writes
-      // into it makes rm fail with ENOTEMPTY.
-      if (proc.exitCode === null && proc.signalCode === null) {
-        const exited = once(proc, "exit");
-        proc.kill();
-        await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
-      }
-      await rm(tempHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      proc.kill();
+      await rm(tempHome, { recursive: true, force: true });
     }
   }, 30000);
 });

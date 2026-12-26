@@ -1,5 +1,3 @@
-// FULCRA(trusted-bundle): configured routing preserves verified bundle/principal/lifetime admission.
-import { LEGACY_CONTROLLER_PLUGIN_ID } from "@getpaseo/protocol/bundled-controller";
 import type { AppState } from "react-native";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import type {
@@ -8,56 +6,11 @@ import type {
   StartDaemonIfEnabledInput,
 } from "@/runtime/daemon-start-service";
 import type { Href } from "expo-router";
-import { buildPluginSurfaceRoute } from "@/plugins/routes";
-
 import {
   buildHostRootRoute,
   buildHostWorkspaceRoute,
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
 } from "@/utils/host-routes";
-
-export const ORCA_ORGANIZATION_PLUGIN_ID = LEGACY_CONTROLLER_PLUGIN_ID;
-export const ORCA_ORGANIZATION_SIDEBAR_ID = "organization";
-
-export type OrcaHomeAvailability = "unknown" | "present" | "absent";
-
-/**
- * Orca home lives in a plugin surface, and the catalog that would contain it arrives
- * asynchronously after connect. Redirecting before it lands is permanent, so a cold start with
- * Orca installed would be thrown to the fallback and never come back.
- *
- * "unknown" is therefore only reported while an answer is still genuinely coming: connected,
- * plugins supported, catalog not yet settled. Offline, unsupported, and asked-and-failed all
- * resolve to "absent" — they cannot render a plugin surface anyway, and treating them as
- * pending would hold the splash forever.
- */
-/**
- * A cold start passes through three states that all look like "no Orca home" if you only read
- * booleans: the connection is still opening, the host has not sent its features yet, and the
- * catalog has not arrived. Only the last of those was treated as pending before, so a host that
- * does have Orca home was redirected away permanently. Known absence still answers immediately,
- * and `unknownSettledByBound` keeps an unanswered host from waiting forever.
- */
-export const ORCA_HOME_UNKNOWN_BOUND_MS = 5_000;
-
-export type HostConnectionPhase = "idle" | "connecting" | "online" | "offline" | "error";
-
-export function resolveOrcaHomeAvailability(input: {
-  connection: HostConnectionPhase;
-  pluginsSupported: boolean | null;
-  catalogSettled: boolean;
-  hasOrganizationSidebarSurface: boolean;
-  unknownSettledByBound?: boolean;
-}): OrcaHomeAvailability {
-  if (input.hasOrganizationSidebarSurface) return "present";
-  // Offline and failed hosts are answered, not pending: the app stays usable without a host.
-  if (input.connection === "offline" || input.connection === "error") return "absent";
-  if (input.unknownSettledByBound) return "absent";
-  if (input.connection !== "online") return "unknown";
-  if (input.pluginsSupported === null) return "unknown";
-  if (!input.pluginsSupported) return "absent";
-  return input.catalogSettled ? "absent" : "unknown";
-}
 
 export interface HostRuntimeBootstrapStore {
   boot: () => Promise<void>;
@@ -73,9 +26,15 @@ export interface StartHostRuntimeBootstrapInput {
   shouldStartDaemon: DaemonStartCondition;
 }
 
-export function startHostRuntimeBootstrap(input: StartHostRuntimeBootstrapInput): void {
+/**
+ * Starts every source that can add a host at launch: the registry boot with its connection probes,
+ * and the managed daemon. Settles once none of them can still add one.
+ */
+export async function startHostRuntimeBootstrap(
+  input: StartHostRuntimeBootstrapInput,
+): Promise<void> {
   const registryReady = input.store.boot();
-  void input.daemonStartService.startIfEnabled({
+  const daemonStart = input.daemonStartService.startIfEnabled({
     shouldStart: async () => {
       await registryReady;
       return typeof input.shouldStartDaemon === "boolean"
@@ -83,6 +42,7 @@ export function startHostRuntimeBootstrap(input: StartHostRuntimeBootstrapInput)
         : input.shouldStartDaemon();
     },
   });
+  await Promise.allSettled([registryReady, daemonStart]);
 }
 
 const WELCOME_ROUTE: Href = "/welcome";
@@ -123,20 +83,6 @@ export function resolveStartupNavigationReady(input: { startupBlocker: StartupBl
   return input.startupBlocker.kind !== "managed-daemon-starting";
 }
 
-export function shouldRunStartupGiveUpTimer(input: {
-  startupBlocker: StartupBlocker;
-  anyOnlineHostServerId: string | null;
-  hasGivenUpWaitingForHost: boolean;
-}): boolean {
-  if (input.anyOnlineHostServerId) {
-    return false;
-  }
-  if (input.hasGivenUpWaitingForHost) {
-    return false;
-  }
-  return input.startupBlocker.kind === "none";
-}
-
 export type StartupRegistryStatus = "loading" | "ready";
 
 export interface IndexStartupRouteTarget {
@@ -163,7 +109,10 @@ export interface ResolveIndexStartupRouteInput extends ResolveStartupRouteBaseIn
   workspaceSelection: ActiveWorkspaceSelection | null;
   workspaceSelectionStatus: WorkspaceSelectionStatus;
   isWorkspaceSelectionLoaded: boolean;
-  hasGivenUpWaitingForHost: boolean;
+  /** A startup host source can still add a host; see `startHostRuntimeBootstrap`. */
+  isWaitingForHost: boolean;
+  /** Setup may still open over the empty home; see `useIsSetupDecisionPending`. */
+  isWaitingForSetup: boolean;
 }
 
 export interface ResolveHostStartupRouteInput extends ResolveStartupRouteBaseInput {
@@ -201,35 +150,16 @@ export function resolveWorkspaceSelectionStatus(input: {
 
 export function resolveHostIndexRoute(input: {
   serverId: string;
-  /** The host's configured bundled controller (legacy ID when not yet known). */
-  controllerPluginId?: string;
   workspaceSelection: ActiveWorkspaceSelection | null;
   workspaceSelectionStatus: WorkspaceSelectionStatus;
-  orcaHome: OrcaHomeAvailability;
-}): Href | null {
+}): Href {
   if (
     input.workspaceSelection?.serverId === input.serverId &&
     shouldRestoreWorkspaceSelection(input)
   ) {
     return buildHostWorkspaceRoute(input.serverId, input.workspaceSelection.workspaceId);
   }
-  // Orca home is a plugin surface, and a host that does not have that plugin installed has
-  // nowhere to render it: the surface screen shows "This plugin surface is unavailable" with
-  // no shell chrome, so there is no menu and no way back to settings. Sending a fresh install
-  // there strands it on the first screen it ever shows. Fall back to the built-in route this
-  // used before the surface existed.
-  // Null keeps the caller on its splash for the brief window where the catalog is still
-  // arriving. A remembered workspace is resolved above and never waits on it.
-  if (input.orcaHome === "unknown") return null;
-  if (input.orcaHome === "absent") return buildOpenProjectRoute();
-  return buildPluginSurfaceRoute(
-    input.serverId,
-    input.controllerPluginId ?? ORCA_ORGANIZATION_PLUGIN_ID,
-    {
-      kind: "sidebar",
-      id: ORCA_ORGANIZATION_SIDEBAR_ID,
-    },
-  );
+  return buildNewWorkspaceRoute({ serverId: input.serverId });
 }
 
 function isIndexPathname(pathname: string) {
@@ -264,6 +194,12 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
     };
   }
 
+  // Without a workspace to restore, startup lands on the empty home. A new user's setup opens
+  // over it, so hold the splash until that is known instead of flashing the home first.
+  if (input.isWaitingForSetup) {
+    return { kind: "splash" };
+  }
+
   if (input.anyOnlineHostServerId) {
     return { kind: "redirect", href: buildHostRootRoute(input.anyOnlineHostServerId) };
   }
@@ -273,11 +209,11 @@ function resolveReadyIndexStartupRoute(input: ResolveIndexStartupRouteInput): St
     return { kind: "redirect", href: buildHostRootRoute(savedHostServerId) };
   }
 
-  if (input.hasGivenUpWaitingForHost) {
-    return { kind: "redirect", href: WELCOME_ROUTE };
+  if (input.isWaitingForHost) {
+    return { kind: "splash" };
   }
 
-  return { kind: "splash" };
+  return { kind: "redirect", href: WELCOME_ROUTE };
 }
 
 function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): StartupRouteDecision {
@@ -287,7 +223,7 @@ function resolveReadyHostStartupRoute(input: ResolveHostStartupRouteInput): Star
 
   const fallbackServerId = input.hosts[0]?.serverId ?? null;
   if (fallbackServerId) {
-    return { kind: "redirect", href: buildOpenProjectRoute() };
+    return { kind: "redirect", href: buildNewWorkspaceRoute({ serverId: fallbackServerId }) };
   }
 
   return { kind: "redirect", href: WELCOME_ROUTE };

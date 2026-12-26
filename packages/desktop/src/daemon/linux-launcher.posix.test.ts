@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,17 +19,48 @@ const it = test.runIf(process.platform === "linux");
 const require = createRequire(import.meta.url);
 const afterPack = require("../../scripts/after-pack.js").default;
 
-// scripts/linux-sandbox/index.js renames <appOutDir>/<productName> to .bin and installs the
-// launcher shim in its place, so a fixture that writes any other filename makes afterPack
-// rename a file that is not there. Read the name from the same manifest that script reads:
-// a literal here goes stale on the next product rename and takes all nine cases with it.
-const EXECUTABLE_NAME: string = require("../../package.json").productName;
+function installStatusGrep(commands: string, noNewPrivs: boolean) {
+  writeFileSync(join(commands, "status"), `NoNewPrivs:\t${noNewPrivs ? 1 : 0}\n`);
+  writeFileSync(
+    join(commands, "grep"),
+    `#!/bin/sh
+for arg do
+  shift
+  if [ "$arg" = /proc/self/status ]; then
+    arg="$(dirname "$0")/status"
+  fi
+  set -- "$@" "$arg"
+done
+command -p grep "$@"
+`,
+  );
+  chmodSync(join(commands, "grep"), 0o755);
+}
+
+it("reads the fixture status with an explicit grep pattern argument", () => {
+  const commands = mkdtempSync(join(tmpdir(), "paseo-grep-"));
+  try {
+    for (const restricted of [false, true]) {
+      installStatusGrep(commands, restricted);
+      const result = spawnSync(join(commands, "grep"), [
+        "-q",
+        "-e",
+        "^NoNewPrivs:[[:space:]]*0$",
+        "/proc/self/status",
+      ]);
+      expect(result.status).toBe(restricted ? 1 : 0);
+    }
+  } finally {
+    rmSync(commands, { recursive: true, force: true });
+  }
+});
 
 async function launch(
   options: {
     namespaces?: boolean;
     helper?: string;
     mount?: string;
+    noNewPrivs?: boolean;
     env?: NodeJS.ProcessEnv;
     args?: string[];
     symlink?: boolean;
@@ -35,13 +74,14 @@ async function launch(
     mkdirSync(app);
     mkdirSync(commands);
     writeFileSync(
-      join(app, EXECUTABLE_NAME),
+      join(app, "Fulcra"),
       `#!${process.execPath}\nconsole.log(JSON.stringify(process.argv.slice(2)));\n`,
     );
-    chmodSync(join(app, EXECUTABLE_NAME), 0o755);
+    chmodSync(join(app, "Fulcra"), 0o755);
     // The command interface represents the host's userns policy, independent of CI's host.
     writeFileSync(join(commands, "unshare"), `#!/bin/sh\nexit ${options.namespaces ? 0 : 1}\n`);
     chmodSync(join(commands, "unshare"), 0o755);
+    installStatusGrep(commands, options.noNewPrivs ?? false);
     for (const [name, output] of Object.entries({
       stat: options.helper ?? "1000:755",
       findmnt: options.mount ?? "rw",
@@ -51,23 +91,10 @@ async function launch(
     }
     writeFileSync(join(app, "chrome-sandbox"), "helper");
     chmodSync(join(app, "chrome-sandbox"), 0o755);
-    await afterPack({
-      appOutDir: app,
-      electronPlatformName: "linux",
-      arch: 1,
-      packager: { appInfo: { productFilename: EXECUTABLE_NAME } },
-    });
-    if (options.rerun)
-      await afterPack({
-        appOutDir: app,
-        electronPlatformName: "linux",
-        arch: 1,
-        packager: { appInfo: { productFilename: EXECUTABLE_NAME } },
-      });
-    // The symlink keeps its own name: it stands in for the ~/.local/bin/paseo CLI symlink,
-    // which still points at the launcher and is not renamed with the product.
-    const executablePath = options.symlink ? join(root, "paseo") : join(app, EXECUTABLE_NAME);
-    if (options.symlink) symlinkSync(join(app, EXECUTABLE_NAME), executablePath);
+    await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1 });
+    if (options.rerun) await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1 });
+    const executablePath = options.symlink ? join(root, "paseo") : join(app, "Fulcra");
+    if (options.symlink) symlinkSync(join(app, "Fulcra"), executablePath);
     const args = options.args ?? ["path with spaces", "$(touch never)", "semi;colon", "*.txt"];
     const result = spawnSync(executablePath, args, {
       encoding: "utf8",
@@ -75,7 +102,7 @@ async function launch(
         ...process.env,
         FORCE_COLOR: undefined,
         PATH: `${commands}:${process.env.PATH}`,
-        APPIMAGE: `/tmp/${EXECUTABLE_NAME}.AppImage`,
+        APPIMAGE: "/tmp/Paseo.AppImage",
         PASEO_DESKTOP_SMOKE: "0",
         ...options.env,
       },
@@ -103,6 +130,16 @@ it("keeps sandboxing via the installed root-owned helper when userns is denied",
   const result = await launch({ helper: "0:4755", env: { APPIMAGE: "" } });
   expect(result.args).toEqual(result.input);
   expect(result.stderr).toContain("[linux-sandbox] enabled: root-owned SUID helper available");
+});
+
+it("rejects the root-owned helper when NoNewPrivs prevents gaining privileges", async () => {
+  const result = await launch({
+    helper: "0:4755",
+    noNewPrivs: true,
+    env: { APPIMAGE: "" },
+  });
+  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.stderr).toContain("no usable SUID helper");
 });
 
 it("does not trust 4755 on a nosuid mount", async () => {
@@ -139,4 +176,29 @@ it("applies a debugging environment sandbox override before Chromium starts", as
   });
   expect(result.args).toEqual(["--no-sandbox", ...result.input]);
   expect(result.stderr).toContain("requested by PASEO_ELECTRON_FLAGS");
+});
+
+it("flips the fuses on the real binary before the launcher takes its name, only once per build", async () => {
+  const app = mkdtempSync(join(tmpdir(), "paseo-fuses-"));
+  try {
+    const flipped: string[] = [];
+    const packager = {
+      async doAddElectronFuses(context: { appOutDir: string }) {
+        flipped.push(readFileSync(join(context.appOutDir, "Fulcra"), "utf8"));
+      },
+    };
+    writeFileSync(join(app, "Fulcra"), "electron binary");
+    await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1, packager });
+    // electron-builder calls this after the hook; it must not touch the launcher script.
+    await packager.doAddElectronFuses({ appOutDir: app });
+    expect(flipped).toEqual(["electron binary"]);
+    expect(readFileSync(join(app, "Fulcra.bin"), "utf8")).toBe("electron binary");
+
+    writeFileSync(join(app, "Fulcra"), "second architecture");
+    rmSync(join(app, "Fulcra.bin"));
+    await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1, packager });
+    expect(flipped).toEqual(["electron binary", "second architecture"]);
+  } finally {
+    rmSync(app, { recursive: true, force: true });
+  }
 });

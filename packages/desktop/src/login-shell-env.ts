@@ -7,6 +7,7 @@ import { spawnSync as defaultSpawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { userInfo as defaultUserInfo } from "node:os";
 import { basename } from "node:path";
+import { stripLinuxDesktopRuntimeEnv } from "@getpaseo/server/process";
 import defaultLog from "electron-log/main";
 
 const DEFAULT_RESOLVE_TIMEOUT_MS = 30_000;
@@ -409,6 +410,7 @@ function resolveShellEnv({ deps, timeoutMs }: ResolveShellEnvInput): ResolvedShe
   delete shellEnv.PASEO_NODE_ENV;
   delete shellEnv.PASEO_DESKTOP_MANAGED;
   delete shellEnv.PASEO_SUPERVISED;
+  stripLinuxDesktopRuntimeEnv(shellEnv, { platform: deps.platform });
 
   deps.logger.info("[login-shell-env] start", {
     shell,
@@ -527,9 +529,7 @@ export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): voi
         ? error.details
         : { reason: "throw", shell: deps.env.SHELL ?? undefined };
     const cause = error instanceof Error ? error.cause : undefined;
-    // Windows has no login shell. Keeping the inherited env is the normal path there.
-    const log = details.reason === "win32" ? deps.logger.info : deps.logger.warn;
-    log.call(deps.logger, "[login-shell-env] failed; keeping inherited env", {
+    deps.logger.warn("[login-shell-env] failed; keeping inherited env", {
       ...details,
       durationMs: deps.now() - startedAt,
       timeoutMs,

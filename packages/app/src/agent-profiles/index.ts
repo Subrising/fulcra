@@ -6,12 +6,11 @@
  * it, pinning it to the model picker, and drawing a profile's glyph. Everything
  * else (the form model, the catalog and feature probes, the materialization
  * rules, the icon registry, the row and modal chrome) is internal; import from
- * `@/agent-profiles` for stateful APIs. Stateless renderer consumers use
- * `@/agent-profiles/presentation` for the real glyph and picker view types;
- * other paths remain internal.
+ * `@/agent-profiles`, never a path inside it.
  *
- * `useAgentProfilePicker` deliberately hands the picker a flat row view model
- * and one `applyProfile(id)` callback rather than the profiles themselves: what
+ * `useAgentProfilePicker` deliberately hands the picker — and the Command Center,
+ * which offers the same rows — a flat row view model and one `applyProfile(id)`
+ * callback rather than the profiles themselves: what
  * a profile contains, and how it reaches a live agent versus a draft, stays in
  * here.
  */
@@ -27,5 +26,8 @@ export {
   type AgentProfilePickerRow,
   type DraftAgentProfileControls,
 } from "./internal/use-agent-profile-picker";
-export { AgentProfileGlyph } from "./presentation";
-export { AgentProfilesSection } from "./settings/agent-profiles-section";
+export { AgentProfileGlyph } from "./internal/agent-profile-glyph";
+export {
+  AgentProfilesPage,
+  type AgentProfilesBeforeLeaveGuard,
+} from "./settings/agent-profiles-section";

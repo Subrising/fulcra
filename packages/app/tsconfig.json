@@ -3,8 +3,7 @@
   "compilerOptions": {
     "strict": true,
     "paths": {
-      "@/*": ["./src/*"],
-      "zod": ["../../node_modules/zod"]
+      "@/*": ["./src/*"]
     }
   },
   "include": [
@@ -14,5 +13,6 @@
     "expo-env.d.ts",
     "nativewind-env.d.ts",
     "react-native-web.d.ts"
-  ]
+  ],
+  "exclude": ["gpui"]
 }

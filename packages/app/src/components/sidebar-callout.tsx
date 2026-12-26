@@ -1,5 +1,4 @@
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
-import { X } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -40,11 +39,6 @@ export function SidebarCallout({
   onDismiss,
   testID,
 }: SidebarCalloutProps) {
-  const touch = useTouchTargets();
-  const dismissStyle = useMemo(
-    () => [styles.dismissButton, touch && touchTargetStyles.icon],
-    [touch],
-  );
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const visibleActions = (actions ?? []).slice(0, 2);
@@ -75,7 +69,7 @@ export function SidebarCallout({
               <Pressable
                 onPress={onDismiss}
                 hitSlop={8}
-                style={dismissStyle}
+                style={styles.dismissButton}
                 testID={testID ? `${testID}-dismiss` : undefined}
                 accessibilityLabel={t("sidebarCallout.dismiss")}
                 accessibilityRole="button"
@@ -121,7 +115,6 @@ function SidebarCalloutActionButton({
   action: SidebarCalloutAction;
   testID?: string;
 }) {
-  const touch = useTouchTargets();
   const isPrimary = action.variant === "primary";
   const labelStyle = useMemo(
     () => [styles.actionLabel, isPrimary ? styles.actionLabelPrimary : styles.actionLabelSecondary],
@@ -130,12 +123,11 @@ function SidebarCalloutActionButton({
   const pressableStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.actionButton,
-      touch && touchTargetStyles.icon,
       isPrimary ? styles.actionButtonPrimary : styles.actionButtonSecondary,
       pressed ? styles.actionButtonPressed : null,
       action.disabled ? styles.actionButtonDisabled : null,
     ],
-    [action.disabled, isPrimary, touch],
+    [action.disabled, isPrimary],
   );
   return (
     <Pressable

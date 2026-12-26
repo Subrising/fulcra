@@ -1,7 +1,6 @@
 import { Command } from "commander";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { controllerPluginIdFromTrustedReports } from "@getpaseo/protocol/bundled-controller";
 import { connectToDaemon } from "../utils/client.js";
 import { addDaemonHostOption, withGlobalOptions } from "../utils/command-options.js";
 import { parseDuration } from "../utils/duration.js";
@@ -9,7 +8,7 @@ import type { DaemonTarget } from "../utils/daemon-target.js";
 import { loadOutputSchema } from "./agent/run.js";
 
 // Fulcra 0.2.17 (FU-58): `fulcra ask`, a one-shot model call for apps. No tools, no agent, no workspace, no session
-// record: the controller runs the Claude CLI once on a pooled account and returns the answer. A usage limit marks that
+// record: the daemon runs the Claude CLI once on a pooled account and returns the answer. A usage limit marks that
 // account limited and the call moves once to the next usable account. The answer is JSON on stdout.
 
 /** The model when --model is not given. */
@@ -19,7 +18,6 @@ const POLL_MS = 1000;
 /** The host's own bound is --timeout for the whole ask; this margin covers its start-up and the polling. */
 const WAIT_MARGIN_MS = 30_000;
 
-const started = z.object({ id: z.string() });
 const polled = z.object({
   state: z.enum(["running", "done", "failed"]),
   result: z
@@ -34,19 +32,17 @@ const polled = z.object({
 });
 export type AskResult = NonNullable<z.infer<typeof polled>["result"]>;
 
-export interface AskClient {
-  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown>;
-  getPluginCatalog?(): Promise<{
-    trustedPlugins?: readonly { id: string; contract?: "1.1"; hooks: readonly string[] }[];
-  }>;
-}
-
 export interface AskInput {
   prompt: string;
   model: string;
   schema?: Record<string, unknown>;
   account?: string;
   timeoutMs: number;
+}
+
+export interface AskClient {
+  askStart(input: AskInput): Promise<{ id: string }>;
+  askResult(id: string): Promise<unknown>;
 }
 
 export class AskCommandError extends Error {
@@ -71,23 +67,11 @@ export async function runAsk(
   // One deadline for the whole ask, measured from here: the host gives the call --timeout in total (a retry on the next
   // account gets what is left), and this margin covers the start-up and the polling.
   const startedAt = now();
-  const catalog = await client.getPluginCatalog?.().catch(() => undefined);
-  const plugin = controllerPluginIdFromTrustedReports(catalog?.trustedPlugins);
-  const { id } = started.parse(
-    await client.invokePluginRpc(plugin, "organization.ask.start", {
-      prompt: input.prompt,
-      model: input.model,
-      ...(input.schema ? { schema: input.schema } : {}),
-      ...(input.account ? { account: input.account } : {}),
-      timeoutMs: input.timeoutMs,
-    }),
-  );
+  const { id } = await client.askStart(input);
   const deadline = startedAt + input.timeoutMs + WAIT_MARGIN_MS;
   for (;;) {
     await sleep(POLL_MS);
-    const view = polled.parse(
-      await client.invokePluginRpc(plugin, "organization.ask.result", { id }),
-    );
+    const view = polled.parse(await client.askResult(id));
     if (view.state === "done" && view.result) return view.result;
     if (view.state === "failed")
       throw new AskCommandError(

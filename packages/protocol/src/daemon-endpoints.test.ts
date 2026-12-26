@@ -127,6 +127,30 @@ describe("relay websocket URL versioning", () => {
     expect(url.searchParams.get("connectionId")).toBe("conn_abc123");
   });
 
+  test("uses routeId in ?serverId= when provided and falls back to serverId", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const withRoute = new URL(
+      buildRelayWebSocketUrl({
+        endpoint: "relay.paseo.sh:443",
+        useTls: true,
+        serverId: "srv_test",
+        routeId,
+        role: "client",
+      }),
+    );
+    expect(withRoute.searchParams.get("serverId")).toBe(routeId);
+
+    const withoutRoute = new URL(
+      buildRelayWebSocketUrl({
+        endpoint: "relay.paseo.sh:443",
+        useTls: true,
+        serverId: "srv_test",
+        role: "client",
+      }),
+    );
+    expect(withoutRoute.searchParams.get("serverId")).toBe("srv_test");
+  });
+
   test("allows explicitly requesting v1 relay URLs", () => {
     const url = new URL(
       buildRelayWebSocketUrl({
@@ -215,57 +239,12 @@ describe("shouldUseTlsForDefaultHostedRelay", () => {
 });
 
 describe("relay connection URI", () => {
-  test("refuses legacy relay URI rather than upgrading missing pairing authority", () => {
-    expect(() =>
-      parseRelayConnectionUri("relay://relay.paseo.sh:443/srv_test?key=legacy&ssl=true"),
-    ).toThrow("Update Fulcra to pair");
-    expect(() =>
-      parseRelayConnectionUri("relay://relay.paseo.sh:443/srv_test?v=2&key=legacy&ssl=true"),
-    ).toThrow("Update Fulcra to pair");
-  });
-
-  test("refuses missing or malformed V3 pairing credentials without exposing them", () => {
-    const valid = new URL("relay://relay.paseo.sh:443/srv_test");
-    valid.searchParams.set("v", "3");
-    valid.searchParams.set("ssl", "true");
-    valid.searchParams.set("key", Buffer.alloc(32, 1).toString("base64"));
-    valid.searchParams.set("pairingId", "A".repeat(22));
-    valid.searchParams.set("pairingSecret", "B".repeat(43));
-    valid.searchParams.set("pairingExpiresAt", "2099-01-01T00:00:00.000Z");
-    for (const field of ["pairingId", "pairingSecret", "pairingExpiresAt"]) {
-      const missing = new URL(valid);
-      missing.searchParams.delete(field);
-      expect(() => parseRelayConnectionUri(missing.toString())).toThrow("Invalid pairing offer");
-    }
-    valid.searchParams.set("pairingSecret", "PRIVATE_PAIRING_SENTINEL");
-    valid.searchParams.set("pairingExpiresAt", "not-an-expiry");
-    expect(() => parseRelayConnectionUri(valid.toString())).toThrow("Invalid pairing offer");
-  });
-
-  test("preserves strict V3 public relay TLS refusal", () => {
-    const uri =
-      "relay://relay.paseo.sh:443/srv_test?v=3&key=" +
-      encodeURIComponent(Buffer.alloc(32, 1).toString("base64")) +
-      "&pairingId=" +
-      "A".repeat(22) +
-      "&pairingSecret=" +
-      "B".repeat(43) +
-      "&pairingExpiresAt=2099-01-01T00%3A00%3A00.000Z";
-    expect(() => parseRelayConnectionUri(uri)).toThrow("secure connection");
-  });
-
   test("round-trips the offer and password through a direct URI and connect wrapper", () => {
     const parts = {
       offer: {
-        v: 3 as const,
+        v: 2 as const,
         serverId: "srv_test",
-        daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
-        pairing: {
-          id: "A".repeat(22),
-          secret: "B".repeat(43),
-          expiresAt: "2099-01-01T00:00:00.000Z",
-        },
-        hostLabel: "Test host",
+        daemonPublicKeyB64: "abc+/=",
         relay: { endpoint: "relay.paseo.sh:443", useTls: true },
       },
       password: "two words",
@@ -279,18 +258,15 @@ describe("relay connection URI", () => {
 });
 
 describe("relay connection URI security mode", () => {
-  // FULCRA(FU-657): Fulcra pairs only with v3 offers (one-time pairing grant). The upstream cases
-  // use v2 offers, which Fulcra refuses with "Update Fulcra to pair"; the security checks are kept.
-  const pairedOffer = {
-    v: 3 as const,
-    serverId: "srv_test",
-    daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
-    pairing: { id: "A".repeat(22), secret: "B".repeat(43), expiresAt: "2099-01-01T00:00:00.000Z" },
-    relay: { endpoint: "relay.example.com:443", useTls: true },
-  };
   test("round-trips a protected minimum security mode", () => {
     const uri = serializeRelayConnectionUri({
-      offer: { ...pairedOffer, minimumSecurityMode: "protected" },
+      offer: {
+        v: 2,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "key",
+        relay: { endpoint: "relay.example.com:443", useTls: true },
+        minimumSecurityMode: "protected",
+      },
     });
 
     expect(new URL(uri).searchParams.get("security")).toBe("protected");
@@ -299,7 +275,12 @@ describe("relay connection URI security mode", () => {
 
   test("omits the security parameter when the offer has no minimum", () => {
     const uri = serializeRelayConnectionUri({
-      offer: pairedOffer,
+      offer: {
+        v: 2,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "key",
+        relay: { endpoint: "relay.example.com:443", useTls: true },
+      },
     });
 
     expect(new URL(uri).searchParams.has("security")).toBe(false);
@@ -310,5 +291,62 @@ describe("relay connection URI security mode", () => {
     expect(() =>
       parseRelayConnectionUri("relay://relay.example.com:443/srv_test?key=k&security=legacy"),
     ).toThrow("unsupported security mode");
+  });
+
+  test("round-trips v: 3 route= query parameter through relay:// and #connect= URIs", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const parts = {
+      offer: {
+        v: 3 as const,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc+/=",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: true, routeId },
+        minimumSecurityMode: "protected" as const,
+      },
+      password: "two words",
+    };
+
+    const uri = serializeRelayConnectionUri(parts);
+    const parsedUrl = new URL(uri);
+    expect(parsedUrl.pathname).toBe("/srv_test");
+    expect(parsedUrl.searchParams.get("route")).toBe(routeId);
+    expect(parseRelayConnectionUri(uri)).toEqual(parts);
+    expect(
+      parseRelayConnectionUri(`https://app.paseo.sh/#connect=${encodeURIComponent(uri)}`),
+    ).toEqual(parts);
+  });
+
+  test("applies port-443 TLS default when serializing v3 offers that omit useTls while preserving explicit false", () => {
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const omittedTlsUri = serializeRelayConnectionUri({
+      offer: {
+        v: 3,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc",
+        relay: { endpoint: "relay.paseo.sh:443", routeId },
+      },
+    });
+    expect(new URL(omittedTlsUri).searchParams.get("ssl")).toBe("true");
+    expect(parseRelayConnectionUri(omittedTlsUri).offer.relay.useTls).toBe(true);
+
+    const explicitFalseUri = serializeRelayConnectionUri({
+      offer: {
+        v: 3,
+        serverId: "srv_test",
+        daemonPublicKeyB64: "abc",
+        relay: { endpoint: "relay.paseo.sh:443", useTls: false, routeId },
+      },
+    });
+    expect(new URL(explicitFalseUri).searchParams.has("ssl")).toBe(false);
+    expect(parseRelayConnectionUri(explicitFalseUri).offer.relay.useTls).toBe(false);
+  });
+
+  test.each([
+    "relay://relay.example.com:443/srv_test?key=k&route=",
+    "relay://relay.example.com:443/srv_test?key=k&route=srv_other",
+    "relay://relay.example.com:443/srv_test?key=k&route=rt-bad",
+    "relay://relay.example.com:443/srv_test?key=k&route=rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq&route=rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+  ])("rejects invalid route parameter in %s", (badUri) => {
+    expect(() => parseRelayConnectionUri(badUri)).toThrow();
   });
 });

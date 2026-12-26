@@ -1,6 +1,3 @@
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
@@ -12,6 +9,7 @@ import {
 } from "../host-memory-guard.js";
 import { AgentManager } from "./agent-manager.js";
 import { createAgentCommand } from "./create-agent/create.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 
 const logger = createTestLogger();
 
@@ -34,7 +32,7 @@ const high: HostMemoryReading = {
 const normal: HostMemoryReading = { ...high, level: "normal", swapUsedPercent: 20 };
 
 test("a new agent is refused under memory pressure and nothing is registered", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "memory-guard-"));
+  const cwd = createTempDirSync("memory-guard-");
   const manager = managerWith(high);
   await expect(
     manager.createAgent({ provider: "codex", cwd }, undefined, { workspaceId: undefined }),
@@ -43,7 +41,7 @@ test("a new agent is refused under memory pressure and nothing is registered", a
 });
 
 test("a new agent starts when memory is normal", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "memory-guard-"));
+  const cwd = createTempDirSync("memory-guard-");
   const manager = managerWith(normal);
   const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
     workspaceId: undefined,
@@ -52,7 +50,7 @@ test("a new agent starts when memory is normal", async () => {
 });
 
 test("internal helpers are not refused", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "memory-guard-"));
+  const cwd = createTempDirSync("memory-guard-");
   const manager = managerWith(high);
   const agent = await manager.createAgent({ provider: "codex", cwd, internal: true }, undefined, {
     workspaceId: undefined,
@@ -61,7 +59,7 @@ test("internal helpers are not refused", async () => {
 });
 
 test("the create command returns the plain-words reason to its caller", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "memory-guard-"));
+  const cwd = createTempDirSync("memory-guard-");
   const manager = managerWith(high);
   const result = createAgentCommand(
     {
@@ -89,7 +87,7 @@ test("the create command returns the plain-words reason to its caller", async ()
 });
 
 test("the create command returns the low-disk reason to its caller", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "memory-guard-"));
+  const cwd = createTempDirSync("memory-guard-");
   const manager = managerWith({ ...normal, swapDiskFreeBytes: 12 * 1024 ** 3 });
   const result = createAgentCommand(
     {

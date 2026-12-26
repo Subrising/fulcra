@@ -12,13 +12,14 @@ import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WORKSPACE_SECONDARY_HEADER_HEIGHT } from "@/constants/layout";
-import { TOUCH_TARGET, touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import {
   iconButtonChromeGlyphSize,
+  iconButtonChromeHitSlop,
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
   smallIconButtonChromeFrameSize,
+  type IconButtonChromeSize,
 } from "@/components/ui/icon-button-chrome";
 import { WORKSPACE_PANE_TRAILING_GLYPH_RAIL } from "@/components/tree-primitives";
 
@@ -32,10 +33,8 @@ export function PaneContentToolbar({
   style?: StyleProp<ViewStyle>;
   testID?: string;
 }) {
-  // On a touch screen the toolbar holds 48 px buttons (FU-96), so it grows with them.
-  const touch = useTouchTargets();
   return (
-    <View style={[styles.toolbar, touch && styles.toolbarTouch, style]} testID={testID}>
+    <View style={[styles.toolbar, style]} testID={testID}>
       {children}
     </View>
   );
@@ -64,6 +63,8 @@ interface ToolbarButtonCommonProps extends Omit<
   tooltip?: ReactNode;
   selected?: boolean;
   compact?: boolean;
+  /** `large` for a button beside full-size rows; pane toolbars keep the default. */
+  size?: IconButtonChromeSize;
   /** A circular highlight, for buttons inside a pill-shaped container. */
   round?: boolean;
   shortcut?: ShortcutKey[][] | null;
@@ -87,6 +88,7 @@ export function ToolbarButton({
   tooltip: tooltipBody,
   selected = false,
   compact = false,
+  size = "small",
   round = false,
   shortcut,
   tooltipSide = "bottom",
@@ -94,23 +96,19 @@ export function ToolbarButton({
   kind = "action",
   onPress,
   disabled,
+  hitSlop,
   testID,
   ...props
 }: ToolbarButtonProps) {
-  // FU-96: on a touch screen every toolbar button is a 48 px target; the drawn icon keeps its size.
-  const touch = useTouchTargets();
-  const touchStyle = useMemo(
-    () => (touch ? [style, touchTargetStyles.icon] : style),
-    [style, touch],
-  );
   const buttonStyle = useIconButtonChromeStyle({
-    size: "small",
+    size,
     compact,
     active: selected,
     disabled: Boolean(disabled),
     round,
-    style: touchStyle,
+    style,
   });
+  const resolvedHitSlop = hitSlop ?? iconButtonChromeHitSlop(size);
   const accessibilityState = useMemo(
     () => ({ disabled: Boolean(disabled), selected }),
     [disabled, selected],
@@ -131,6 +129,7 @@ export function ToolbarButton({
           <DropdownMenuTrigger
             {...props}
             disabled={disabled}
+            hitSlop={resolvedHitSlop}
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
@@ -150,6 +149,7 @@ export function ToolbarButton({
       <TooltipTrigger
         {...props}
         disabled={disabled}
+        hitSlop={resolvedHitSlop}
         testID={testID}
         accessibilityRole="button"
         accessibilityLabel={label}
@@ -216,10 +216,6 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
     flexShrink: 0,
-  },
-  // A 48 px button plus the 1 px bottom border; the desktop keeps the 36 px bar.
-  toolbarTouch: {
-    height: TOUCH_TARGET + 1,
   },
   controls: {
     flexDirection: "row",

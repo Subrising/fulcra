@@ -9,12 +9,11 @@ describe("daemonRunnerArgs (FU-466)", () => {
     ]);
   });
 
-  it("a source supervisor keeps the tsx loader", () => {
-    expect(daemonRunnerArgs("/repo/scripts/supervisor-entrypoint.ts")).toEqual([
-      "--import",
-      "tsx",
-      "/repo/scripts/supervisor-entrypoint.ts",
-    ]);
+  it("a source supervisor gets the loader by an absolute path, not from the current folder", () => {
+    const [flag, loader, entry] = daemonRunnerArgs("/repo/scripts/supervisor-entrypoint.ts");
+    expect(flag).toBe("--import");
+    expect(loader).toMatch(/^file:\/\/\/|^\//);
+    expect(entry).toBe("/repo/scripts/supervisor-entrypoint.ts");
   });
 
   it("an empty gate flag list adds no stray entry", async () => {

@@ -1,27 +1,28 @@
 // POSIX-only: git worktree and teardown shell fixtures
 /* eslint-disable max-nested-callbacks */
 import { validateWorktreePath } from "./worktree-path.js";
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { removeWithCleanupGuard } from "./cleanup-guard.js";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
-  deletePaseoWorktree,
+  deletePaseoWorktree as deletePaseoWorktreePrimitive,
   InvalidGitBranchNameError,
   getScriptConfigs,
-  getWorktreeSetupCommands,
-  getWorktreeTerminalSpecs,
-  getWorktreeTeardownCommands,
+  getWorktreeSetupCommands as getWorktreeSetupCommandsPrimitive,
+  getWorktreeTerminalSpecs as getWorktreeTerminalSpecsPrimitive,
+  getWorktreeTeardownCommands as getWorktreeTeardownCommandsPrimitive,
   isServiceScript,
   isPaseoOwnedWorktreeCwd,
+  listGitWorktrees,
   listPaseoWorktrees,
-  readPaseoConfig,
   resolveWorktreeRuntimeEnv,
   type WorktreeSetupCommandProgressEvent,
-  runWorktreeSetupCommands,
+  runWorktreeSetupCommands as runWorktreeSetupCommandsPrimitive,
   type CreateWorktreeOptions,
+  type DeletePaseoWorktreeOptions,
   type WorktreeConfig,
 } from "./worktree";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import type { PaseoConfig } from "@getpaseo/protocol/paseo-config-schema";
 import {
   getPaseoWorktreeMetadataPath,
@@ -51,29 +52,56 @@ import {
   lstatSync,
   readlinkSync,
   symlinkSync,
+  watch,
 } from "fs";
 import { delimiter, dirname, join } from "path";
 import { tmpdir } from "os";
 import net from "node:net";
 
-// The real Fulcra cleanup guard keeps scratch test worktrees (protected path, unclassified
-// registry entry). By default these tests use the real guard. A test that checks the upstream
-// delete outcome lets the guard remove the proven worktree once, as a granted removal would.
-vi.mock("./cleanup-guard.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./cleanup-guard.js")>();
-  return { ...actual, removeWithCleanupGuard: vi.fn(actual.removeWithCleanupGuard) };
-});
+async function loadConfigForTest(repoRoot: string): Promise<PaseoConfig | null> {
+  const result = await createTestProjectConfigStore().read(repoRoot);
+  return result.ok ? result.config : null;
+}
 
-function grantGuardRemovalOnce(repoDir: string): void {
-  vi.mocked(removeWithCleanupGuard).mockImplementationOnce(async (worktree: string) => {
-    execFileSync("git", ["worktree", "remove", "--force", worktree], { cwd: repoDir });
-    return true;
+function getWorktreeSetupCommands(repoRoot: string) {
+  return getWorktreeSetupCommandsPrimitive({
+    repoRoot,
+    projectConfigStore: createTestProjectConfigStore(),
   });
 }
 
-async function loadConfigForTest(repoRoot: string): Promise<PaseoConfig | null> {
-  const result = await readPaseoConfig(repoRoot);
-  return result.ok ? result.config : null;
+function getWorktreeTeardownCommands(repoRoot: string) {
+  return getWorktreeTeardownCommandsPrimitive({
+    repoRoot,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function getWorktreeTerminalSpecs(repoRoot: string) {
+  return getWorktreeTerminalSpecsPrimitive({
+    repoRoot,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function runWorktreeSetupCommands(
+  options: Omit<Parameters<typeof runWorktreeSetupCommandsPrimitive>[0], "projectConfigStore">,
+) {
+  return runWorktreeSetupCommandsPrimitive({
+    ...options,
+    projectConfigStore: createTestProjectConfigStore(),
+  });
+}
+
+function deletePaseoWorktree(
+  options: Omit<DeletePaseoWorktreeOptions, "projectConfigStore"> & {
+    projectConfigStore?: DeletePaseoWorktreeOptions["projectConfigStore"];
+  },
+) {
+  return deletePaseoWorktreePrimitive({
+    ...options,
+    projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
+  });
 }
 
 interface LegacyCreateWorktreeTestOptions {
@@ -122,9 +150,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       // Create a git repo with an initial commit
       mkdirSync(repoDir, { recursive: true });
       execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir });
       execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
       writeFileSync(join(repoDir, "file.txt"), "hello\n");
       execFileSync("git", ["add", "."], { cwd: repoDir });
@@ -135,6 +161,64 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
 
     afterEach(() => {
       rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it("branches from the fresh remote tip for a bare base name", async () => {
+      const remote = join(tempDir, "remote.git");
+      execFileSync("git", ["clone", "--bare", repoDir, remote]);
+      execFileSync("git", ["remote", "add", "origin", remote], { cwd: repoDir });
+      execFileSync("git", ["fetch", "origin"], { cwd: repoDir });
+      const writer = join(tempDir, "writer");
+      execFileSync("git", ["clone", remote, writer]);
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: writer });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: writer });
+      writeFileSync(join(writer, "new.txt"), "fresh\n");
+      execFileSync("git", ["add", "new.txt"], { cwd: writer });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "remote tip"], {
+        cwd: writer,
+      });
+      execFileSync("git", ["push", "origin", "main"], { cwd: writer });
+
+      const result = await createLegacyWorktreeForTest({
+        branchName: "fresh-base",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "fresh-base",
+        paseoHome,
+      });
+      expect(existsSync(join(result.worktreePath, "new.txt"))).toBe(true);
+      expect(await readPaseoWorktreeMetadata(result.worktreePath)).toMatchObject({
+        baseRef: "refs/remotes/origin/main",
+      });
+    });
+
+    it.each(["tag", "commit"])("creates and compares a worktree from a %s base", async (kind) => {
+      execFileSync("git", ["tag", "-a", "v1", "-m", "version one"], { cwd: repoDir });
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      const requested = kind === "tag" ? "v1" : commit.slice(0, 12);
+      const expected = kind === "tag" ? "refs/tags/v1" : commit;
+      const result = await createWorktreePrimitive({
+        cwd: repoDir,
+        worktreeSlug: "ref-base",
+        paseoHome,
+        source: { kind: "branch-off", baseBranch: requested, branchName: "feature/ref-base" },
+      });
+      expect(await readPaseoWorktreeMetadata(result.worktreePath)).toMatchObject({
+        baseRef: expected,
+      });
+      writeFileSync(join(result.worktreePath, "change.txt"), "feature work\n");
+      execFileSync("git", ["add", "change.txt"], { cwd: result.worktreePath });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature"], {
+        cwd: result.worktreePath,
+      });
+      const diff = await getCheckoutDiff(result.worktreePath, { mode: "base" }, { paseoHome });
+      expect(diff.diff).toContain("+feature work");
+      await expect(mergeToBase(result.worktreePath, {}, { paseoHome })).rejects.toThrow(
+        "No local merge target is recorded",
+      );
     });
 
     it("creates a worktree for the current branch (main)", async () => {
@@ -174,23 +258,13 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
 
       expect(result.worktreePath).toBe(join(worktreesRoot, projectHash, "custom-root"));
       await expect(
-        isPaseoOwnedWorktreeCwd(result.worktreePath, {
-          paseoHome,
-          worktreesRoot,
-        }),
-      ).resolves.toMatchObject({
-        allowed: true,
-        worktreeRoot: join(worktreesRoot, projectHash),
-      });
+        isPaseoOwnedWorktreeCwd(result.worktreePath, { paseoHome, worktreesRoot }),
+      ).resolves.toMatchObject({ allowed: true, worktreeRoot: join(worktreesRoot, projectHash) });
       await expect(
         isPaseoOwnedWorktreeCwd(result.worktreePath, { paseoHome }),
       ).resolves.toMatchObject({ allowed: true, worktreePath: result.worktreePath });
 
-      const worktrees = await listPaseoWorktrees({
-        cwd: repoDir,
-        paseoHome,
-        worktreesRoot,
-      });
+      const worktrees = await listPaseoWorktrees({ cwd: repoDir, paseoHome, worktreesRoot });
       expect(worktrees.map((entry) => entry.path)).toContain(result.worktreePath);
 
       await deletePaseoWorktree({
@@ -199,7 +273,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         paseoHome,
         worktreesBaseRoot: worktreesRoot,
       });
-      expect(existsSync(result.worktreePath)).toBe(true);
+      expect(existsSync(result.worktreePath)).toBe(false);
     });
 
     it.skip("detects paseo-owned worktrees across realpath differences (macOS /var vs /private/var)", async () => {
@@ -210,9 +284,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const varPaseoHome = join(varTempDir, "paseo-home");
       mkdirSync(varRepoDir, { recursive: true });
       execFileSync("git", ["init", "-b", "main"], { cwd: varRepoDir });
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: varRepoDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: varRepoDir });
       execFileSync("git", ["config", "user.name", "Test"], { cwd: varRepoDir });
       writeFileSync(join(varRepoDir, "file.txt"), "hello\n");
       execFileSync("git", ["add", "."], { cwd: varRepoDir });
@@ -330,7 +402,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
           baseRef: "main",
           aheadBehind: { ahead: 1, behind: 0 },
         });
-        expect(result.comparisonBaseRef).toBe("main");
+        expect(result.comparisonBaseRef).toBe("refs/heads/main");
       },
     );
 
@@ -388,7 +460,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       });
       const diff = await getCheckoutDiff(created.worktreePath, { mode: "base" }, { paseoHome });
       expect(diff.diff).toContain("+feature change");
-      expect(created.comparisonBaseRef).toBe("master");
+      expect(created.comparisonBaseRef).toBe("refs/heads/master");
     });
 
     it("falls back to the currently checked out branch when no default branch can be resolved", async () => {
@@ -455,39 +527,25 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const remoteDir = join(tempDir, "remote.git");
       const remoteCloneDir = join(tempDir, "remote-clone");
       execFileSync("git", ["clone", "--bare", repoDir, remoteDir]);
-      execFileSync("git", ["remote", "add", "origin", remoteDir], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
 
       execFileSync("git", ["clone", remoteDir, remoteCloneDir]);
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: remoteCloneDir,
-      });
-      execFileSync("git", ["config", "user.name", "Test"], {
-        cwd: remoteCloneDir,
-      });
-      execFileSync("git", ["checkout", "-b", "contributor/feature"], {
-        cwd: remoteCloneDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: remoteCloneDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: remoteCloneDir });
+      execFileSync("git", ["checkout", "-b", "contributor/feature"], { cwd: remoteCloneDir });
       writeFileSync(join(remoteCloneDir, "file.txt"), "from-pr\n");
       writeFileSync(
         join(remoteCloneDir, "paseo.json"),
-        JSON.stringify({
-          worktree: { setup: ['echo "setup ran" > setup.log'] },
-        }),
+        JSON.stringify({ worktree: { setup: ['echo "setup ran" > setup.log'] } }),
       );
       execFileSync("git", ["add", "."], { cwd: remoteCloneDir });
       execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "pr branch"], {
         cwd: remoteCloneDir,
       });
-      const prHead = execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: remoteCloneDir,
-      })
+      const prHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: remoteCloneDir })
         .toString()
         .trim();
-      execFileSync("git", ["push", "origin", "contributor/feature"], {
-        cwd: remoteCloneDir,
-      });
+      execFileSync("git", ["push", "origin", "contributor/feature"], { cwd: remoteCloneDir });
       execFileSync("git", [`--git-dir=${remoteDir}`, "update-ref", "refs/pull/42/head", prHead]);
 
       const result = await createLegacyWorktreeForTest({
@@ -521,33 +579,21 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const remoteDir = join(tempDir, "remote.git");
       const remoteCloneDir = join(tempDir, "remote-clone");
       execFileSync("git", ["clone", "--bare", repoDir, remoteDir]);
-      execFileSync("git", ["remote", "add", "origin", remoteDir], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
 
       execFileSync("git", ["clone", remoteDir, remoteCloneDir]);
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: remoteCloneDir,
-      });
-      execFileSync("git", ["config", "user.name", "Test"], {
-        cwd: remoteCloneDir,
-      });
-      execFileSync("git", ["checkout", "-b", "Feature.X"], {
-        cwd: remoteCloneDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: remoteCloneDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: remoteCloneDir });
+      execFileSync("git", ["checkout", "-b", "Feature.X"], { cwd: remoteCloneDir });
       writeFileSync(join(remoteCloneDir, "file.txt"), "from-uppercase-pr\n");
       execFileSync("git", ["add", "file.txt"], { cwd: remoteCloneDir });
       execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "uppercase pr branch"], {
         cwd: remoteCloneDir,
       });
-      const prHead = execFileSync("git", ["rev-parse", "HEAD"], {
-        cwd: remoteCloneDir,
-      })
+      const prHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: remoteCloneDir })
         .toString()
         .trim();
-      execFileSync("git", ["push", "origin", "Feature.X"], {
-        cwd: remoteCloneDir,
-      });
+      execFileSync("git", ["push", "origin", "Feature.X"], { cwd: remoteCloneDir });
       execFileSync("git", [`--git-dir=${remoteDir}`, "update-ref", "refs/pull/43/head", prHead]);
 
       const result = await createLegacyWorktreeForTest({
@@ -578,21 +624,13 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const remoteDir = join(tempDir, "remote.git");
       const remoteCloneDir = join(tempDir, "remote-clone");
       execFileSync("git", ["init", "--bare", remoteDir]);
-      execFileSync("git", ["remote", "add", "origin", remoteDir], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
       execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
 
       execFileSync("git", ["clone", remoteDir, remoteCloneDir]);
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: remoteCloneDir,
-      });
-      execFileSync("git", ["config", "user.name", "Test"], {
-        cwd: remoteCloneDir,
-      });
-      execFileSync("git", ["checkout", "-B", "main", "origin/main"], {
-        cwd: remoteCloneDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: remoteCloneDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: remoteCloneDir });
+      execFileSync("git", ["checkout", "-B", "main", "origin/main"], { cwd: remoteCloneDir });
       writeFileSync(join(remoteCloneDir, "file.txt"), "from-origin\n");
       execFileSync("git", ["add", "file.txt"], { cwd: remoteCloneDir });
       execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "advance origin main"], {
@@ -626,9 +664,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       });
 
       expect(readFileSync(join(localResult.worktreePath, "file.txt"), "utf8")).toBe("from-local\n");
-      const localStatus = await getCheckoutStatus(localResult.worktreePath, {
-        paseoHome,
-      });
+      const localStatus = await getCheckoutStatus(localResult.worktreePath, { paseoHome });
       expect(localStatus.isGit).toBe(true);
       if (!localStatus.isGit) {
         return;
@@ -651,18 +687,12 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const forkDir = join(tempDir, "fork.git");
       const forkCloneDir = join(tempDir, "fork-clone");
       execFileSync("git", ["init", "--bare", forkDir]);
-      execFileSync("git", ["remote", "add", "upstream", forkDir], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["remote", "add", "upstream", forkDir], { cwd: repoDir });
       execFileSync("git", ["push", "-u", "upstream", "main"], { cwd: repoDir });
 
       execFileSync("git", ["clone", "--branch", "main", forkDir, forkCloneDir]);
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: forkCloneDir,
-      });
-      execFileSync("git", ["config", "user.name", "Test"], {
-        cwd: forkCloneDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: forkCloneDir });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: forkCloneDir });
       writeFileSync(join(forkCloneDir, "file.txt"), "from-upstream\n");
       execFileSync("git", ["add", "file.txt"], { cwd: forkCloneDir });
       execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "advance upstream main"], {
@@ -695,9 +725,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
 
       // An untouched child must report no work of its own. Comparing against the wrong base
       // shows the upstream-only commit as if the workspace had written it.
-      const status = await getCheckoutStatus(result.worktreePath, {
-        paseoHome,
-      });
+      const status = await getCheckoutStatus(result.worktreePath, { paseoHome });
       expect(status.isGit).toBe(true);
       if (!status.isGit) {
         return;
@@ -756,10 +784,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         mergeFromBase(result.worktreePath, { baseRef: "main" }, { paseoHome }),
       ).rejects.toThrow("Base ref not found: refs/remotes/upstream/main");
       await expect(
-        listCheckoutCommits({
-          cwd: result.worktreePath,
-          context: { paseoHome },
-        }),
+        listCheckoutCommits({ cwd: result.worktreePath, context: { paseoHome } }),
       ).rejects.toThrow("Base ref not found: refs/remotes/upstream/main");
     });
 
@@ -956,6 +981,100 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const portValue = Number(portLine?.slice("port=".length));
       expect(Number.isInteger(portValue)).toBe(true);
       expect(portValue).toBeGreaterThan(0);
+    });
+
+    it("runs each setup command behind a plugin's wrap and stops at a refused one", async () => {
+      // The launcher records the argv it was given, marks the environment, then runs the rest.
+      const launcher = join(repoDir, "launcher.sh");
+      writeFileSync(
+        launcher,
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/launch-argv.log"\nshift 2\nexport INSIDE=wrapped\nexec "$@"\n',
+        { mode: 0o755 },
+      );
+      writeFileSync(
+        join(repoDir, "paseo.json"),
+        JSON.stringify({
+          worktree: {
+            setup: [
+              'echo "$HOOK_MARK" > first.log && echo "$INSIDE" > second-part.log',
+              "echo refused > refused.log",
+            ],
+          },
+        }),
+      );
+      const seen: string[] = [];
+      const setup = runWorktreeSetupCommands({
+        worktreePath: repoDir,
+        branchName: "main",
+        runtimeEnv: {
+          PASEO_SOURCE_CHECKOUT_PATH: repoDir,
+          PASEO_ROOT_PATH: repoDir,
+          PASEO_WORKTREE_PATH: repoDir,
+          PASEO_BRANCH_NAME: "main",
+          PASEO_WORKTREE_PORT: "12345",
+        },
+        prepareCommand: async ({ command, env }) => {
+          seen.push(`${command} ${env.PASEO_BRANCH_NAME}`);
+          if (command.startsWith("echo refused")) throw new Error("not in this workspace");
+          return { env: { ...env, HOOK_MARK: "prepared" }, wrap: [launcher, "--profile", "a b"] };
+        },
+      });
+
+      await expect(setup).rejects.toMatchObject({
+        name: "WorktreeSetupError",
+        message:
+          "Worktree setup command refused: echo refused > refused.log\nnot in this workspace",
+        results: [expect.objectContaining({ exitCode: 0 })],
+      });
+      expect(seen).toEqual([
+        'echo "$HOOK_MARK" > first.log && echo "$INSIDE" > second-part.log main',
+        "echo refused > refused.log main",
+      ]);
+      expect(readFileSync(join(repoDir, "launch-argv.log"), "utf8").trim().split("\n")).toEqual([
+        "--profile",
+        "a b",
+        "bash",
+        "-c",
+        'echo "$HOOK_MARK" > first.log && echo "$INSIDE" > second-part.log',
+      ]);
+      expect(readFileSync(join(repoDir, "first.log"), "utf8").trim()).toBe("prepared");
+      // The part after `&&` ran inside the launcher too.
+      expect(readFileSync(join(repoDir, "second-part.log"), "utf8").trim()).toBe("wrapped");
+      expect(existsSync(join(repoDir, "refused.log"))).toBe(false);
+    });
+
+    it("reports a streamed setup command that cannot start as a failed command", async () => {
+      // Node refuses a null byte in an argument before it starts the process, as the SDK refuses a
+      // line break for a Windows cmd.exe launch.
+      writeFileSync(
+        join(repoDir, "paseo.json"),
+        JSON.stringify({ worktree: { setup: "echo a\0b" } }),
+      );
+      const events: string[] = [];
+      const setup = runWorktreeSetupCommands({
+        worktreePath: repoDir,
+        branchName: "main",
+        runtimeEnv: {
+          PASEO_SOURCE_CHECKOUT_PATH: repoDir,
+          PASEO_ROOT_PATH: repoDir,
+          PASEO_WORKTREE_PATH: repoDir,
+          PASEO_BRANCH_NAME: "main",
+          PASEO_WORKTREE_PORT: "12345",
+        },
+        signal: new AbortController().signal,
+        onEvent: (event) => events.push(event.type),
+      });
+
+      await expect(setup).rejects.toMatchObject({
+        name: "WorktreeSetupError",
+        results: [
+          expect.objectContaining({
+            exitCode: null,
+            stderr: expect.stringContaining("null bytes"),
+          }),
+        ],
+      });
+      expect(events).toEqual(["command_started", "output", "command_completed"]);
     });
 
     it("runs string setup scripts from paseo.json as a single shell command", async () => {
@@ -1211,39 +1330,6 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       });
     });
 
-    it("keeps the worktree when a setup command fails", async () => {
-      // FULCRA(cleanup-guard): the setup runner no longer removes the worktree. Removal belongs
-      // to the caller and goes through the cleanup guard, so the failed worktree stays.
-      const paseoConfig = {
-        worktree: {
-          setup: ["exit 1"],
-        },
-      };
-      writeFileSync(join(repoDir, "paseo.json"), JSON.stringify(paseoConfig));
-      execFileSync("git", ["add", "paseo.json"], { cwd: repoDir });
-      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add paseo.json"], {
-        cwd: repoDir,
-      });
-
-      const created = await createLegacyWorktreeForTest({
-        branchName: "fail-test-branch",
-        cwd: repoDir,
-        baseBranch: "main",
-        worktreeSlug: "fail-test",
-        paseoHome,
-      });
-
-      await expect(
-        runWorktreeSetupCommands({
-          worktreePath: created.worktreePath,
-          branchName: "fail-test-branch",
-        }),
-      ).rejects.toThrow("Worktree setup command failed");
-
-      const kept = await listPaseoWorktrees({ cwd: repoDir, paseoHome });
-      expect(kept.some((tree) => tree.path.endsWith("/fail-test"))).toBe(true);
-    });
-
     it("reads worktree terminal specs from paseo.json with optional name", async () => {
       const paseoConfig = {
         worktree: {
@@ -1399,13 +1485,9 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         cwd: repoDir,
       });
       execFileSync("git", ["clone", "--bare", repoDir, remoteDir]);
-      execFileSync("git", ["remote", "add", "origin", remoteDir], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
       execFileSync("git", ["clone", remoteDir, updaterDir]);
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: updaterDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: updaterDir });
       execFileSync("git", ["config", "user.name", "Test"], { cwd: updaterDir });
       writeFileSync(
         join(updaterDir, "paseo.json"),
@@ -1507,7 +1589,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
 
       mkdirSync(repoDir, { recursive: true });
       execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-      execFileSync("git", ["config", "user.email", "noreply@fulcra.ai"], { cwd: repoDir });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir });
       execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
       writeFileSync(join(repoDir, "file.txt"), "hello\n");
       execFileSync("git", ["add", "."], { cwd: repoDir });
@@ -1518,6 +1600,32 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
 
     afterEach(() => {
       rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it("keeps an otherwise unreachable detached commit after deleting the worktree", async () => {
+      const result = await createWorktreePrimitive({
+        cwd: repoDir,
+        worktreeSlug: "keep-commit",
+        source: { kind: "branch-off", baseBranch: "main", branchName: "feature/keep-commit" },
+        paseoHome,
+      });
+      execFileSync("git", ["checkout", "--detach"], { cwd: result.worktreePath });
+      writeFileSync(join(result.worktreePath, "file.txt"), "detached change\n");
+      execFileSync("git", ["add", "file.txt"], { cwd: result.worktreePath });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "detached"], {
+        cwd: result.worktreePath,
+      });
+      const commit = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: result.worktreePath,
+        encoding: "utf8",
+      }).trim();
+
+      await deletePaseoWorktree({ cwd: repoDir, worktreePath: result.worktreePath, paseoHome });
+      execFileSync("git", ["reflog", "expire", "--expire=now", "--all"], { cwd: repoDir });
+      execFileSync("git", ["gc", "--prune=now"], { cwd: repoDir });
+      expect(
+        execFileSync("git", ["cat-file", "-t", commit], { cwd: repoDir, encoding: "utf8" }).trim(),
+      ).toBe("commit");
     });
 
     it("places, owns, lists, and deletes a worktree outside the legacy root", async () => {
@@ -1548,7 +1656,6 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const listed = await listPaseoWorktrees({ cwd: repoDir, paseoHome });
       expect(listed.map((entry) => entry.path)).toContain(result.worktreePath);
 
-      grantGuardRemovalOnce(repoDir);
       await deletePaseoWorktree({ cwd: repoDir, worktreePath: result.worktreePath, paseoHome });
       expect(existsSync(result.worktreePath)).toBe(false);
     });
@@ -1586,6 +1693,43 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       expect(localBranches.trim()).toBe("");
     });
 
+    it.skipIf(process.getuid?.() === 0)(
+      "finishes removing a clean worktree when Git leaves its empty directory behind",
+      async () => {
+        const slug = "partial-remove";
+        const { worktreePath } = await createLegacyWorktreeForTest({
+          branchName: slug,
+          cwd: repoDir,
+          baseBranch: "main",
+          worktreeSlug: slug,
+          paseoHome,
+        });
+        const parent = dirname(worktreePath);
+        const registrations = join(repoDir, ".git", "worktrees");
+        const registration = join(registrations, slug);
+
+        // Git removes the checkout contents and the registration even when it cannot
+        // remove the checkout directory. Release the restriction after that attempt.
+        chmodSync(parent, 0o555);
+        const watcher = watch(registrations, () => {
+          if (!existsSync(registration)) chmodSync(parent, 0o755);
+        });
+        try {
+          await deletePaseoWorktree({
+            cwd: repoDir,
+            worktreePath,
+            paseoHome,
+            force: false,
+          });
+          expect(existsSync(registration)).toBe(false);
+          expect(existsSync(worktreePath)).toBe(false);
+        } finally {
+          watcher.close();
+          chmodSync(parent, 0o755);
+        }
+      },
+    );
+
     it("deletes only the registered destination nested beneath the legacy root", async () => {
       const parent = join(paseoHome, "worktrees", "acme", "widgets");
       const worktreePath = join(parent, "topic");
@@ -1608,7 +1752,6 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       expect(
         await isPaseoOwnedWorktreeCwd(join(worktreePath, "nested"), { paseoHome }),
       ).toMatchObject({ allowed: true, worktreePath });
-      grantGuardRemovalOnce(repoDir);
       await deletePaseoWorktree({ cwd: repoDir, paseoHome, worktreePath, registryProven: true });
       expect(existsSync(worktreePath)).toBe(false);
       expect(readFileSync(join(siblingPath, "file.txt"), "utf8")).toBe("hello\n");
@@ -1646,7 +1789,6 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         paseoHome,
         worktreePath: join(tempDir, "wt-sibling-one"),
       });
-      grantGuardRemovalOnce(repoDir);
       await deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome });
       expect(existsSync(created.worktreePath)).toBe(false);
 
@@ -1687,7 +1829,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       expect(ownership.allowed).toBe(false);
       await expect(
         deletePaseoWorktree({ cwd: repoDir, worktreePath: fakeDir, paseoHome }),
-      ).rejects.toThrow("Refusing to delete non-Fulcra worktree");
+      ).rejects.toThrow("Refusing to delete non-Paseo worktree");
       expect(existsSync(fakeDir)).toBe(true);
     });
   });
@@ -1704,9 +1846,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
 
       mkdirSync(repoDir, { recursive: true });
       execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
-      execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-        cwd: repoDir,
-      });
+      execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repoDir });
       execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir });
       writeFileSync(join(repoDir, "file.txt"), "hello\n");
       execFileSync("git", ["add", "."], { cwd: repoDir });
@@ -1726,9 +1866,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       for (const repo of [repoA, repoB]) {
         mkdirSync(repo, { recursive: true });
         execFileSync("git", ["init", "-b", "main"], { cwd: repo });
-        execFileSync("git", ["config", "user.email", "fulcra@users.noreply.github.com"], {
-          cwd: repo,
-        });
+        execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: repo });
         execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
         writeFileSync(join(repo, "file.txt"), "hello\n");
         execFileSync("git", ["add", "."], { cwd: repo });
@@ -1756,20 +1894,14 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       expect(fromRepoA.worktreePath.endsWith("alpha-1")).toBe(false);
       expect(fromRepoB.worktreePath.endsWith("alpha-1")).toBe(false);
 
-      const repoAWorktrees = await listPaseoWorktrees({
-        cwd: repoA,
-        paseoHome,
-      });
-      const repoBWorktrees = await listPaseoWorktrees({
-        cwd: repoB,
-        paseoHome,
-      });
+      const repoAWorktrees = await listPaseoWorktrees({ cwd: repoA, paseoHome });
+      const repoBWorktrees = await listPaseoWorktrees({ cwd: repoB, paseoHome });
 
       expect(repoAWorktrees.map((entry) => entry.path)).toEqual([fromRepoA.worktreePath]);
       expect(repoBWorktrees.map((entry) => entry.path)).toEqual([fromRepoB.worktreePath]);
     });
 
-    it("lists worktrees and keeps them when the shared guard refuses", async () => {
+    it("lists and deletes paseo worktrees under ~/.paseo/worktrees/{hash}", async () => {
       const first = await createLegacyWorktreeForTest({
         branchName: "main",
         cwd: repoDir,
@@ -1789,20 +1921,63 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const paths = worktrees.map((worktree) => worktree.path).sort();
       expect(paths).toEqual([first.worktreePath, second.worktreePath].sort());
 
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: first.worktreePath,
-        paseoHome,
-      });
-      expect(existsSync(first.worktreePath)).toBe(true);
+      await deletePaseoWorktree({ cwd: repoDir, worktreePath: first.worktreePath, paseoHome });
+      expect(existsSync(first.worktreePath)).toBe(false);
 
       const remaining = await listPaseoWorktrees({ cwd: repoDir, paseoHome });
-      expect(remaining.map((worktree) => worktree.path).sort()).toEqual(
-        [first.worktreePath, second.worktreePath].sort(),
-      );
+      expect(remaining.map((worktree) => worktree.path)).toEqual([second.worktreePath]);
     });
 
-    it("keeps a worktree when its subdirectory cleanup lacks proof", async () => {
+    it("lists every git worktree of the repository, not only Paseo's", async () => {
+      const paseoWorktree = await createLegacyWorktreeForTest({
+        branchName: "feature/paseo",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "alpha",
+        paseoHome,
+      });
+      const manualPath = join(tempDir, "manual");
+      execFileSync("git", ["worktree", "add", "-b", "feature/manual", manualPath], {
+        cwd: repoDir,
+      });
+      const detachedPath = join(tempDir, "detached");
+      execFileSync("git", ["worktree", "add", "--detach", detachedPath], { cwd: repoDir });
+      const removedPath = join(tempDir, "removed");
+      execFileSync("git", ["worktree", "add", "-b", "feature/removed", removedPath], {
+        cwd: repoDir,
+      });
+      rmSync(removedPath, { recursive: true, force: true });
+      // Git reports a locked worktree as neither prunable nor gone after its directory is deleted.
+      const lockedRemovedPath = join(tempDir, "locked-removed");
+      execFileSync(
+        "git",
+        ["worktree", "add", "--lock", "-b", "feature/locked", lockedRemovedPath],
+        {
+          cwd: repoDir,
+        },
+      );
+      rmSync(lockedRemovedPath, { recursive: true, force: true });
+
+      const fromProject = await listGitWorktrees({ cwd: repoDir });
+      const fromPaseoWorktree = await listGitWorktrees({ cwd: paseoWorktree.worktreePath });
+
+      const [mainWorktree, ...linkedWorktrees] = fromProject.map(
+        ({ path, branchName, containsCwd }) => ({ path, branchName, containsCwd }),
+      );
+      expect(mainWorktree).toEqual({ path: repoDir, branchName: "main", containsCwd: true });
+      expect(linkedWorktrees.sort((a, b) => a.path.localeCompare(b.path))).toEqual(
+        [
+          { path: paseoWorktree.worktreePath, branchName: "feature/paseo", containsCwd: false },
+          { path: manualPath, branchName: "feature/manual", containsCwd: false },
+          { path: detachedPath, branchName: null, containsCwd: false },
+        ].sort((a, b) => a.path.localeCompare(b.path)),
+      );
+      expect(
+        fromPaseoWorktree.filter((worktree) => worktree.containsCwd).map(({ path }) => path),
+      ).toEqual([paseoWorktree.worktreePath]);
+    });
+
+    it("deletes a paseo worktree even when given a subdirectory path", async () => {
       const created = await createLegacyWorktreeForTest({
         branchName: "main",
         cwd: repoDir,
@@ -1814,18 +1989,14 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const nestedDir = join(created.worktreePath, "nested", "dir");
       mkdirSync(nestedDir, { recursive: true });
 
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: nestedDir,
-        paseoHome,
-      });
-      expect(existsSync(created.worktreePath)).toBe(true);
+      await deletePaseoWorktree({ cwd: repoDir, worktreePath: nestedDir, paseoHome });
+      expect(existsSync(created.worktreePath)).toBe(false);
 
       const remaining = await listPaseoWorktrees({ cwd: repoDir, paseoHome });
-      expect(remaining.some((worktree) => worktree.path === created.worktreePath)).toBe(true);
+      expect(remaining.some((worktree) => worktree.path === created.worktreePath)).toBe(false);
     });
 
-    it("refuses cleanup before running teardown commands", async () => {
+    it("runs teardown commands from paseo.json before deleting a worktree", async () => {
       const paseoConfig = {
         worktree: {
           teardown: [
@@ -1850,16 +2021,23 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         worktreeSlug: "teardown-test",
         paseoHome,
       });
-      await deletePaseoWorktree({
-        cwd: repoDir,
+      const runtimeEnv = await resolveWorktreeRuntimeEnv({
         worktreePath: created.worktreePath,
-        paseoHome,
+        branchName: created.branchName,
       });
-      expect(existsSync(created.worktreePath)).toBe(true);
-      expect(existsSync(join(repoDir, "teardown.log"))).toBe(false);
+
+      await deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome });
+      expect(existsSync(created.worktreePath)).toBe(false);
+
+      const teardownLog = readFileSync(join(repoDir, "teardown.log"), "utf8");
+      expect(teardownLog).toContain(`source=${repoDir}`);
+      expect(teardownLog).toContain(`root_alias=${repoDir}`);
+      expect(teardownLog).toContain(`worktree=${created.worktreePath}`);
+      expect(teardownLog).toContain("branch=teardown-branch");
+      expect(teardownLog).toContain(`port=${runtimeEnv.PASEO_WORKTREE_PORT}`);
     });
 
-    it("keeps string teardown scripts from bypassing cleanup proof", async () => {
+    it("runs string teardown scripts from paseo.json as a single shell command", async () => {
       const paseoConfig = {
         worktree: {
           teardown:
@@ -1880,19 +2058,15 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         paseoHome,
       });
 
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: created.worktreePath,
-        paseoHome,
-      });
+      await deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome });
 
       expect(await getWorktreeTeardownCommands(repoDir)).toEqual([
         'cleanup_message="teardown string"\necho "$cleanup_message" > "$PASEO_SOURCE_CHECKOUT_PATH/teardown.log"',
       ]);
-      expect(existsSync(join(repoDir, "teardown.log"))).toBe(false);
+      expect(readFileSync(join(repoDir, "teardown.log"), "utf8").trim()).toBe("teardown string");
     });
 
-    it("keeps worktrees with missing runtime metadata when cleanup lacks proof", async () => {
+    it("omits PASEO_WORKTREE_PORT from teardown env when runtime metadata is missing", async () => {
       const paseoConfig = {
         worktree: {
           teardown: [
@@ -1916,17 +2090,13 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         paseoHome,
       });
 
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: created.worktreePath,
-        paseoHome,
-      });
+      await deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome });
 
-      expect(existsSync(join(repoDir, "teardown-port.log"))).toBe(false);
-      expect(existsSync(created.worktreePath)).toBe(true);
+      expect(readFileSync(join(repoDir, "teardown-port.log"), "utf8").trim()).toBe("port=unset");
+      expect(existsSync(created.worktreePath)).toBe(false);
     });
 
-    it("keeps the worktree and skips failing teardown without cleanup proof", async () => {
+    it("does not remove worktree when a teardown command fails", async () => {
       const paseoConfig = {
         worktree: {
           teardown: [
@@ -1951,14 +2121,12 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         paseoHome,
       });
 
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: created.worktreePath,
-        paseoHome,
-      });
+      await expect(
+        deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome }),
+      ).rejects.toThrow("Worktree teardown command failed");
 
       expect(existsSync(created.worktreePath)).toBe(true);
-      expect(existsSync(join(repoDir, "teardown-start.log"))).toBe(false);
+      expect(existsSync(join(repoDir, "teardown-start.log"))).toBe(true);
     });
   });
 });

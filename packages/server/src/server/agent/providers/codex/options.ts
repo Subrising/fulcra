@@ -1,6 +1,9 @@
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 
+import { PASEO_MCP_SERVER_NAME } from "../../runtime-mcp-config.js";
+import { preapprovedMcpTools } from "../../tool-policy.js";
+
 const ApprovalPolicySchema = z.union([
   z.enum(["untrusted", "on-request", "never"]),
   z
@@ -37,6 +40,9 @@ const NetworkPolicySchema = z
 // Codex config reference, maintained against Codex CLI 0.143+.
 export const CodexProviderOptionsSchema = z
   .object({
+    // Composer controls, not Codex config: the provider reads them and keeps them out of `config`.
+    service_tier: z.string().optional(),
+    plan_mode: z.boolean().optional(),
     approval_policy: ApprovalPolicySchema.optional(),
     sandbox_mode: z.enum(["read-only", "workspace-write", "danger-full-access"]).optional(),
     sandbox_workspace_write: z
@@ -61,29 +67,59 @@ export const CodexProviderOptionsSchema = z
 
 export type CodexProviderOptions = z.infer<typeof CodexProviderOptionsSchema>;
 
+const MCP_SERVERS_PREFIX = "mcp_servers.";
+
+/**
+ * Tells Codex the granted MCP tools need no approval, because some Codex modes refuse an MCP call
+ * without ever prompting. As in 0.2.48, a server with a grant shows only its granted tools. The
+ * daemon's own server is not narrowed: voice mode grants one tool of it and uses the others.
+ */
 export function applyCodexToolPolicy(
   config: Record<string, unknown>,
   toolPolicy: ToolPolicy | undefined,
 ): Record<string, unknown> {
-  if (!toolPolicy) return config;
-  const mcpServers = readRecord(config.mcp_servers);
-  const grantsByServer = new Map<string, string[]>();
-  for (const grant of toolPolicy.preapproved) {
-    const tools = grantsByServer.get(grant.server) ?? [];
-    tools.push(grant.tool);
-    grantsByServer.set(grant.server, tools);
-  }
-  for (const [server, tools] of grantsByServer) {
-    const serverConfig = readRecord(mcpServers[server]);
-    const approvals = Object.fromEntries(tools.map((tool) => [tool, { approval_mode: "approve" }]));
-    mcpServers[server] = {
+  const grants = preapprovedMcpTools(toolPolicy);
+  return grants.reduce((next, grant) => {
+    const granted = grants.filter((other) => other.server === grant.server).map((g) => g.tool);
+    return approveCodexMcpTool(next, grant, granted);
+  }, config);
+}
+
+// A server Codex was not handed here is left alone: a table with only approvals has no transport.
+function approveCodexMcpTool(
+  config: Record<string, unknown>,
+  { server, tool }: { server: string; tool: string },
+  granted: string[],
+): Record<string, unknown> {
+  const approveServerTool = (serverConfig: Record<string, unknown>): Record<string, unknown> => {
+    const existingTools = readRecord(serverConfig.tools);
+    return {
       ...serverConfig,
-      enabled_tools: tools,
-      default_tools_approval_mode: "prompt",
-      tools: approvals,
+      ...(server === PASEO_MCP_SERVER_NAME
+        ? {}
+        : { enabled_tools: granted, default_tools_approval_mode: "prompt" }),
+      tools: {
+        ...existingTools,
+        [tool]: { approval_mode: "approve" },
+      },
     };
+  };
+
+  // A server name containing `.` forces one whole `mcp_servers` table, since Codex splits dotted
+  // override paths on `.`.
+  if ("mcp_servers" in config) {
+    const mcpServers = readRecord(config.mcp_servers);
+    if (!(server in mcpServers)) return config;
+    mcpServers[server] = approveServerTool(readRecord(mcpServers[server]));
+    return { ...config, mcp_servers: mcpServers };
   }
-  return { ...config, mcp_servers: mcpServers };
+
+  const key = `${MCP_SERVERS_PREFIX}${server}`;
+  if (!(key in config)) return config;
+  return {
+    ...config,
+    [key]: approveServerTool(readRecord(config[key])),
+  };
 }
 
 function readRecord(value: unknown): Record<string, unknown> {

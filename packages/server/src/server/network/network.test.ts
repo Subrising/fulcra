@@ -140,11 +140,7 @@ test("daemon starts with an ignored proxy and writes one redacted warning to dae
   const home = await mkdtemp(path.join(os.tmpdir(), "daemon-invalid-proxy-"));
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
-      // FULCRA(FU-657): a developer shell that runs a Command Centre daemon sets FULCRA_COMMAND_CENTRE=1;
-      // this test starts a plain daemon, so it must not inherit that switch.
-      ([key]) =>
-        !["http_proxy", "https_proxy"].includes(key.toLowerCase()) &&
-        key !== "FULCRA_COMMAND_CENTRE",
+      ([key]) => !["http_proxy", "https_proxy"].includes(key.toLowerCase()),
     ),
   );
   const worker = fork(fileURLToPath(new URL("../daemon-worker.ts", import.meta.url)), [], {
@@ -237,7 +233,7 @@ test("connected-host links send remote WebSockets through the environment proxy"
   const recorder = await proxy();
   initializeEnvironmentProxy({ HTTPS_PROXY: recorder.url });
   const home = await mkdtemp(path.join(os.tmpdir(), "connected-host-proxy-"));
-  const hosts = new ConnectedHosts(home, { serverId: "self", label: "Self" });
+  const hosts = new ConnectedHosts({ home, self: { serverId: "self", label: "Self" } });
   try {
     await hosts.add(
       { connection: "wss://remote.invalid/ws" },

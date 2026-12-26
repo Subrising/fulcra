@@ -11,8 +11,7 @@ StyleSheet.configure({
     xl: 1200,
   },
   settings: {
-    // Start dim while persisted preferences load; AppearanceProvider applies the saved choice.
-    initialTheme: "dark",
+    adaptiveThemes: true,
   },
 });
 

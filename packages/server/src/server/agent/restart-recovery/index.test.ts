@@ -1,10 +1,116 @@
 import { expect, test } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, mkdir, writeFile, readdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { execFileSync, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import { createRestartRecovery, upstreamRestartRecoveryEnabled } from "./index.js";
+import { readPersistedConfig } from "../../persisted-config.js";
+import { createRestartRecovery } from "./index.js";
+
+test("audit 24 a newer user message during the eligibility check cancels the old resume", async () => {
+  const root = await mkdtemp(join(tmpdir(), "newer-message-"));
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    const now = "2026-12-01T00:00:00Z",
+      later = "2026-12-01T00:01:00Z";
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id: "worker",
+        lastStatus: "running",
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+        lastUserMessageAt: now,
+      }),
+    );
+    let prepared = false,
+      calls = 0;
+    const recovery = createRestartRecovery({
+      storage,
+      settings: () => ({ enabled: true, prompt: "resume" }),
+      eligible: async (r) => {
+        if (prepared) await storage.upsert({ ...r, lastUserMessageAt: later });
+        return true;
+      },
+      dispatch: async () => {
+        calls++;
+      },
+      report: () => {},
+    });
+    await recovery.prepareStartup();
+    prepared = true;
+    recovery.resumePending();
+    await recovery.waitForResume("worker", new AbortController().signal);
+    expect((await storage.get("worker"))?.lastUserMessageAt).toBe(later);
+    expect(calls).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.each([false, true])(
+  "audit 24 preserve uncertain restart delivery across another boot (success %s)",
+  async (success) => {
+    const root = await mkdtemp(join(tmpdir(), "delivery-"));
+    const logger = createTestLogger();
+    try {
+      const storage = new AgentStorage(root, logger);
+      const now = new Date().toISOString();
+      const id = "worker";
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id,
+          lastStatus: "closed",
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+          lastUserMessageAt: now,
+          interruptedTurn: {
+            previousStatus: "running",
+            detectedAt: now,
+            bootId: null,
+            lastUserMessageAt: now,
+          },
+        }),
+      );
+      let calls = 0;
+      let reports = 0;
+      const boot = async (store: AgentStorage) => {
+        const recovery = createRestartRecovery({
+          storage: store,
+          settings: () => ({ enabled: true, prompt: "resume" }),
+          eligible: async () => true,
+          dispatch: async () => {
+            calls++;
+            if (!success) throw new Error("reply lost");
+          },
+          report: () => {
+            reports++;
+          },
+        });
+        await recovery.prepareStartup();
+        recovery.resumePending();
+        await recovery.waitForResume(id, new AbortController().signal);
+      };
+      await boot(storage);
+      const reopened = new AgentStorage(root, logger);
+      const after = await reopened.get(id);
+      expect(calls).toBe(1);
+      expect(reports).toBe(success ? 0 : 1);
+      if (success) expect(after?.restartDelivery?.status).toBe("delivered");
+      else
+        expect(after?.restartDelivery).toMatchObject({ status: "unknown", lastUserMessageAt: now });
+      await boot(reopened);
+      expect(calls).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 test("recovery saves intent before normalization, clears before dispatch, and resumes each agent independently", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
@@ -98,22 +204,191 @@ test("opt-out consumes pending recovery and excludes archived, private, owned an
     enabled = true;
     recovery.resumePending();
     expect(dispatched).toEqual([]);
-    expect((await storage.list()).every((record) => !record.resumeOnStartup)).toBe(true);
+    expect((await storage.listAll()).every((record) => !record.resumeOnStartup)).toBe(true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
 });
 
-// FULCRA(FU-657 row 4): revive-on-restart owns restarts while it is on.
-test.each([
-  [true, true, false],
-  [true, false, true],
-  [false, false, false],
-  [undefined, false, false],
-  [true, undefined, false],
-] as const)(
-  "upstream recovery with resumeOnStartup %s and reviveOnRestart %s is %s",
-  (resumeOnStartup, reviveOnRestart, enabled) => {
-    expect(upstreamRestartRecoveryEnabled({ resumeOnStartup, reviveOnRestart })).toBe(enabled);
-  },
-);
+test("startup recovery rewrites only records whose recovery state changes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    for (const extra of [
+      { id: "running", lastStatus: "running" },
+      { id: "initializing", lastStatus: "initializing" },
+      { id: "pending-closed", lastStatus: "closed", resumeOnStartup: true },
+      { id: "stale-intent", lastStatus: "closed", resumeOnStartup: true, archivedAt: "today" },
+      { id: "idle", lastStatus: "idle" },
+      { id: "closed", lastStatus: "closed", resumeOnStartup: false },
+      { id: "archived", lastStatus: "closed", archivedAt: "today" },
+    ]) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          provider: "codex",
+          cwd: root,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          ...extra,
+        }),
+      );
+    }
+    const written: string[] = [];
+    storage.onRecordChange((change) => {
+      if (change.next) written.push(change.next.id);
+    });
+    const dispatched: string[] = [];
+    const recovery = createRestartRecovery({
+      storage,
+      settings: () => ({ enabled: true, prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: async (id) => {
+        dispatched.push(id);
+      },
+      report: () => {},
+    });
+    await recovery.prepareStartup();
+    expect(written.sort()).toEqual(["initializing", "running"]);
+    expect((await storage.get("running"))?.lastStatus).toBe("closed");
+    expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
+    expect((await storage.get("initializing"))?.lastStatus).toBe("closed");
+    expect((await storage.get("pending-closed"))?.resumeOnStartup).toBe(true);
+    // An archived record is not rewritten at boot. Unarchive removes its old intent.
+    expect((await storage.get("stale-intent"))?.resumeOnStartup).toBe(true);
+    recovery.resumePending();
+    const signal = new AbortController().signal;
+    await recovery.waitForResume("pending-closed", signal);
+    await recovery.waitForResume("running", signal);
+    expect(dispatched.sort()).toEqual(["pending-closed", "running"]);
+    expect((await storage.get("pending-closed"))?.resumeOnStartup).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+const bashAvailable =
+  process.platform !== "win32" &&
+  spawnSync("bash", ["-c", "true"], { stdio: "ignore" }).status === 0;
+for (const seeder of ["setup", "shell", "setup-bom"] as const) {
+  test.skipIf(seeder === "shell" && !bashAvailable)(
+    `${seeder} seed never dispatches copied running or pending agents and excludes automation`,
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "inert-seed-"));
+      try {
+        const source = join(root, "source");
+        const targetRoot = join(root, "target");
+        const target = join(targetRoot, ".dev/paseo-home");
+        const storage = new AgentStorage(join(root, "source-records"), createTestLogger());
+        for (const [id, lastStatus, resumeOnStartup] of [
+          ["live", "running", false],
+          ["crashed", "running", true],
+          ["stopped", "closed", true],
+        ] as const) {
+          await storage.upsert(
+            parseStoredAgentRecord({
+              id,
+              lastStatus,
+              resumeOnStartup,
+              provider: "codex",
+              cwd: root,
+              createdAt: new Date().toISOString(),
+              updatedAt: new Date().toISOString(),
+            }),
+          );
+        }
+        await storage.flush();
+        await mkdir(source, { recursive: true });
+        await symlink(
+          join(root, "source-records"),
+          join(source, "agents"),
+          process.platform === "win32" ? "junction" : "dir",
+        );
+        await mkdir(join(source, "schedules"), { recursive: true });
+        await writeFile(join(source, "schedules", "schedule.json"), '{"kind":"scheduled"}');
+        await writeFile(join(source, "schedules", "heartbeat.json"), '{"kind":"heartbeat"}');
+        await writeFile(
+          join(source, "config.json"),
+          (seeder === "setup-bom" ? "\uFEFF" : "") +
+            JSON.stringify({
+              version: 1,
+              agents: { resumeOnStartup: true, resumePrompt: "Continue" },
+            }),
+        );
+        const repo = fileURLToPath(new URL("../../../../../../", import.meta.url));
+        const env = {
+          ...process.env,
+          PASEO_SOURCE_CHECKOUT_PATH: join(root, "checkout"),
+          PASEO_WORKTREE_PATH: targetRoot,
+          PASEO_DEV_SEED_HOME: source,
+          PASEO_HOME: target,
+        };
+        if (seeder !== "shell")
+          execFileSync(process.execPath, [join(repo, "scripts/seed-worktree-dev-state.mjs")], {
+            env,
+          });
+        else {
+          const linkedRepo = join(root, "linked-checkout");
+          await symlink(repo, linkedRepo, "dir");
+          execFileSync("bash", [join(linkedRepo, "scripts/dev-home.sh")], { env });
+        }
+        expect((await readdir(target)).sort()).toEqual(["agents", "config.json"]);
+        const config = readPersistedConfig(target);
+        const copied = new AgentStorage(join(target, "agents"), createTestLogger());
+        const dispatched: string[] = [];
+        const recovery = createRestartRecovery({
+          storage: copied,
+          settings: () => ({
+            enabled: config.agents?.resumeOnStartup === true,
+            prompt: "Continue",
+          }),
+          eligible: async () => true,
+          dispatch: async (id) => {
+            dispatched.push(id);
+          },
+          report: () => {},
+        });
+        await recovery.prepareStartup();
+        recovery.resumePending();
+        for (const record of await copied.listAll())
+          await recovery.waitForResume(record.id, new AbortController().signal);
+        expect(dispatched).toEqual([]);
+        expect((await copied.listAll()).map((r) => [r.lastStatus, r.resumeOnStartup])).toEqual([
+          ["closed", false],
+          ["closed", false],
+          ["closed", false],
+        ]);
+        expect(readPersistedConfig(source).agents?.resumeOnStartup).toBe(true);
+        const unchangedSource = new AgentStorage(join(root, "source-records"), createTestLogger());
+        expect((await unchangedSource.get("live"))?.lastStatus).toBe("running");
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+}
+
+test("seeding skips an existing home without reading invalid source config", async () => {
+  const root = await mkdtemp(join(tmpdir(), "seed-skip-"));
+  try {
+    const source = join(root, "source");
+    const targetRoot = join(root, "target");
+    const target = join(targetRoot, ".dev/paseo-home");
+    await mkdir(source, { recursive: true });
+    await mkdir(target, { recursive: true });
+    await writeFile(join(source, "config.json"), "invalid JSON");
+    await writeFile(join(target, "keep.json"), "{}");
+    const repo = fileURLToPath(new URL("../../../../../../", import.meta.url));
+    execFileSync(process.execPath, [join(repo, "scripts/seed-worktree-dev-state.mjs")], {
+      env: {
+        ...process.env,
+        PASEO_SOURCE_CHECKOUT_PATH: join(root, "checkout"),
+        PASEO_WORKTREE_PATH: targetRoot,
+        PASEO_DEV_SEED_HOME: source,
+        PASEO_DEV_RESET_HOME: "0",
+      },
+    });
+    expect(await readdir(target)).toEqual(["keep.json"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
