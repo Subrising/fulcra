@@ -64,6 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           cp scripts/check-machine-data.mjs "$RUNNER_TEMP/check-machine-data.mjs"
+          cp scripts/check-commit-identity.mjs "$RUNNER_TEMP/check-commit-identity.mjs"
           cp .github/scripts/ci-check.mjs "$RUNNER_TEMP/ci-check.mjs"
           gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/pr.json"
           jq -e --arg sha "$SHA" '.state == "open" and .base.ref == "main" and .head.sha == $sha and .draft == false' "$RUNNER_TEMP/pr.json"
@@ -93,57 +94,62 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin "$SHA"
           git merge-base --is-ancestor origin/main "$SHA"
-          commits=$(git rev-list "origin/main..$SHA")
-          test -n "$commits"
-          : > "$RUNNER_TEMP/paseo-required-commits"
-          while IFS= read -r commit; do
-            identity=$(git show -s --format='%an <%ae>|%cn <%ce>' "$commit")
-            case "$identity" in
-              'Fulcra <fulcra@users.noreply.github.com>|Fulcra <fulcra@users.noreply.github.com>'|'github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>|GitHub <noreply@github.com>') ;;
-              *) echo "$commit" >> "$RUNNER_TEMP/paseo-required-commits" ;;
-            esac
-          done <<< "$commits"
-          if test -s "$RUNNER_TEMP/paseo-required-commits"; then
-            # Rebuild this namespace from the upstream server. Fork tags never establish trust.
-            git for-each-ref --format='%(refname)' refs/verified-paseo-release-tags/ > "$RUNNER_TEMP/paseo-old-refs"
-            while IFS= read -r ref; do
-              git update-ref -d "$ref"
-            done < "$RUNNER_TEMP/paseo-old-refs"
-            git fetch --no-tags https://github.com/getpaseo/paseo.git '+refs/tags/v*:refs/verified-paseo-release-tags/v*'
-            git for-each-ref --format='%(refname)' refs/verified-paseo-release-tags/ > "$RUNNER_TEMP/paseo-fetched-refs"
-            : > "$RUNNER_TEMP/paseo-final-refs"
-            while IFS= read -r ref; do
-              tag=${ref#refs/verified-paseo-release-tags/}
-              if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-                echo "$ref" >> "$RUNNER_TEMP/paseo-final-refs"
-              fi
-            done < "$RUNNER_TEMP/paseo-fetched-refs"
-            test -s "$RUNNER_TEMP/paseo-final-refs"
-            git rev-list --stdin < "$RUNNER_TEMP/paseo-final-refs" > "$RUNNER_TEMP/paseo-release-commits"
-            test -s "$RUNNER_TEMP/paseo-release-commits"
-            while IFS= read -r commit; do
-              grep -Fxq "$commit" "$RUNNER_TEMP/paseo-release-commits" || { echo false; exit 1; }
-            done < "$RUNNER_TEMP/paseo-required-commits"
-          fi
-          echo true
+          test -n "$(git rev-list --max-count=1 "origin/main..$SHA")"
+          node "$RUNNER_TEMP/check-commit-identity.mjs" "origin/main..$SHA"
 
       - name: Scan candidate commit metadata
         run: |
           set -euo pipefail
           node "$RUNNER_TEMP/check-machine-data.mjs" --commits "origin/main..$SHA"
 
+      # GitHub's merge button and merge API write their own author. This step writes the merge commit with the
+      # owner's noreply address. main is an ancestor of the tested SHA, so the merge has exactly the tested tree.
+      # GitHub refuses the update when main moved, and it applies the rules of main to it.
       - name: Merge with the workflow token
         id: merge
         run: |
           set -euo pipefail
           title=$(jq -r --arg pr "$PR" '"Fulcra " + .title + " (#" + $pr + ")"' "$RUNNER_TEMP/pr.json")
-          gh api --method PUT "repos/$GH_REPO/pulls/$PR/merge" \
-            -f sha="$SHA" -f merge_method=merge \
-            -f commit_title="$title" -f commit_message='' > "$RUNNER_TEMP/merged.json"
-          jq -e '.merged == true' "$RUNNER_TEMP/merged.json"
-          merged=$(jq -er '.sha' "$RUNNER_TEMP/merged.json")
+          base=$(git rev-parse origin/main)
+          tree=$(git rev-parse "$SHA^{tree}")
+          jq -n --arg message "$title" --arg tree "$tree" --arg base "$base" --arg sha "$SHA" \
+            '{name: "Subrising", email: "9071774+Subrising@users.noreply.github.com"} as $owner
+            | {message: $message, tree: $tree, parents: [$base, $sha], author: $owner, committer: $owner}' \
+            > "$RUNNER_TEMP/new-commit.json"
+          refuse() {
+            reason=$(jq -r '.message // empty' "$1" 2>/dev/null | tr '\r\n' '  ' || true)
+            echo "::error title=Merge refused::$2 PR #$PR is not merged. GitHub says: ${reason:-no reason given}"
+            exit 1
+          }
+          # This commit object belongs to no branch until the update of main below.
+          gh api --method POST "repos/$GH_REPO/git/commits" --input "$RUNNER_TEMP/new-commit.json" > "$RUNNER_TEMP/created.json" ||
+            refuse "$RUNNER_TEMP/created.json" "GitHub did not make the merge commit. main is unchanged."
+          merged=$(jq -er '.sha' "$RUNNER_TEMP/created.json")
           [[ "$merged" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          # The update is one step: main moves to the merge commit, or it does not move.
+          gh api --method PATCH "repos/$GH_REPO/git/refs/heads/main" -f sha="$merged" -F force=false > "$RUNNER_TEMP/ref.json" || true
+          if ! jq -e --arg sha "$merged" '.object.sha == $sha' "$RUNNER_TEMP/ref.json"; then
+            # No good answer: read main. A lost answer after a good update must not look like a refusal.
+            now=$(gh api "repos/$GH_REPO/git/ref/heads/main" | jq -er '.object.sha')
+            if [ "$now" != "$merged" ]; then
+              refuse "$RUNNER_TEMP/ref.json" "GitHub refused to move main to the merge commit. main is at ${now:0:12}."
+            fi
+          fi
           echo "sha=$merged" >> "$GITHUB_OUTPUT"
+
+      # The "CI finished" workflow reads the merged state of the PR.
+      - name: Wait until GitHub marks the PR as merged
+        env:
+          MERGED: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 20); do
+            gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/merged-pr.json"
+            if jq -e --arg sha "$MERGED" '.merged == true and .merge_commit_sha == $sha' "$RUNNER_TEMP/merged-pr.json"; then exit 0; fi
+            sleep "${MERGE_POLL_SECONDS:-3}"
+          done
+          echo "::error title=PR state not read::main has the merge commit ${MERGED:0:12}, but GitHub does not show PR #$PR as merged. Do not start this merge again. The ci-passed record on main is missing."
+          exit 1
 
       - name: Check the merge identity
         env:
@@ -151,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$GH_REPO/commits/$MERGED" > "$RUNNER_TEMP/commit.json"
-          jq -e '[(.commit.author.name == "github-actions[bot]" and .commit.author.email == "41898282+github-actions[bot]@users.noreply.github.com"), (.commit.committer.name == "GitHub" and .commit.committer.email == "noreply@github.com")] | all' "$RUNNER_TEMP/commit.json"
+          jq -e '[.commit.author, .commit.committer] | all(.name == "Subrising" and .email == "9071774+Subrising@users.noreply.github.com")' "$RUNNER_TEMP/commit.json"
 
       - name: Scan the merge commit and source
         env:

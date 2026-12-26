@@ -920,8 +920,14 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Test the check
-        run: node --test scripts/check-machine-data.test.mjs
+      - name: Test the checks
+        run: node --test scripts/check-machine-data.test.mjs scripts/check-commit-identity.test.mjs
+
+      - name: Check commit identities
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-commit-identity.mjs "origin/main..$HEAD_SHA"
 
       - name: Check for machine data and personal details
         env:

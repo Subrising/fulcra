@@ -42,10 +42,13 @@ function proofFixture() {
       commit: {
         tree: { sha: tree },
         author: {
-          name: "github-actions[bot]",
-          email: "41898282+github-actions[bot]@users.noreply.github.com",
+          name: "Subrising",
+          email: "9071774+Subrising@users.noreply.github.com",
         },
-        committer: { name: "GitHub", email: "noreply@github.com" },
+        committer: {
+          name: "Subrising",
+          email: "9071774+Subrising@users.noreply.github.com",
+        },
       },
     },
     head: { commit: { tree: { sha: tree } } },
@@ -117,6 +120,14 @@ test("merge proof refuses changed trees, identities, workflows and stale checks"
     (f) => (f.data.pr.base.ref = "other"),
     (f) => f.data.merge.parents.pop(),
     (f) => (f.data.merge.commit.author.name = "account"),
+    (f) => (f.data.merge.commit.author.email = "1234567+somebody@users.noreply.github.com"),
+    (f) => (f.data.merge.commit.committer.email = "1234567+somebody@users.noreply.github.com"),
+    (f) => {
+      f.data.merge.commit.author = f.data.merge.commit.committer = {
+        name: "Fulcra",
+        email: "fulcra@users.noreply.github.com",
+      };
+    },
     (f) => (f.data.checks.check_runs[0].conclusion = "failure"),
     (f) => (f.data.checks.check_runs[0].app.id = 1),
     (f) => f.data.checks.check_runs.push(f.data.checks.check_runs[0]),
@@ -133,6 +144,17 @@ test("merge proof refuses changed trees, identities, workflows and stale checks"
     await assert.rejects(proveMerge(f.run, f.api));
     assert.equal(f.writes.length, 0);
   }
+});
+
+test("merge proof accepts a merge that GitHub's API made before the owner address", async () => {
+  const f = proofFixture();
+  f.data.merge.commit.author = {
+    name: "github-actions[bot]",
+    email: "41898282+github-actions[bot]@users.noreply.github.com",
+  };
+  await assert.rejects(proveMerge(f.run, f.api));
+  f.data.merge.commit.committer = { name: "GitHub", email: "noreply@github.com" };
+  assert.equal((await proveMerge(f.run, f.api)).number, 1);
 });
 
 test("completion reconciles its merge gate and sends one keyed notice per invocation", async () => {
@@ -256,6 +278,17 @@ test("merge workflow rejects unsafe callers, PRs, CI results, and identities", (
       join(root, "scripts/check-machine-data.mjs"),
       readFileSync(new URL("scripts/check-machine-data.mjs", repoRoot)),
     );
+    writeFileSync(
+      join(root, "scripts/check-commit-identity.mjs"),
+      readFileSync(new URL("scripts/check-commit-identity.mjs", repoRoot)),
+    );
+    executable(
+      join(bin, "git"),
+      `#!/usr/bin/env node
+const ref = process.argv.at(-1);
+console.log((ref === "origin/main" ? "d" : "c").repeat(40));
+`,
+    );
     const fixture = join(root, "fixture.json");
     const calls = join(root, "calls.jsonl");
     executable(
@@ -263,7 +296,10 @@ test("merge workflow rejects unsafe callers, PRs, CI results, and identities", (
       `#!/usr/bin/env node
 const fs=require('node:fs'); const f=JSON.parse(fs.readFileSync(process.env.FIXTURE)); const a=process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS,JSON.stringify(a)+'\\n');
-console.log(JSON.stringify(a.includes('PUT') ? f.merged : a.some(x=>x.includes('/check-runs')) ? f.checks : a.some(x=>x.includes('/actions/runs/')) ? (f.runs?.[a.at(-1).split('/').at(-1)] ?? f.ci) : a.some(x=>x.includes('/commits/')) ? f.commit : f.pr));
+const has=(part)=>a.some(x=>x.includes(part));
+if (a.includes('POST')) fs.writeFileSync(process.env.CALLS+'.commit',fs.readFileSync(a[a.indexOf('--input')+1]));
+if (a.includes('PATCH') && f.refused) { console.log(JSON.stringify({ message: 'Repository rule violations found' })); process.exit(1); }
+console.log(JSON.stringify(a.includes('POST') ? f.created : a.includes('PATCH') ? { object: f.created } : has('/check-runs') ? f.checks : has('/actions/runs/') ? (f.runs?.[a.at(-1).split('/').at(-1)] ?? f.ci) : has('/commits/') ? f.commit : has('/git/ref/heads/main') ? { object: { sha: f.main ?? f.created.sha } } : f.pr));
 `,
     );
     const sha = "a".repeat(40);
@@ -299,14 +335,17 @@ console.log(JSON.stringify(a.includes('PUT') ? f.merged : a.some(x=>x.includes('
         head_sha: sha,
         repository: { full_name: "Subrising/fulcra" },
       },
-      merged: { merged: true, sha: "b".repeat(40) },
+      created: { sha: "b".repeat(40) },
       commit: {
         commit: {
           author: {
-            name: "github-actions[bot]",
-            email: "41898282+github-actions[bot]@users.noreply.github.com",
+            name: "Subrising",
+            email: "9071774+Subrising@users.noreply.github.com",
           },
-          committer: { name: "GitHub", email: "noreply@github.com" },
+          committer: {
+            name: "Subrising",
+            email: "9071774+Subrising@users.noreply.github.com",
+          },
         },
       },
     };
@@ -330,14 +369,15 @@ console.log(JSON.stringify(a.includes('PUT') ? f.merged : a.some(x=>x.includes('
       CALLS: calls,
       GITHUB_OUTPUT: join(root, "output"),
     };
-    const run = (name, data = base, overrides = {}) => {
+    const attempt = (name, data = base, overrides = {}) => {
       writeFileSync(fixture, JSON.stringify(data));
       return spawnSync("bash", ["-c", mergeStep(name)], {
         cwd: root,
         env: { ...env, ...overrides },
         encoding: "utf8",
-      }).status;
+      });
     };
+    const run = (...args) => attempt(...args).status;
     assert.equal(run("Check the caller and inputs"), 0);
     for (const overrides of [
       { ACTOR: "other-user" },
@@ -416,16 +456,44 @@ console.log(JSON.stringify(a.includes('PUT') ? f.merged : a.some(x=>x.includes('
       .trim()
       .split("\n")
       .map(JSON.parse)
-      .find((args) => args.includes("PUT"));
-    assert.ok(mergeCall.includes(`commit_title=Fulcra ${literalTitle.pr.title} (#1)`));
-    assert.ok(mergeCall.includes("commit_message="));
-    assert.ok(mergeCall.includes(`sha=${sha}`));
-    assert.ok(mergeCall.includes("merge_method=merge"));
+      .find((args) => args.includes("PATCH"));
+    const written = JSON.parse(readFileSync(`${calls}.commit`, "utf8"));
+    const ownerIdentity = {
+      name: "Subrising",
+      email: "9071774+Subrising@users.noreply.github.com",
+    };
+    assert.deepEqual(written, {
+      message: `Fulcra ${literalTitle.pr.title} (#1)`,
+      tree: "c".repeat(40),
+      parents: ["d".repeat(40), sha],
+      author: ownerIdentity,
+      committer: ownerIdentity,
+    });
+    assert.ok(mergeCall.includes("repos/Subrising/fulcra/git/refs/heads/main"));
+    assert.ok(mergeCall.includes(`sha=${"b".repeat(40)}`));
+    assert.ok(mergeCall.includes("force=false"));
+    const refusal = attempt("Merge with the workflow token", {
+      ...base,
+      refused: true,
+      main: "d".repeat(40),
+    });
+    assert.equal(refusal.status, 1);
+    assert.match(
+      refusal.stdout,
+      /::error title=Merge refused::GitHub refused to move main .* main is at d{12}\. PR #1 is not merged\. GitHub says: Repository rule violations found/,
+    );
+    // The update arrived, but its answer was lost: the merge is good.
+    assert.equal(run("Merge with the workflow token", { ...base, refused: true }), 0);
+    const wait = "Wait until GitHub marks the PR as merged";
+    const mergedPr = { ...base.pr, merged: true, merge_commit_sha: "b".repeat(40) };
+    const quick = { MERGE_POLL_SECONDS: "0" };
+    assert.equal(run(wait, { ...base, pr: mergedPr }, quick), 0);
+    assert.notEqual(run(wait, base, quick), 0);
     assert.equal(run("Check the merge identity"), 0);
     for (const change of [
       (f) => (f.commit.commit.author.name = "other-user"),
       (f) => (f.commit.commit.author.email = "invalid"),
-      (f) => (f.commit.commit.committer.name = "Subrising"),
+      (f) => (f.commit.commit.committer.name = "GitHub"),
       (f) => (f.commit.commit.committer.email = "invalid"),
     ]) {
       const data = structuredClone(base);
@@ -502,6 +570,10 @@ const r=spawnSync(process.env.REAL_GIT,a,{stdio:'inherit'});process.exit(r.statu
 `,
   );
   writeFileSync(
+    join(root, "check-commit-identity.mjs"),
+    readFileSync(new URL("scripts/check-commit-identity.mjs", repoRoot)),
+  );
+  writeFileSync(
     join(root, "check-machine-data.mjs"),
     readFileSync(new URL("scripts/check-machine-data.mjs", repoRoot)),
   );
@@ -544,6 +616,16 @@ test("workflow identity gate accepts the allowlist and rejects other commit iden
   const run = (identity) => f.run("Check candidate commit identities", f.create(identity));
   try {
     assert.equal(run({}).status, 0);
+    const ownerEmail = "9071774+Subrising@users.noreply.github.com";
+    assert.equal(
+      run({
+        GIT_AUTHOR_NAME: "Subrising",
+        GIT_AUTHOR_EMAIL: ownerEmail,
+        GIT_COMMITTER_NAME: "Subrising",
+        GIT_COMMITTER_EMAIL: ownerEmail,
+      }).status,
+      0,
+    );
     assert.equal(
       run({
         GIT_AUTHOR_NAME: "github-actions[bot]",
@@ -558,6 +640,8 @@ test("workflow identity gate accepts the allowlist and rejects other commit iden
       { GIT_AUTHOR_EMAIL: "invalid" },
       { GIT_COMMITTER_NAME: "unlisted" },
       { GIT_COMMITTER_EMAIL: "invalid" },
+      { GIT_AUTHOR_EMAIL: "1234567+somebody@users.noreply.github.com" },
+      { GIT_COMMITTER_EMAIL: "1234567+somebody@users.noreply.github.com" },
     ])
       assert.notEqual(run(identity).status, 0);
   } finally {
