@@ -20,6 +20,8 @@ import {
 const beforeOwnerWrite = vi.hoisted(() => ({ run: null as null | ((lock: string) => void) }));
 /** A file name whose write fails at the rename, as on a full disk. */
 const failingWrite = vi.hoisted(() => ({ name: null as null | string }));
+/** How many renames fail as on Windows while a reader holds the file open. */
+const busyRenames = vi.hoisted(() => ({ left: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof NodeFs>();
   const writeOwner: typeof fs.writeFileSync = (file, data, options) => {
@@ -32,6 +34,10 @@ vi.mock("node:fs", async (importOriginal) => {
   };
   const rename: typeof fs.renameSync = (from, to) => {
     if (failingWrite.name && String(to).endsWith(failingWrite.name)) throw new Error("ENOSPC");
+    if (busyRenames.left > 0) {
+      busyRenames.left -= 1;
+      throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    }
     fs.renameSync(from, to);
   };
   return { ...fs, default: fs, writeFileSync: writeOwner, renameSync: rename };
@@ -254,5 +260,20 @@ describe("M1: the old default origin of an earlier build", () => {
     const home = tempHome();
     expect(removeOldDefaultOrigin(home)).toBe(false);
     expect(existsSync(path.join(home, "config.json"))).toBe(false);
+  });
+});
+
+describe("a write while a reader holds the file (Windows)", () => {
+  test("a removal is saved after a short refusal, and a lasting one is reported", async () => {
+    const home = tempHome();
+    const first = await pairDevice(home, A);
+    const second = await pairDevice(home, B);
+    busyRenames.left = 3;
+    await revokePairedDevice(home, first);
+    expect(listPairedDevices(home, one).map((device) => device.deviceId)).toEqual([second]);
+    busyRenames.left = 1000;
+    await expect(revokePairedDevice(home, second)).rejects.toThrow(/NOT saved/);
+    expect(1000 - busyRenames.left).toBeLessThanOrEqual(30);
+    busyRenames.left = 0;
   });
 });

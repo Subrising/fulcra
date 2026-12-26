@@ -124,8 +124,21 @@ export function readStore(home: string, name: string): unknown {
     throw error;
   }
 }
+const RENAME_TRIES = 10;
 export function writeStore(home: string, name: string, value: unknown): void {
-  writePrivateFileAtomicSync(path.join(home, name), JSON.stringify(value) + "\n");
+  const file = path.join(home, name);
+  const data = JSON.stringify(value) + "\n";
+  // Windows refuses a rename onto a file while a reader holds it open. Readers close it at once.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return writePrivateFileAtomicSync(file, data);
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (attempt >= RENAME_TRIES || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY"))
+        throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt);
+    }
+  }
 }
 
 // Removals that are not saved yet: one empty file for each device. An empty file needs no free disk

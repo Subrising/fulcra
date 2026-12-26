@@ -40,7 +40,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   },
   {
     name: "run",
-    args: ["<prompt>"],
+    args: ["[prompt]"],
     description: "Create and start an agent with a task",
     load: async () => {
       const { addRunOptions, runRunCommand } = await import("./commands/agent/run.js");
@@ -216,7 +216,7 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
   },
   {
     name: "ask",
-    args: [],
+    args: ["[prompt]"],
     description: "One-shot model call on a pooled account: no tools, no agent or workspace record",
     load: async () => (await import("./commands/ask.js")).createAskCommand(),
   },
