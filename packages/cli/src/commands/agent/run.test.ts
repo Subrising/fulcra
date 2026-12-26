@@ -1,8 +1,12 @@
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { resolveCallerAgentId as resolveRunCallerAgentId } from "../../utils/caller-agent.js";
 import {
   resolveExistingRunWorkspace,
+  resolveRunPrompt,
   runRunCommand,
   waitsForFinish,
   type AgentRunOptions,
@@ -167,5 +171,35 @@ describe("runRunCommand option validation", () => {
       { newWorkspace: "worktree", worktreeMode: "container" },
       /Unsupported worktree mode/,
     );
+  });
+});
+
+describe("resolveRunPrompt", () => {
+  it("returns the argument when no file is given", async () => {
+    await expect(resolveRunPrompt("do it", undefined)).resolves.toBe("do it");
+  });
+
+  it("reads a multi-line prompt with quotes and percent signs from --prompt-file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "run-prompt-"));
+    const file = join(dir, "brief.md");
+    const brief = 'Line 1\r\nSay "hi" 100% %PATH%\nLine 3';
+    writeFileSync(file, brief);
+    try {
+      await expect(resolveRunPrompt(undefined, file)).resolves.toBe(brief);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses both an argument and a file", async () => {
+    await expect(resolveRunPrompt("x", "brief.md")).rejects.toMatchObject({
+      code: "CONFLICTING_PROMPT_INPUT",
+    });
+  });
+
+  it("reports a missing prompt file", async () => {
+    await expect(resolveRunPrompt(undefined, "/nonexistent/brief.md")).rejects.toMatchObject({
+      code: "PROMPT_FILE_READ_ERROR",
+    });
   });
 });
