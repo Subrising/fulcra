@@ -55,7 +55,8 @@ const EXPECTED_CLAUDE_MODELS = [
   {
     id: "claude-opus-5-5",
     model: "Opus 5.5",
-    descriptionFragment: "Latest release",
+    // Not "Latest release": this build also lists Opus 5.6 once Claude Code offers it.
+    descriptionFragment: "Opus 5.5",
   },
   {
     id: "claude-opus-5",

@@ -105,6 +105,10 @@ function createInstallation(name: string, version: string): Installation {
       recursive: true,
     });
   }
+  // The published package also ships these source modules; the built server imports them.
+  for (const folder of ["fulcra-recovery", "fulcra-accounts"]) {
+    cpSync(join(repoRoot, "packages/server", folder), join(serverDir, folder), { recursive: true });
+  }
   const cliDir = join(modules, "@getpaseo", "cli");
   mkdirSync(cliDir, { recursive: true });
   cpSync(join(repoRoot, "packages/cli/package.json"), join(cliDir, "package.json"));

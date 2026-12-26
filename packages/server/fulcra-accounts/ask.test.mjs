@@ -942,7 +942,13 @@ test(
       bin: file,
       env: { PATH: process.env.PATH },
     }).catch((e) => e.code);
-    await ready;
+    // A run that ends early must say why, not wait until the test times out.
+    await Promise.race([
+      ready,
+      pending.then((code) => {
+        throw new Error("Claude ended before its process tree was ready: " + code);
+      }),
+    ]);
     const { pid, descendant } = JSON.parse(fs.readFileSync(marker, "utf8"));
     t.after(() => {
       for (const p of [pid, descendant]) {
