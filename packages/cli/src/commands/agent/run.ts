@@ -185,7 +185,7 @@ function toRunResult(
   };
 }
 
-function loadOutputSchema(value: string): Record<string, unknown> {
+export function loadOutputSchema(value: string): Record<string, unknown> {
   const trimmed = value.trim();
   if (!trimmed) {
     const error: CommandError = {

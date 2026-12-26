@@ -7486,6 +7486,32 @@ export class DaemonClientCore {
     });
   }
 
+  /** FULCRA(ask): starts one model call on a pooled account. Read it with askResult. */
+  async askStart(
+    input: {
+      prompt: string;
+      model: string;
+      schema?: Record<string, unknown>;
+      account?: string;
+      timeoutMs: number;
+    },
+    requestId?: string,
+  ) {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "daemon.ask.start.request", ...input },
+      responseType: "daemon.ask.start.response",
+    });
+  }
+
+  async askResult(id: string, requestId?: string) {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "daemon.ask.result.request", id },
+      responseType: "daemon.ask.result.response",
+    });
+  }
+
   async collectDiagnostics(requestId?: string): Promise<DiagnosticsPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId,

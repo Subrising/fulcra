@@ -4126,6 +4126,7 @@ export class Session {
     }
   }
 
+  // eslint-disable-next-line complexity
   private dispatchDaemonMessage(
     msg: SessionInboundMessage,
     source?: object,
@@ -4148,6 +4149,9 @@ export class Session {
       case "daemon.list_paired_devices.request":
       case "daemon.revoke_paired_device.request":
         return this.daemonSession.handlePairedDevicesRequest(msg);
+      case "daemon.ask.start.request":
+      case "daemon.ask.result.request":
+        return Promise.resolve(this.daemonSession.handleAskRequest(msg));
       case "daemon.config.reload.request":
         return this.daemonSession.handleConfigReloadRequest(msg);
       case "daemon.auth.password.set.request":

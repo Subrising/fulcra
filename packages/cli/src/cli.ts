@@ -215,6 +215,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/daemon/pair.js")).pairCommand(),
   },
   {
+    name: "ask",
+    args: [],
+    description: "One-shot model call on a pooled account: no tools, no agent or workspace record",
+    load: async () => (await import("./commands/ask.js")).createAskCommand(),
+  },
+  {
     name: "account",
     args: [],
     description: "Manage local Fulcra pool accounts",

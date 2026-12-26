@@ -1,4 +1,5 @@
 import type { createDaemonListeners } from "../../listeners.js";
+import { askJobsFor } from "../../ask/ask-service.js";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
@@ -426,6 +427,40 @@ export class DaemonSession {
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to handle paired device request");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  /** FULCRA(ask): one model call on a pooled account, without a session. */
+  handleAskRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "daemon.ask.start.request" | "daemon.ask.result.request" }
+    >,
+  ): void {
+    const { requestId } = msg;
+    try {
+      const jobs = askJobsFor(this.paseoHome);
+      if (msg.type === "daemon.ask.result.request") {
+        this.host.emit({
+          type: "daemon.ask.result.response",
+          payload: { requestId, ...jobs.result(msg.id) },
+        });
+        return;
+      }
+      const { type: _type, requestId: _requestId, ...input } = msg;
+      this.host.emit({
+        type: "daemon.ask.start.response",
+        payload: { requestId, ...jobs.start(input) },
+      });
+    } catch (error) {
       this.host.emit({
         type: "rpc_error",
         payload: {

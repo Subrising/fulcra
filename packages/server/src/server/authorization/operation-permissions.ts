@@ -97,6 +97,9 @@ const INBOUND_PERMISSION = {
   client_heartbeat: "workspace.read",
   close_items_request: "workspace.manage",
   create_agent_request: ["workspace.write", "hub.execute"],
+  // A one-shot model call spends an account, as a new session does.
+  "daemon.ask.start.request": "workspace.write",
+  "daemon.ask.result.request": "workspace.write",
   "agent.create.request": ["workspace.write", "hub.execute"],
   "creation.subscribe.request": "workspace.read",
   create_paseo_worktree_request: "workspace.manage",
@@ -399,6 +402,8 @@ const OUTBOUND_PERMISSION = {
   "daemon.config.reload.response": "daemon.manage",
   "daemon.get_pairing_offer.response": "access.manage",
   "daemon.list_paired_devices.response": "access.manage",
+  "daemon.ask.start.response": "workspace.write",
+  "daemon.ask.result.response": "workspace.write",
   "daemon.revoke_paired_device.response": "access.manage",
   "daemon.get_status.response": "daemon.read",
   "daemon.tailscale.set.response": "daemon.manage",

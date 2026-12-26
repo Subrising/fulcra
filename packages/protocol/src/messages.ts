@@ -1867,6 +1867,23 @@ export const DaemonRevokePairedDeviceRequestSchema = z.object({
   deviceId: z.string(),
 });
 
+// Fulcra: one model call on a pooled account, without a session. It runs as a job that is read by id.
+export const DaemonAskStartRequestSchema = z.object({
+  type: z.literal("daemon.ask.start.request"),
+  requestId: z.string(),
+  prompt: z.string(),
+  model: z.string(),
+  schema: z.record(z.string(), z.unknown()).optional(),
+  account: z.string().optional(),
+  timeoutMs: z.number(),
+});
+
+export const DaemonAskResultRequestSchema = z.object({
+  type: z.literal("daemon.ask.result.request"),
+  requestId: z.string(),
+  id: z.string(),
+});
+
 export const DaemonConfigReloadRequestSchema = z.object({
   type: z.literal("daemon.config.reload.request"),
   requestId: z.string(),
@@ -4213,6 +4230,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonTailscaleSetRequestSchema,
   DaemonGetPairingOfferRequestSchema,
   DaemonListPairedDevicesRequestSchema,
+  DaemonAskStartRequestSchema,
+  DaemonAskResultRequestSchema,
   DaemonRevokePairedDeviceRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonAuthPasswordSetRequestSchema,
@@ -6516,6 +6535,28 @@ export const HubManagementDaemonDisconnectResponseSchema = z.object({
 export const HubManagementDaemonPermissionsUpdateResponseSchema = z.object({
   type: z.literal("hub.management.daemon.permissions.update.response"),
   payload: z.object({ requestId: z.string(), status: HubRelationshipStatusSchema }),
+});
+
+export const DaemonAskStartResponseSchema = z.object({
+  type: z.literal("daemon.ask.start.response"),
+  payload: z.object({ requestId: z.string(), id: z.string() }),
+});
+
+export const DaemonAskResultResponseSchema = z.object({
+  type: z.literal("daemon.ask.result.response"),
+  payload: z.object({
+    requestId: z.string(),
+    state: z.enum(["running", "done", "failed"]),
+    result: z
+      .object({
+        output: z.unknown(),
+        account: z.string(),
+        model: z.string(),
+        costUsd: z.number().nullable(),
+      })
+      .optional(),
+    error: z.object({ code: z.string(), message: z.string() }).optional(),
+  }),
 });
 
 export const DaemonListPairedDevicesResponseSchema = z.object({
@@ -8876,6 +8917,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonTailscaleSetResponseSchema,
   DaemonGetPairingOfferResponseSchema,
   DaemonListPairedDevicesResponseSchema,
+  DaemonAskStartResponseSchema,
+  DaemonAskResultResponseSchema,
   DaemonRevokePairedDeviceResponseSchema,
   DaemonConfigReloadResponseSchema,
   DaemonAuthPasswordSetResponseSchema,

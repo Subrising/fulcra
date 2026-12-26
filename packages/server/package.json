@@ -33,6 +33,10 @@
       "types": "./fulcra-accounts/summary.d.mts",
       "default": "./fulcra-accounts/summary.mjs"
     },
+    "./fulcra-accounts/ask": {
+      "types": "./fulcra-accounts/ask.d.mts",
+      "default": "./fulcra-accounts/ask.mjs"
+    },
     "./fulcra-accounts": {
       "types": "./fulcra-accounts/accounts.d.mts",
       "default": "./fulcra-accounts/accounts.mjs"
