@@ -70,3 +70,32 @@ test.each(["intact", "missing", "missing-id", "invalid", "unmatched", "overridde
     }
   },
 );
+
+test.each([
+  ["a new home", [], "started"],
+  ["old devices without an identity", ["paired-devices.json"], "refused"],
+  ["a server id without a key", ["server-id"], "refused"],
+  ["a key without a server id", ["daemon-keypair.json"], "refused"],
+])("startup with the setting on: %s", async (_name, present, expected) => {
+  const home = createTempDirSync("new-home-");
+  vi.stubEnv("PASEO_SERVER_ID", undefined);
+  vi.stubEnv("FULCRA_EXISTING_DEVICES", undefined);
+  try {
+    for (const name of present) writeFileSync(path.join(home, name), "{}", { mode: 0o600 });
+
+    const result = await loadStartupIdentity(home, createTestLogger(), true).then(
+      () => "started",
+      () => "refused",
+    );
+
+    expect(result).toBe(expected);
+    const created = ["server-id", "daemon-keypair.json", "paired-devices.json"].filter((name) =>
+      existsSync(path.join(home, name)),
+    );
+    expect(created).toEqual(
+      expected === "started" ? ["server-id", "daemon-keypair.json"] : present,
+    );
+  } finally {
+    removeTempDirSync(home);
+  }
+});

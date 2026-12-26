@@ -44,11 +44,31 @@ export function existingDevicesEnabled(
 }
 
 export async function loadStartupIdentity(home: string, logger: Logger, configured?: boolean) {
-  if (existingDevicesEnabled(configured))
+  if (existingDevicesEnabled(configured)) {
+    // A new home has no identity to keep and no device that trusts one: create it as usual.
+    if (await isNewHome(home)) {
+      getOrCreateServerId(home, { logger });
+      await loadOrCreateDaemonKeyPair(home, logger);
+    }
     return readStartupIdentity(home, process.env.PASEO_SERVER_ID);
+  }
   const serverId = getOrCreateServerId(home, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(home, logger);
   return { serverId, daemonKeyPair, existingDevices: undefined };
+}
+
+/** True only when the identity files and the old device list are all absent, not merely unreadable. */
+async function isNewHome(home: string) {
+  const names = ["server-id", "daemon-keypair.json", "paired-devices.json"];
+  const absent = await Promise.all(
+    names.map((name) =>
+      lstat(path.join(home, name)).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+      ),
+    ),
+  );
+  return absent.every(Boolean);
 }
 
 // In compatibility mode, never let startup replace the identity a paired client trusts.
