@@ -7991,9 +7991,14 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 
-  test.each(["finished", "errored"] as const)(
-    "a forwarded %s notice respects idle holds and preserves its sender",
-    async (event) => {
+  // A DONE report wakes its lead at once; a WAITING report is held until the lead is idle.
+  test.each([
+    ["finished", "WAITING", true],
+    ["finished", "DONE", false],
+    ["errored", "WAITING", false],
+  ] as const)(
+    "a forwarded %s notice with %s respects idle holds and preserves its sender",
+    async (event, report, holdForIdle) => {
       const messages: SessionOutboundMessage[] = [];
       const lead = { id: "lead", labels: { "fulcra.role": "lead" } };
       const enqueue = vi.fn().mockResolvedValue({
@@ -8015,7 +8020,7 @@ describe("session agent_update and agent_stream ordering", () => {
         agentId: "lead",
         activeTurnBehavior: "steer",
         notifyOnFinish: false,
-        text: "[notice forwarded from host remote, session worker] " + event + "\nDONE",
+        text: "[notice forwarded from host remote, session worker] " + event + "\n" + report,
         sender: {
           agentId: "worker",
           serverId: "remote",
@@ -8026,7 +8031,7 @@ describe("session agent_update and agent_stream ordering", () => {
       expect(findByType(messages, "send_agent_message_response")?.payload.accepted).toBe(true);
       expect(enqueue).toHaveBeenCalledWith(
         expect.objectContaining({
-          holdForIdle: event === "finished",
+          holdForIdle,
           unarchive: false,
           source: { kind: "agent-notification", agentId: "worker", serverId: "remote", event },
         }),

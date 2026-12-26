@@ -13423,6 +13423,7 @@ function setupProjectlessSessionHarness() {
       remove: async () => {},
     },
     agentManager: {
+      getWorkerSubscriptions: () => undefined,
       createAgent: async (config, agentId, meta) => {
         const id = agentId ?? "ag-managed-1";
         createdAgents.push(

@@ -250,6 +250,9 @@ jobs:
       - name: Verify built-in plugins from built output
         run: node --test scripts/builtin-plugins-dist.test.mjs
 
+      - name: Verify the copy check and the resume check from built output
+        run: node --test packages/server/scripts/verify-fulcra-copy.test.mjs packages/server/scripts/verify-opus-resume.test.mjs
+
       - name: Typecheck all packages
         run: npm run typecheck
 

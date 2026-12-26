@@ -441,6 +441,26 @@ export const PASEO_TOOL_CATALOG = {
     detail: { inputOrder: ["provider", "cwd", "settings"] },
   },
 
+  // Work assignments
+  work_assign: {
+    label: "Assign work",
+    completedLabel: "Assigned work",
+    context: field("item"),
+  },
+  work_submit: { label: "Submit work", completedLabel: "Submitted work", context: field("item") },
+  work_review: { label: "Review work", completedLabel: "Reviewed work", context: field("item") },
+  work_cancel: { label: "Cancel work", completedLabel: "Cancelled work", context: field("item") },
+  work_release_wait: {
+    label: "Release wait",
+    completedLabel: "Released wait",
+    context: field("item"),
+  },
+  work_raise_limit: {
+    label: "Raise turn limit",
+    completedLabel: "Raised turn limit",
+    context: field("item"),
+  },
+
   // Browser
   browser_list_hosts: browser("List browser hosts", "Listed browser hosts"),
   browser_list_tabs: browser("List browser tabs", "Listed browser tabs"),

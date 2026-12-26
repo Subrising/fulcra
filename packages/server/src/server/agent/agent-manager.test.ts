@@ -5895,7 +5895,11 @@ test("uses each provider's current policy for new sessions and snapshots it by a
   );
 
   expect(policyInputs).toEqual([
-    { callerAgentId: codexAgent.id, paseoToolPolicy: { disabledTools: ["list_agents"] } },
+    {
+      workActor: { kind: "agent", id: codexAgent.id },
+      callerAgentId: codexAgent.id,
+      paseoToolPolicy: { disabledTools: ["list_agents"] },
+    },
   ]);
   expect(codex.launchContexts[0]?.paseoTools).toBe(paseoTools);
   expect(claude.launchContexts[0]?.paseoTools).toBeUndefined();
@@ -5920,8 +5924,13 @@ test("uses each provider's current policy for new sessions and snapshots it by a
     disabledTools: ["create_agent"],
   });
   expect(policyInputs).toEqual([
-    { callerAgentId: codexAgent.id, paseoToolPolicy: { disabledTools: ["list_agents"] } },
     {
+      workActor: { kind: "agent", id: codexAgent.id },
+      callerAgentId: codexAgent.id,
+      paseoToolPolicy: { disabledTools: ["list_agents"] },
+    },
+    {
+      workActor: { kind: "agent", id: nextCodexAgent.id },
       callerAgentId: nextCodexAgent.id,
       paseoToolPolicy: { disabledTools: ["create_agent"] },
     },
@@ -6191,6 +6200,7 @@ test("voice-only delivery injects internal paseo MCP and native voiceOnly catalo
         callerAgentId: opencodeAgent.id,
         paseoToolPolicy: { enabled: false },
         voiceOnly: true,
+        workActor: { kind: "agent", id: opencodeAgent.id },
       },
     ]);
     expect(nativeClient.launchContexts.at(-1)?.paseoTools).toBe(speakCatalog);

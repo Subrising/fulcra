@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { WorkAcceptanceStore } from "../agent/work-acceptance.js";
 import { LedgerRoutingService, parseDispatchRows, dispatchRowDigest } from "./service.js";
@@ -18,7 +18,8 @@ vi.mock("./ledger.js", async (original) => ({
 }));
 
 function setup() {
-  const root = mkdtempSync(path.join(tmpdir(), "dispatch-"));
+  // The service compares real paths; macOS and Windows temp folders are links or short names.
+  const root = createTempDirSync("dispatch-");
   const project = path.join(root, "sample");
   const file = path.join(project, "OPEN-ITEMS.md");
   mkdirSync(project);
@@ -124,7 +125,7 @@ function setup() {
   });
   onTestFinished(async () => {
     await routing.stop();
-    rmSync(root, { force: true, recursive: true });
+    removeTempDirSync(root);
   });
   return {
     config,

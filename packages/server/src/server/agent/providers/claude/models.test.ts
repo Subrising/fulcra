@@ -8,6 +8,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
+  CLAUDE_MODEL_MANIFEST,
   claudeManifestModelSupportsFastMode,
   normalizeClaudeManifestModelId,
   parseClaudeCodeVersion,
@@ -61,11 +62,26 @@ async function createClaudeConfigDirWithRawSettings(settings: string): Promise<s
   return configDir;
 }
 
+// Listed only after Claude Code advertises them (`requiresDiscovery` in the manifest).
+function isDiscoveryGated(id: string): boolean {
+  return CLAUDE_MODEL_MANIFEST.some(
+    (model) => model.id === id && "requiresDiscovery" in model && model.requiresDiscovery,
+  );
+}
+
 function createCatalogClient(claudeCodeVersion = "2.1.321"): ClaudeAgentClient {
   return new ClaudeAgentClient({
     logger: createTestLogger(),
     resolveVersion: async () => claudeCodeVersion,
     discoverModels: async () => [
+      // Opus 5.6 and Sonnet 5.6 show only when Claude Code advertises them.
+      { value: "opus", resolvedModel: "claude-opus-5-6", displayName: "Opus", description: "" },
+      {
+        value: "sonnet",
+        resolvedModel: "claude-sonnet-5-6",
+        displayName: "Sonnet",
+        description: "",
+      },
       {
         value: "mythos",
         resolvedModel: "claude-mythos-5-2",
@@ -362,8 +378,8 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       cwd: configDir,
       force: false,
     });
-    expect(models.filter((model) => !model.id.startsWith("claude-mythos-"))).toEqual(
-      getClaudeModels("2.1.293").filter((model) => !model.id.startsWith("claude-mythos-")),
+    expect(models.filter((model) => !isDiscoveryGated(model.id))).toEqual(
+      getClaudeModels("2.1.293").filter((model) => !isDiscoveryGated(model.id)),
     );
     expect(models.find((model) => model.id === "claude-mythos-5-1")).toEqual({
       ...findClaudeModel("claude-mythos-5-1"),
@@ -425,7 +441,7 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
     });
     expect(models.map((model) => model.id)).toEqual(
       getClaudeModels("2.1.293")
-        .filter((model) => !model.id.startsWith("claude-mythos-"))
+        .filter((model) => !isDiscoveryGated(model.id))
         .map((model) => model.id),
     );
   });

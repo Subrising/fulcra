@@ -32,6 +32,7 @@ export default defineConfig({
       "**/.dev/**",
       // node:test files: run them with `node --test`. Vitest finds no suite in them.
       "fulcra-accounts/*.test.mjs",
+      "scripts/*.test.mjs",
       ...(isWindows ? ["**/*.posix.test.ts"] : []),
     ],
   },
