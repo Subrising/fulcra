@@ -142,6 +142,9 @@ It does not show chats or turns made in the new version. It does not read `paseo
 messages queued in the new version wait there and are delivered when the new version starts again.
 
 Before the upgrade, let the 0.2.48 message queue drain. The new version does not read `held-messages.json`.
+After 0.2.48 stops, set `fulcra.existingDevices` to `true` and `fulcra.autoResumeOnLimit` to `false`, then run
+`node scripts/check-0222-rollout.mjs <daemon home>`. Do not start the new version while it says STOP.
+0.2.48 does not start with these settings in the file: the way back above removes them.
 
 ## Optional worker archive
 

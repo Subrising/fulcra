@@ -242,7 +242,7 @@ jobs:
         run: node --test scripts/trace-daemon.test.mjs
 
       - name: Verify accounts, one-shot ask and the way back to 0.2.48
-        run: node --test packages/server/fulcra-accounts/ask.test.mjs packages/server/fulcra-accounts/accounts.test.mjs scripts/restore-pre-0222-config.test.mjs
+        run: node --test packages/server/fulcra-accounts/ask.test.mjs packages/server/fulcra-accounts/accounts.test.mjs scripts/restore-pre-0222-config.test.mjs scripts/check-0222-rollout.test.mjs
 
       - name: Build server stack
         run: npm run build:server
