@@ -17,6 +17,7 @@ class MobilePanelsScenario {
   private startedRevision = -1;
   private state: MobilePanelMotionState;
   readonly commits: MobilePanelCommit[] = [];
+  readonly animations: MobilePanelView[] = [];
 
   constructor(target: MobilePanelView = "agent") {
     this.state = createMobilePanelMotionState({ target, revision: this.nextRevision });
@@ -73,6 +74,9 @@ class MobilePanelsScenario {
     this.state = transition.state;
     if (transition.commit) {
       this.commits.push(transition.commit);
+    }
+    if (transition.animationTarget) {
+      this.animations.push(transition.animationTarget);
     }
   }
 }
@@ -237,6 +241,29 @@ describe("mobile panel ownership", () => {
     expect(panels.commits).toEqual([]);
   });
 
+  it("returns an interrupted drag to the anchor when the command keeps its target", () => {
+    const panels = new MobilePanelsScenario();
+
+    panels.beginGesture("agent").command("agent").finishGesture("agent-list");
+
+    expect(panels.animations).toEqual(["agent"]);
+    expect(panels.snapshot()).toEqual({
+      target: "agent",
+      motionTarget: "agent",
+      settledTarget: "agent",
+      revision: 1,
+    });
+    expect(panels.commits).toEqual([]);
+  });
+
+  it("lets the command for a completed drag adopt the drag's finishing motion", () => {
+    const panels = new MobilePanelsScenario();
+
+    panels.beginGesture("agent").finishGesture("agent-list").command("agent-list");
+
+    expect(panels.animations).toEqual(["agent-list"]);
+  });
+
   it("keeps the latest rapid command when position reaches a stale anchor", () => {
     const panels = new MobilePanelsScenario();
 
@@ -277,4 +304,153 @@ describe("mobile panel ownership", () => {
       rightTranslateX: 600,
     });
   });
+});
+
+it("publishes a new settled revision when a mid-slide reversal returns to the same panel", () => {
+  const initial = createMobilePanelMotionState({ target: "agent-list", revision: 1 });
+  const closing = transitionMobilePanel(initial, {
+    type: "command",
+    selection: { target: "agent", revision: 2 },
+  }).state;
+  const reversing = transitionMobilePanel(closing, {
+    type: "command",
+    selection: { target: "agent-list", revision: 3 },
+  });
+  expect(reversing.animationTarget).toBe("agent-list");
+  expect(reversing.state.settledRevision).toBe(1);
+
+  const midSlide = transitionMobilePanel(reversing.state, {
+    type: "position.changed",
+    position: -0.5,
+  });
+  expect(midSlide.state).toBe(reversing.state);
+
+  const settled = transitionMobilePanel(reversing.state, {
+    type: "position.changed",
+    position: -1,
+  });
+  expect(settled.state).toEqual({
+    target: "agent-list",
+    revision: 3,
+    gesture: null,
+    motionTarget: "agent-list",
+    settledTarget: "agent-list",
+    settledRevision: 3,
+  });
+});
+
+it("snaps an immediate command to settled state without animating and allows subsequent gestures", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 1 });
+  const snapped = transitionMobilePanel(initial, {
+    type: "command",
+    selection: { target: "agent-list", revision: 2, immediate: true },
+  });
+
+  expect(snapped.animationTarget).toBeUndefined();
+  expect(snapped.snapTarget).toBe("agent-list");
+  expect(snapped.state).toEqual({
+    target: "agent-list",
+    revision: 2,
+    gesture: null,
+    motionTarget: "agent-list",
+    settledTarget: "agent-list",
+    settledRevision: 2,
+  });
+  expect(canBeginMobilePanelGesture(snapped.state, "agent-list", -1)).toBe(true);
+});
+
+it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewport change", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 3 });
+  const dragging = transitionMobilePanel(initial, {
+    type: "gesture.begin",
+    origin: "agent",
+  }).state;
+  expect(dragging.gesture).not.toBeNull();
+
+  const snapped = transitionMobilePanel(dragging, {
+    type: "viewport.snap",
+    target: "agent",
+    revision: 3,
+  });
+  expect(snapped).toEqual({
+    snapTarget: "agent",
+    state: {
+      target: "agent",
+      revision: 3,
+      gesture: null,
+      motionTarget: "agent",
+      settledTarget: "agent",
+      settledRevision: 3,
+    },
+  });
+
+  // In-flight opening animation also snaps cleanly to the settled target on rotation/unfold
+  const opening = transitionMobilePanel(initial, {
+    type: "command",
+    selection: { target: "agent-list", revision: 4 },
+  }).state;
+  const snappedClosed = transitionMobilePanel(opening, {
+    type: "viewport.snap",
+    target: "agent",
+    revision: 4,
+  });
+  expect(snappedClosed.snapTarget).toBe("agent");
+  expect(snappedClosed.state.settledTarget).toBe("agent");
+  expect(snappedClosed.state.settledRevision).toBe(4);
+  expect(snappedClosed.state.motionTarget).toBe("agent");
+  expect(snappedClosed.state.gesture).toBeNull();
+});
+
+it("cancels an active gesture via snap on resign-active or animated cancel on finalize", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 2 });
+  // No-op when idle.
+  const idleCancel = transitionMobilePanel(initial, { type: "gesture.cancel", immediate: true });
+  expect(idleCancel.state).toBe(initial);
+  expect(idleCancel.snapTarget).toBeUndefined();
+
+  // Mid-drag from settled center: immediate cancel (AppState) snaps straight to center.
+  const dragging = transitionMobilePanel(initial, {
+    type: "gesture.begin",
+    origin: "agent",
+  }).state;
+  expect(dragging.gesture).toEqual({ startedRevision: 2 });
+
+  const snapped = transitionMobilePanel(dragging, { type: "gesture.cancel", immediate: true });
+  expect(snapped.snapTarget).toBe("agent");
+  expect(snapped.animationTarget).toBeUndefined();
+  expect(snapped.state.gesture).toBeNull();
+  expect(snapped.state.motionTarget).toBe("agent");
+  expect(snapped.state.target).toBe("agent");
+  expect(canBeginMobilePanelGesture(snapped.state, "agent", 0)).toBe(true);
+
+  // In-app finalize cancel: stale revision is ignored; matching revision animates back smoothly.
+  const staleCancel = transitionMobilePanel(dragging, {
+    type: "gesture.cancel",
+    startedRevision: 1,
+  });
+  expect(staleCancel.state).toBe(dragging);
+
+  const animatedCancel = transitionMobilePanel(dragging, {
+    type: "gesture.cancel",
+    startedRevision: 2,
+  });
+  expect(animatedCancel.animationTarget).toBe("agent");
+  expect(animatedCancel.snapTarget).toBeUndefined();
+  expect(animatedCancel.state.gesture).toBeNull();
+  expect(animatedCancel.state.motionTarget).toBe("agent");
+
+  // Mid-drag from settled agent-list -> snaps back to agent-list and allows subsequent gestures.
+  const openSidebar = createMobilePanelMotionState({ target: "agent-list", revision: 3 });
+  const closingDrag = transitionMobilePanel(openSidebar, {
+    type: "gesture.begin",
+    origin: "agent-list",
+  }).state;
+  const cancelledClose = transitionMobilePanel(closingDrag, {
+    type: "gesture.cancel",
+    immediate: true,
+  });
+  expect(cancelledClose.snapTarget).toBe("agent-list");
+  expect(cancelledClose.state.gesture).toBeNull();
+  expect(cancelledClose.state.motionTarget).toBe("agent-list");
+  expect(canBeginMobilePanelGesture(cancelledClose.state, "agent-list", -1)).toBe(true);
 });
