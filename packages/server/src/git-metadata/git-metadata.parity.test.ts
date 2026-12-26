@@ -139,6 +139,10 @@ const SUPPORTS_REFTABLE = isGitVersionAtLeast(INSTALLED_GIT_VERSION, [2, 45]);
 const IS_POSIX = process.platform !== "win32";
 const IS_ROOT_USER = IS_POSIX && typeof process.getuid === "function" && process.getuid() === 0;
 
+function commandLine(command: { args: string[] }): string {
+  return command.args.join(" ");
+}
+
 describe("git-metadata parity matrix", () => {
   let tempDir: string;
   let restoreAmbientGitEnv: (() => void) | null = null;
@@ -983,7 +987,8 @@ describe("git-metadata parity matrix", () => {
         expect(refs?.refs.has("refs/heads/feature/wt-5")).toBe(true);
       }
       const warmMetrics = stopGitCommandMetrics();
-      expect(warmMetrics.commands).toHaveLength(0);
+      // The list, so that a failure names the command.
+      expect(warmMetrics.commands.map(commandLine)).toEqual([]);
     });
 
     it("invalidates on [include] edits, isolates [includeIf gitdir/onbranch] per worktree, and invalidates on branch switch", async () => {
