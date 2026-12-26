@@ -36,6 +36,10 @@ describe("relaySignIn", () => {
     expect(signIn.e2ee?.getDeviceKeyPair).toBeUndefined();
   });
 
+  it("shows no device key on a route without a device id", () => {
+    expect(relaySignIn(base, "srv_other").e2ee?.getDeviceKeyPair).toBeUndefined();
+  });
+
   it("asks for no device key on a route that only speaks the protected handshake", () => {
     const signIn = relaySignIn({ ...base, minimumSecurityMode: "protected" }, "srv_new");
 

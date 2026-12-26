@@ -163,7 +163,11 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
   if (left.type === "routed" && right.type === "routed")
     return left.originServerId === right.originServerId;
   if (left.type === "directTcp" && right.type === "directTcp") {
-    return left.endpoint === right.endpoint && (left.useTls ?? false) === (right.useTls ?? false);
+    return (
+      left.endpoint === right.endpoint &&
+      (left.useTls ?? false) === (right.useTls ?? false) &&
+      left.daemonPublicKeyB64 === right.daemonPublicKeyB64
+    );
   }
   if (left.type === "directSocket" && right.type === "directSocket") {
     return left.path === right.path;
@@ -387,6 +391,12 @@ export function upsertHostConnectionInProfiles(input: {
   const identityReplaced =
     normalizedConnection.type === "relay" &&
     findReplacedRelayKey(savedConnections, normalizedConnection.daemonPublicKeyB64) !== null;
+  // COMPAT(pairedDevices048): a direct route pinned to another key cannot reach this daemon.
+  const usesReplacedKey = (connection: HostConnection) =>
+    normalizedConnection.type === "relay" &&
+    connection.type === "directTcp" &&
+    Boolean(connection.daemonPublicKeyB64) &&
+    connection.daemonPublicKeyB64 !== normalizedConnection.daemonPublicKeyB64;
   const isRandomWindowsOwnerPipe =
     normalizedConnection.type === "directPipe" &&
     normalizedConnection.path.startsWith("\\\\.\\pipe\\paseo-owner-");
@@ -396,10 +406,11 @@ export function upsertHostConnectionInProfiles(input: {
       : savedConnections
   ).filter(
     (connection) =>
-      !isRandomWindowsOwnerPipe ||
-      connection.type !== "directPipe" ||
-      !connection.path.startsWith("\\\\.\\pipe\\paseo-owner-") ||
-      connection.id === normalizedConnection.id,
+      !usesReplacedKey(connection) &&
+      (!isRandomWindowsOwnerPipe ||
+        connection.type !== "directPipe" ||
+        !connection.path.startsWith("\\\\.\\pipe\\paseo-owner-") ||
+        connection.id === normalizedConnection.id),
   );
   const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
   const { password: savedPassword, ...prevWithoutPassword } = prev;

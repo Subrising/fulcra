@@ -288,7 +288,9 @@ function resolveDaemonDownloadTarget(
   activeConnectionId: string | null,
 ): DownloadTarget | null {
   const connection = daemon?.connections.find((conn) => conn.id === activeConnectionId);
-  if (connection?.type !== "directTcp") {
+  // A paired-device route is encrypted on the session socket only. An HTTP request to its address
+  // would carry the file and its one-time token in clear text, so the file goes over the session.
+  if (connection?.type !== "directTcp" || connection.daemonPublicKeyB64) {
     return null;
   }
 

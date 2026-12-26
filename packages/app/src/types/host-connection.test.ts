@@ -1036,6 +1036,23 @@ describe("0.2.48 host records", () => {
     expect(profile?.preferredConnectionId).toBe("directDevice:host.test:6767");
   });
 
+  it("drops a direct route that is pinned to a key the host no longer has", () => {
+    const [host] = readHostRegistry([stored]).hosts;
+    const next = upsertHostConnectionInProfiles({
+      profiles: [host!],
+      serverId: "srv_old",
+      connection: {
+        id: "relay:wss:relay.test:443",
+        type: "relay",
+        relayEndpoint: "relay.test:443",
+        useTls: true,
+        daemonPublicKeyB64: "b".repeat(43) + "=",
+      },
+    });
+
+    expect(next.profiles[0]?.connections.map((connection) => connection.type)).toEqual(["relay"]);
+  });
+
   it("writes them back, so a second start still has them", () => {
     const first = readHostRegistry([stored]);
     const second = readHostRegistry(

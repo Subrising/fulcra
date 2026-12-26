@@ -23,13 +23,14 @@ export function relaySignIn(
   serverId: string,
 ): Pick<DaemonClientConfig, "e2ee" | "deviceAuth"> {
   const { daemonPublicKeyB64, pairing, deviceId, minimumSecurityMode } = connection;
-  const mayBeFrom048 = !pairing && (Boolean(deviceId) || !minimumSecurityMode);
+  // 0.2.48 wrote a device id on each route that it paired. No other host gets the device key.
+  const isFrom048 = !pairing && Boolean(deviceId);
   return {
     e2ee: {
       enabled: true,
       daemonPublicKeyB64,
       ...(minimumSecurityMode ? { minimumMode: minimumSecurityMode } : {}),
-      ...(mayBeFrom048 ? { serverId, getDeviceKeyPair: () => loadPairedDeviceKeyPair() } : {}),
+      ...(isFrom048 ? { serverId, getDeviceKeyPair: () => loadPairedDeviceKeyPair() } : {}),
     },
     ...(pairing
       ? {
