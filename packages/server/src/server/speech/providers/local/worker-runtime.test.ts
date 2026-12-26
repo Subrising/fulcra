@@ -416,4 +416,92 @@ describe("LocalSpeechWorkerRuntime", () => {
 
     runtime.dispose();
   });
+
+  it("drops a word that the model places after the last voiced audio (FU-475)", async () => {
+    const root = makeRootWithKoreanSegment();
+    const modelsDir = path.join(root, "models");
+    populateDummyModel(modelsDir, "parakeet-tdt-0.6b-v2-int8");
+    let decodedSamples = 0;
+    let spanPending = true;
+    const fakeNative = {
+      OfflineRecognizer: class {
+        config = { featConfig: { sampleRate: 16000 } };
+        createStream() {
+          return {
+            acceptWaveform({ samples }: { samples: Float32Array }) {
+              decodedSamples = samples.length;
+            },
+            free() {},
+          };
+        }
+        decode() {}
+        getResult() {
+          return {
+            text: "send it yeah",
+            tokens: ["send", " it", " yeah"],
+            timestamps: [0, 0.3, 1.5],
+          };
+        }
+      },
+      // One voiced span: the first half second.
+      Vad: class {
+        acceptWaveform() {}
+        isEmpty() {
+          return !spanPending;
+        }
+        front() {
+          return { start: 0, samples: new Float32Array(8000) };
+        }
+        pop() {
+          spanPending = false;
+        }
+        flush() {}
+        reset() {
+          spanPending = true;
+        }
+      },
+    } as unknown as SherpaOnnxNodeModule;
+    const events: LocalSpeechWorkerToParentMessage[] = [];
+    const runtime = new LocalSpeechWorkerRuntime({
+      logger: pino({ level: "silent" }),
+      sendToParent: (msg) => events.push(msg),
+      loadNative: () => fakeNative,
+      chdir: () => {},
+      fileExists: () => true,
+      ensureVadModel: async (dir) => path.join(dir, "silero-vad", "silero_vad.onnx"),
+    });
+    const config: LocalSpeechWorkerConfig = {
+      modelsDir,
+      voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+      dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+      voiceTtsModel: "piper-en-us-libritts-r",
+    };
+    const sessionId = "s-trim";
+
+    await runtime.handleRequest({
+      type: "session.create",
+      requestId: "r1",
+      config,
+      sessionId,
+      kind: "dictationStt",
+    });
+    await runtime.handleRequest({
+      type: "session.append",
+      requestId: "r2",
+      sessionId,
+      audio: new Uint8Array(32000),
+    });
+    await runtime.handleRequest({ type: "session.commit", requestId: "r3", sessionId });
+
+    const finalTranscript = () =>
+      events.flatMap((event) =>
+        event.type === "session.transcript" && event.payload.isFinal
+          ? [event.payload.transcript]
+          : [],
+      );
+    await expect.poll(finalTranscript, { timeout: 10_000 }).toEqual(["send it"]);
+    // 1 s of audio plus 500 ms of silence.
+    expect(decodedSamples).toBe(24000);
+    runtime.dispose();
+  });
 });

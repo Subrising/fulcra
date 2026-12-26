@@ -23,6 +23,9 @@ export function awaitsDictationDecision(status: DictationStatus) {
   return status.kind === "failed" || status.kind === "empty";
 }
 
+// FULCRA(FU-475): capture this long after the user stops, so the last word is not cut off.
+const DICTATION_STOP_TAIL_MS = 400;
+
 export function useDictation(options: UseDictationOptions): UseDictationResult {
   const { t } = useTranslation();
   const {
@@ -390,7 +393,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     const attemptId = attemptGuardRef.current.next();
 
     try {
-      await audio.stop();
+      await audio.stop({ tailMs: DICTATION_STOP_TAIL_MS });
       attemptGuardRef.current.assertCurrent(attemptId);
 
       setStatus({ kind: "uploading" });
@@ -399,6 +402,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
       const finalSeq = senderRef.current?.getFinalSeq() ?? -1;
       if (finalSeq < 0) {
+        // The daemon may already hold a stream (and a speech session) for this attempt.
+        senderRef.current?.cancel();
         handleStreamingTranscriptionSuccess({ text: "" }, generateMessageId());
         return;
       }

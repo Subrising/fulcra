@@ -13,6 +13,7 @@ import {
   ensureSileroVadModel,
   SherpaSileroTurnDetectionProvider,
 } from "./sherpa/silero-vad-provider.js";
+import { SileroSpeechSpanDetector, type SpeechSpanDetector } from "./sherpa/silero-speech-spans.js";
 import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
 import { WorkerModelsDirScope } from "./worker-paths.js";
 import type {
@@ -81,6 +82,7 @@ export class LocalSpeechWorkerRuntime {
   private readonly sttEngines = new Map<string, LocalSttEngine>();
   private readonly sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
   private readonly ttsProviders = new Map<string, SherpaOnnxTTS>();
+  private readonly speechSpanDetectors = new Map<string, Promise<SpeechSpanDetector>>();
   private readonly sessions = new Map<
     string,
     StreamingTranscriptionSession | TurnDetectionSession
@@ -308,10 +310,9 @@ export class LocalSpeechWorkerRuntime {
       let vadModelPath: string | undefined;
       try {
         const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
-        const provisionedPath = await this.ensureVadModel(modelsDir, this.logger);
-        vadModelPath = this.workerPaths.resolveRelative(modelsDir, provisionedPath);
+        vadModelPath = await this.provisionVadModel(modelsDir);
       } catch (err) {
-        this.logger.warn({ err }, "Failed to provision Silero VAD model, falling back to bundled");
+        this.logger.warn({ err }, "Failed to prepare the models folder, falling back to bundled");
       }
       const provider = new SherpaSileroTurnDetectionProvider(
         { modelPath: vadModelPath, loadNative: this.loadNative },
@@ -332,11 +333,54 @@ export class LocalSpeechWorkerRuntime {
         ? this.getSttProvider(modelsDir, message.config, "voice").createSession({
             logger: this.logger,
           })
-        : new SherpaParakeetRealtimeTranscriptionSession({ engine });
+        : new SherpaParakeetRealtimeTranscriptionSession({
+            engine,
+            speechSpans: await this.getSpeechSpanDetector(modelsDir, engine.sampleRate),
+          });
     this.trackTranscriptionSession(message.sessionId, session);
     await session.connect();
     this.sessions.set(message.sessionId, session);
     return { requiredSampleRate: session.requiredSampleRate };
+  }
+
+  // FULCRA(FU-475): one detector for each models folder and rate. The native VAD is not reentrant,
+  // but sessions decode on the worker's one thread.
+  private getSpeechSpanDetector(
+    modelsDir: string,
+    sampleRate: number,
+  ): Promise<SpeechSpanDetector> {
+    const key = `${modelsDir}:${sampleRate}`;
+    let detector = this.speechSpanDetectors.get(key);
+    if (!detector) {
+      detector = this.createSpeechSpanDetector(modelsDir, sampleRate);
+      this.speechSpanDetectors.set(key, detector);
+    }
+    return detector;
+  }
+
+  private async createSpeechSpanDetector(
+    modelsDir: string,
+    sampleRate: number,
+  ): Promise<SpeechSpanDetector> {
+    try {
+      const modelPath = await this.provisionVadModel(modelsDir);
+      return new SileroSpeechSpanDetector({ modelPath, sampleRate, loadNative: this.loadNative });
+    } catch (err) {
+      // No VAD: dictation still works, and no word is removed from the model text.
+      this.logger.warn({ err }, "No Silero VAD for dictation; trailing words are not trimmed");
+      this.speechSpanDetectors.delete(`${modelsDir}:${sampleRate}`);
+      return { detect: () => [] };
+    }
+  }
+
+  private async provisionVadModel(modelsDir: string): Promise<string | undefined> {
+    try {
+      const provisionedPath = await this.ensureVadModel(modelsDir, this.logger);
+      return this.workerPaths.resolveRelative(modelsDir, provisionedPath);
+    } catch (err) {
+      this.logger.warn({ err }, "Failed to provision Silero VAD model, falling back to bundled");
+      return undefined;
+    }
   }
 
   private sendOk(requestId: string, result?: unknown): void {

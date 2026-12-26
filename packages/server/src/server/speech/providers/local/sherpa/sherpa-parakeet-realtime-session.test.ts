@@ -10,6 +10,8 @@ function pcm16(value: number): Buffer {
   return Buffer.from(samples.buffer);
 }
 
+const noVad = { detect: () => [] };
+
 function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
   class OfflineRecognizer {
     createStream() {
@@ -44,6 +46,7 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
     try {
       let decodes = 0;
       const session = new SherpaParakeetRealtimeTranscriptionSession({
+        speechSpans: noVad,
         engine: createEngine(() => {
           decodes += 1;
         }),
@@ -73,6 +76,7 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
 
   it("discards a partial decode that finishes after commit", async () => {
     const session = new SherpaParakeetRealtimeTranscriptionSession({
+      speechSpans: noVad,
       engine: createEngine(),
       minDecodeIntervalMs: 0,
     });
@@ -87,6 +91,7 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
 
   it("keeps audio appended after commit for the next segment", async () => {
     const session = new SherpaParakeetRealtimeTranscriptionSession({
+      speechSpans: noVad,
       engine: createEngine(),
       minDecodeIntervalMs: Number.MAX_SAFE_INTEGER,
     });
