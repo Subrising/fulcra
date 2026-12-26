@@ -1,6 +1,7 @@
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 
+import { PASEO_MCP_SERVER_NAME } from "../../runtime-mcp-config.js";
 import { preapprovedMcpTools } from "../../tool-policy.js";
 
 const ApprovalPolicySchema = z.union([
@@ -70,35 +71,33 @@ const MCP_SERVERS_PREFIX = "mcp_servers.";
 
 /**
  * Tells Codex the granted MCP tools need no approval, because some Codex modes refuse an MCP call
- * without ever prompting. It narrows nothing: other tools keep their visibility and approval policy.
+ * without ever prompting. As in 0.2.48, a server with a grant shows only its granted tools. The
+ * daemon's own server is not narrowed: voice mode grants one tool of it and uses the others.
  */
 export function applyCodexToolPolicy(
   config: Record<string, unknown>,
   toolPolicy: ToolPolicy | undefined,
 ): Record<string, unknown> {
-  return preapprovedMcpTools(toolPolicy).reduce(
-    (next, grant) => approveCodexMcpTool(next, grant.server, grant.tool),
-    config,
-  );
+  const grants = preapprovedMcpTools(toolPolicy);
+  return grants.reduce((next, grant) => {
+    const granted = grants.filter((other) => other.server === grant.server).map((g) => g.tool);
+    return approveCodexMcpTool(next, grant, granted);
+  }, config);
 }
 
 // A server Codex was not handed here is left alone: a table with only approvals has no transport.
 function approveCodexMcpTool(
   config: Record<string, unknown>,
-  server: string,
-  tool: string,
+  { server, tool }: { server: string; tool: string },
+  granted: string[],
 ): Record<string, unknown> {
   const approveServerTool = (serverConfig: Record<string, unknown>): Record<string, unknown> => {
     const existingTools = readRecord(serverConfig.tools);
-    let enabledTools: unknown[] | undefined;
-    if (Array.isArray(serverConfig.enabled_tools)) {
-      enabledTools = serverConfig.enabled_tools.includes(tool)
-        ? serverConfig.enabled_tools
-        : [...serverConfig.enabled_tools, tool];
-    }
     return {
       ...serverConfig,
-      ...(enabledTools ? { enabled_tools: enabledTools } : {}),
+      ...(server === PASEO_MCP_SERVER_NAME
+        ? {}
+        : { enabled_tools: granted, default_tools_approval_mode: "prompt" }),
       tools: {
         ...existingTools,
         [tool]: { approval_mode: "approve" },

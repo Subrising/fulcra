@@ -135,7 +135,7 @@ describe("provider-owned option schemas", () => {
 });
 
 describe("native preapproval hints", () => {
-  test("Codex approves the granted server tool without narrowing the server", () => {
+  test("Codex shows only the granted tools of a server with a grant", () => {
     expect(
       applyCodexToolPolicy(
         {
@@ -147,6 +147,8 @@ describe("native preapproval hints", () => {
     ).toEqual({
       "mcp_servers.hub": {
         url: "http://127.0.0.1/hub",
+        enabled_tools: ["finish_execution"],
+        default_tools_approval_mode: "prompt",
         tools: { finish_execution: { approval_mode: "approve" } },
       },
       "mcp_servers.unrelated": { url: "http://127.0.0.1/unrelated" },
@@ -163,6 +165,8 @@ describe("native preapproval hints", () => {
       mcp_servers: {
         "my.dotted": {
           url: "http://127.0.0.1/other",
+          enabled_tools: ["ping"],
+          default_tools_approval_mode: "prompt",
           tools: { ping: { approval_mode: "approve" } },
         },
       },
@@ -177,6 +181,27 @@ describe("native preapproval hints", () => {
         preapproved: [{ kind: "tool", name: "Bash" }, ...hubPolicy.preapproved],
       }),
     ).toEqual(config);
+  });
+
+  test("Codex keeps every tool of the daemon's own server", () => {
+    const next = applyCodexToolPolicy(
+      { "mcp_servers.paseo": { url: "http://127.0.0.1/paseo" } },
+      { preapproved: [{ kind: "mcp", server: "paseo", tool: "speak" }] },
+    );
+    expect(next["mcp_servers.paseo"]).not.toHaveProperty("enabled_tools");
+  });
+
+  test("Codex shows every granted tool of one server", () => {
+    const next = applyCodexToolPolicy(
+      { "mcp_servers.hub": { url: "http://127.0.0.1/hub" } },
+      {
+        preapproved: [
+          { kind: "mcp", server: "hub", tool: "a" },
+          { kind: "mcp", server: "hub", tool: "b" },
+        ],
+      },
+    );
+    expect(next["mcp_servers.hub"]).toMatchObject({ enabled_tools: ["a", "b"] });
   });
 
   test("Claude allows a native tool by its own name", () => {

@@ -3371,7 +3371,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("preapproves granted tools without narrowing the injected Codex MCP server", async () => {
+  test("narrows an injected Codex MCP server to its granted tools, as in 0.2.48", async () => {
     const session = createSession({
       modeId: undefined,
       providerOptions: { sandbox_mode: "read-only" },
@@ -3402,11 +3402,12 @@ describe("Codex app-server provider", () => {
         sandbox_mode: "read-only",
         "mcp_servers.hub": {
           url: "http://127.0.0.1/hub",
+          enabled_tools: ["finish_execution"],
+          default_tools_approval_mode: "prompt",
           tools: { finish_execution: { approval_mode: "approve" } },
         },
       },
     });
-    expect(turnStart.config?.["mcp_servers.hub"]).not.toHaveProperty("enabled_tools");
     expect(turnStart.config).not.toHaveProperty("mcp_servers");
     expect(
       (turnStart.config?.["mcp_servers.hub"] as { tools?: Record<string, unknown> } | undefined)
