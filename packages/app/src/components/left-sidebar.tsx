@@ -19,7 +19,7 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
-import { BackHandler, Platform, ScrollView, Text, View } from "react-native";
+import { BackHandler, Platform, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { Gesture, ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
@@ -66,6 +66,7 @@ import {
   type SidebarFooterAction,
 } from "@/components/sidebar-footer-layout";
 import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
+import { bySizing } from "@/components/ui/control-sizing";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -116,6 +117,8 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 
+/** Below this window height the sidebar scrolls as a whole. A phone on its side is about 375. */
+const SHORT_SIDEBAR_HEIGHT = 500;
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
 /** The workspace list pads its rows by this much; the top bar shares its trailing rail. */
@@ -397,21 +400,30 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
+  // Fulcra: on a short screen, such as a phone on its side, fixed parts leave no room for the list.
+  // The navigation rows and the Usage rows scroll with it there.
+  const isShort = useWindowDimensions().height < SHORT_SIDEBAR_HEIGHT && !isCompactLayout;
   const hasDesktopNavRows = useVisibleSidebarNavItems().length > 0;
   let desktopTopScrimHeight = 0;
-  if (!isCompactLayout) {
+  if (isShort) {
+    desktopTopScrimHeight = SPACING[2];
+  } else if (!isCompactLayout) {
     desktopTopScrimHeight = hasDesktopNavRows ? SPACING[2] : SPACING[4];
   }
 
   const renderSidebarContent = useCallback(
     (phoneListTop: ReactNode) => {
       let listLeading = phoneListTop;
-      if (!isCompactLayout) {
+      if (isShort) {
+        listLeading = <ShortSidebarRows onBeforeNavigate={closeSidebar} />;
+      } else if (!isCompactLayout) {
         listLeading = hasDesktopNavRows ? undefined : desktopListTopGapNode;
       }
       return (
         <>
-          {!isCompactLayout ? <DesktopSidebarNavRows onBeforeNavigate={closeSidebar} /> : null}
+          {!isCompactLayout && !isShort ? (
+            <DesktopSidebarNavRows onBeforeNavigate={closeSidebar} />
+          ) : null}
 
           <SidebarListTopScrimProvider height={desktopTopScrimHeight}>
             <SidebarWorkspaceBody
@@ -442,6 +454,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
               handleManageHosts={handleManageHosts}
               handleOpenHostSettings={handleOpenHostSettings}
               onBeforeNavigate={closeSidebar}
+              rowsAreInList={isShort}
             />
           ) : null}
         </>
@@ -461,6 +474,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       handleSettings,
       hasDesktopNavRows,
       isCompactLayout,
+      isShort,
       labels,
       openImportSession,
     ],
@@ -517,6 +531,26 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 });
 
 type SidebarWorkspaceListProps = React.ComponentProps<typeof SidebarWorkspaceList>;
+
+/** The rows that are fixed above and below the list on a tall screen. */
+function ShortSidebarRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
+  const hasNavRows = useVisibleSidebarNavItems().length > 0;
+  const { arrangement } = useSidebarArrangement("wide");
+  const rows = shownSidebarItems(arrangement.footer).filter(
+    (item) => !(item.kind === "plugin" && isPluginSidebarFooterIcon(item.group)),
+  );
+  return (
+    <View testID="sidebar-short-rows">
+      {hasNavRows ? (
+        <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={onBeforeNavigate} />
+      ) : null}
+      <UsageSidebarRoot>
+        <SidebarFooterRows visibleItems={rows} onBeforeNavigate={onBeforeNavigate} />
+      </UsageSidebarRoot>
+      <SidebarSeparator testID="sidebar-nav-separator" />
+    </View>
+  );
+}
 
 function DesktopSidebarNavRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
   const hasNavRows = useVisibleSidebarNavItems().length > 0;
@@ -659,6 +693,7 @@ function DesktopSidebarTopChrome({
             shortcutKeys={newWorkspaceKeys}
           />
         </View>
+        <View style={styles.touchEdge} />
       </TitlebarDragSurface>
     </View>
   );
@@ -749,6 +784,7 @@ export function SidebarFooter({
   handleManageHosts,
   handleOpenHostSettings,
   onBeforeNavigate,
+  rowsAreInList,
 }: {
   handleOpenProject: () => void;
   handleArchived: () => void;
@@ -767,6 +803,7 @@ export function SidebarFooter({
   handleManageHosts: () => void;
   handleOpenHostSettings: (serverId: string) => void;
   onBeforeNavigate?: () => void;
+  rowsAreInList?: boolean;
 }) {
   const newAgentKeys = useShortcutKeys("paseo/project.open");
   const settingsKeys = useShortcutKeys("paseo/settings.toggle");
@@ -807,10 +844,12 @@ export function SidebarFooter({
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
-        <SidebarFooterRows
-          visibleItems={footerItems.filter((item) => !iconKeys.includes(item.key))}
-          onBeforeNavigate={onBeforeNavigate}
-        />
+        {rowsAreInList ? null : (
+          <SidebarFooterRows
+            visibleItems={footerItems.filter((item) => !iconKeys.includes(item.key))}
+            onBeforeNavigate={onBeforeNavigate}
+          />
+        )}
         <View
           ref={iconLineRef}
           collapsable={false}
@@ -1034,6 +1073,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[0.5],
     marginRight: trailingRailMargin(ICON_BUTTON_SIZES.large),
+  },
+  // Keeps the last 48 button inside the sidebar: without it 2 px of it are cut off.
+  touchEdge: {
+    width: bySizing({ touch: 2, pointer: 0 }),
   },
   devBuildBadge: {
     maxWidth: "45%",
