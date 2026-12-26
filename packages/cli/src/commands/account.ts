@@ -2,7 +2,6 @@ import path from "node:path";
 import { Command } from "commander";
 import {
   accountStatus,
-  accountStatusText,
   publicAccountText,
   readAccountsAsync,
   sessionAccounts,
@@ -11,61 +10,126 @@ import {
 import { connectToDaemon } from "../utils/client.js";
 import { selectDaemonTarget } from "../utils/daemon-target.js";
 import { resolveAgentEntry } from "../utils/agent-directory.js";
+import { addJsonAndDaemonHostOptions } from "../utils/command-options.js";
+import { withOutput, type CommandOptions, type OutputSchema } from "../output/index.js";
+
+/** One row of `account ls`, with the field names of 0.2.48: scripts read them. */
+export interface AccountRow {
+  id: string;
+  name: string;
+  provider?: string;
+  status: { state: string; until?: string; reason?: string; source?: string };
+  isDefault?: boolean;
+}
+
+function localHome(command: Command) {
+  const selected = selectDaemonTarget(command.optsWithGlobals(), process.env, true);
+  if (selected.kind !== "instance") throw new Error("Select a local home");
+  return { selected, root: path.join(selected.home, "command-centre") };
+}
+
+export async function listAccounts(root: string, agentId?: string): Promise<AccountRow[]> {
+  const state = await readAccountsAsync(root);
+  const provider = agentId ? state.assignments[agentId]?.provider : undefined;
+  const rows: AccountRow[] =
+    agentId && provider
+      ? sessionAccounts(state, agentId, provider).accounts.map((entry) =>
+          Object.assign(entry, { provider }),
+        )
+      : state.accounts.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          provider: entry.provider,
+          status: accountStatus(entry),
+          isDefault: state.defaults?.[entry.provider] === entry.id,
+        }));
+  return rows.map((row) => Object.assign(row, { name: publicAccountText(row.name, "Unnamed") }));
+}
+
+/** The table says plainly that a refused account cannot be used. JSON output keeps "revoked". */
+function statusLabel(status: AccountRow["status"]): string {
+  return status.state === "revoked" ? "not usable" : status.state;
+}
+
+function statusReason(status: AccountRow["status"]): string {
+  if (status.state === "revoked") return status.reason || "token revoked or invalid";
+  if (status.state === "limited") return `limit until ${status.until ?? "unknown"}`;
+  return "";
+}
+
+const listSchema: OutputSchema<AccountRow> = {
+  idField: "id",
+  columns: [
+    { header: "ACCOUNT", field: "name" },
+    { header: "PROVIDER", field: (row) => row.provider ?? "" },
+    { header: "STATUS", field: (row) => statusLabel(row.status) },
+    { header: "SOURCE", field: (row) => row.status.source ?? "" },
+    { header: "REASON", field: (row) => statusReason(row.status) },
+  ],
+};
+
+interface AccountOptions extends CommandOptions {
+  agent?: string;
+}
+
+async function switchAccount(command: Command, account: string, agent: string) {
+  const { selected, root } = localHome(command);
+  const client = await connectToDaemon({ target: selected });
+  try {
+    const record = await resolveAgentEntry(client, agent);
+    if (!record || record.archivedAt) throw new Error("Select an open session");
+    if (record.status === "running" || record.status === "initializing") {
+      throw new Error("Wait for the current turn before switching accounts");
+    }
+    const result = await switchSession(root, {
+      sessionId: record.id,
+      provider: record.provider,
+      account,
+    });
+    if (!result.ok) throw new Error(result.message ?? "The account could not be switched.");
+    if (result.moved === "switch") {
+      try {
+        await client.refreshAgent(record.id);
+      } catch {
+        throw new Error(
+          "Assignment saved. Session reload failed. Check the session before sending.",
+        );
+      }
+    }
+    return { agentId: record.id, message: result.message ?? "Switched account." };
+  } finally {
+    await client.close();
+  }
+}
 
 export function createAccountCommand() {
   const cmd = new Command("account").description("Manage local Fulcra pool accounts");
-  const target = () => {
-    const selected = selectDaemonTarget(cmd.optsWithGlobals(), process.env, true);
-    if (selected.kind !== "instance") throw new Error("Select a local home");
-    return { selected, root: path.join(selected.home, "command-centre") };
-  };
-  cmd
-    .command("ls")
-    .alias("list")
-    .option("--agent <id>")
-    .action(async ({ agent }) => {
-      const { root } = target();
-      const state = await readAccountsAsync(root);
-      const provider = agent && state.assignments[agent]?.provider;
-      const accounts = provider
-        ? sessionAccounts(state, agent, provider).accounts
-        : state.accounts.map((entry) => ({ name: entry.name, status: accountStatus(entry) }));
-      for (const entry of accounts) {
-        console.log(publicAccountText(entry.name, "Unnamed"), accountStatusText(entry.status));
-      }
-    });
-  cmd
-    .command("use")
-    .argument("<name>")
-    .requiredOption("--agent <id>")
-    .action(async (account: string, { agent }) => {
-      const { selected, root } = target();
-      const client = await connectToDaemon({ target: selected });
-      try {
-        const record = await resolveAgentEntry(client, agent);
-        if (!record || record.archivedAt) throw new Error("Select an open session");
-        if (record.status === "running" || record.status === "initializing") {
-          throw new Error("Wait for the current turn before switching accounts");
-        }
-        const result = await switchSession(root, {
-          sessionId: record.id,
-          provider: record.provider,
-          account,
-        });
-        if (!result.ok) throw new Error(result.message ?? "The switch failed");
-        if (result.moved === "switch") {
-          try {
-            await client.refreshAgent(record.id);
-          } catch {
-            throw new Error(
-              "Assignment saved. Session reload failed. Check the session before sending.",
-            );
-          }
-        }
-        console.log("Account selected");
-      } finally {
-        await client.close();
-      }
-    });
+  addJsonAndDaemonHostOptions(
+    cmd.command("ls").alias("list").option("--agent <id>", "List accounts for this session"),
+  ).action(
+    withOutput<AccountRow, []>(async (options: AccountOptions, command: Command) => ({
+      type: "list" as const,
+      data: await listAccounts(localHome(command).root, options.agent),
+      schema: listSchema,
+    })),
+  );
+  addJsonAndDaemonHostOptions(
+    cmd
+      .command("use")
+      .argument("<name>", "Account name or ID")
+      .requiredOption("--agent <id>", "Session to switch to this account"),
+  ).action(
+    withOutput(async (name: string, options: AccountOptions, command: Command) => ({
+      type: "single" as const,
+      data: await switchAccount(command, name, options.agent!),
+      schema: {
+        idField: "agentId" as const,
+        columns: [
+          { header: "SESSION", field: "agentId" as const },
+          { header: "RESULT", field: "message" as const },
+        ],
+      },
+    })),
+  );
   return cmd;
 }
