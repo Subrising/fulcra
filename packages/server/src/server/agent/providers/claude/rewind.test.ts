@@ -251,7 +251,8 @@ describe("Claude rewind against the Claude SDK", () => {
         sessionId,
         attachment: {
           type: "queued_command",
-          prompt: [{ type: "text", text: "steered" }],
+          // U+2028 is legal inside a JSON string and must not end the line.
+          prompt: [{ type: "text", text: "ste\u2028ered" }],
           source_uuid: steeredMessage,
         },
       }),

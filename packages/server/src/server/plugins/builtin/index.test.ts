@@ -69,8 +69,7 @@ test("listed client bundle is published while plugins are disabled; unlisted dir
   try {
     await client.connect();
     expect(await client.listPlugins()).toEqual([]);
-    // FULCRA(plugin-host): the catalog reply carries trust reports beside the plugin list.
-    const { plugins: catalog } = await client.getPluginCatalog();
+    const catalog = await client.getPluginCatalog();
     expect(catalog.map(({ id }) => id)).toEqual(["listed"]);
     expect(catalog[0]?.clientBundle).toContain("builtin-client-marker");
   } finally {
@@ -107,8 +106,7 @@ export default function contribute() { void payload; return () => {}; }`,
     const second = await client.getPluginCatalog();
 
     expect(second).toEqual(first);
-    // FULCRA(plugin-host): the catalog reply carries trust reports beside the plugin list.
-    expect(second.plugins[0]?.clientBundle).toContain("x".repeat(1_000_000));
+    expect(second[0]?.clientBundle).toContain("x".repeat(1_000_000));
     expect(responseBytes).toHaveLength(2);
     expect(responseBytes[0]).toBeGreaterThan(1_000_000);
     expect(responseBytes[1]).toBeLessThan(500);
@@ -119,7 +117,7 @@ export default function contribute() { void payload; return () => {}; }`,
   }
 }, 60_000);
 
-test("directory, Git, and npm installs reject a built-in ID", async () => {
+test("directory, Git, and npm installs reject a reserved ID", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-builtin-install-"));
   roots.push(root);
   const directory = await fixture(root, "reserved");
@@ -167,6 +165,13 @@ test("directory, Git, and npm installs reject a built-in ID", async () => {
     await expect(
       client.installPluginSource({ source: "npm:unused-fixture", id: "reserved" }),
     ).rejects.toThrow(/reserved for a built-in/);
+    // "paseo/<panel>" names Paseo's own panels, so no plugin can take the id.
+    await expect(client.installDirectoryPlugin(gitDirectory, "paseo")).rejects.toThrow(
+      /reserved for Paseo/,
+    );
+    await expect(
+      client.installPluginSource({ source: "npm:unused-fixture", id: "paseo" }),
+    ).rejects.toThrow(/reserved for Paseo/);
     expect(await client.listPlugins()).toEqual([]);
   } finally {
     await client.close();

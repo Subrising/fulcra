@@ -1,6 +1,15 @@
+import type { createDaemonListeners } from "../../listeners.js";
+import { askJobsFor } from "../../ask/ask-service.js";
+import { checkRunAccount } from "../../agent/run-account.js";
+import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
-import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import type {
+  DaemonClientsSnapshot,
+  SessionInboundMessage,
+  SessionOutboundMessage,
+} from "../../messages.js";
+import type { SessionDelivery } from "../owned-subscriptions/index.js";
 import { getPidLockInfo } from "../../pid-lock.js";
 import { readUnconfirmedTerminalCleanup } from "../../../terminal/terminal-worker-reaper.js";
 import { generateLocalPairingOffer } from "../../pairing-offer.js";
@@ -13,18 +22,25 @@ import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import type { HubRelationshipManagement } from "../../hub/relationship-controller.js";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
-
-// Comfortably inside the CLI's 1500ms `daemon status` deadline, leaving room for the pid-lock
-// read and the transport round trip.
-const PROVIDER_PROBE_BUDGET_MS = 1_000;
+import {
+  DaemonPasswordError,
+  type DaemonPasswordStatus,
+} from "../../auth/daemon-password-store.js";
+import { PermissionCeilingError, type DaemonPermission } from "../../authorization/index.js";
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
   worktreesRoot?: string;
   appBaseUrl?: string;
   desktopManaged?: boolean;
+  getListenStatus?: (
+    localEndpoint?: string,
+  ) =>
+    | ReturnType<ReturnType<typeof createDaemonListeners>["status"]>
+    | Promise<ReturnType<ReturnType<typeof createDaemonListeners>["status"]>>;
+  isTailscaleEndpoint?: (localEndpoint?: string) => boolean;
+  setTailscaleEnabled?: DaemonConfigStore["setTailscaleEnabled"];
   getRelayConfig(): {
-    pairingOfferTtlSeconds?: number;
     enabled: boolean;
     endpoint: string;
     publicEndpoint: string;
@@ -55,14 +71,36 @@ export interface DaemonSessionOptions {
   listAgents: () => ManagedAgent[];
   listProjects: () => Promise<PersistedProjectRecord[]>;
   listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
-  listProviderAvailability: () => Promise<ProviderAvailability[]>;
+  listProviderAvailability: (options?: {
+    forceRefresh?: boolean;
+  }) => Promise<ProviderAvailability[]>;
   /** Why this host's terminals cannot be served (held by a newer Paseo's worker), if so. */
   getTerminalsUnavailable?: () => string | null;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   getObservationMetrics?: () => Record<string, number>;
+  listConnectedClients?: (options?: { includeInternal?: boolean }) => DaemonClientsSnapshot;
+  observeConnectedClients?: (listener: () => void) => () => void;
+  getPasswordStatus?: () => DaemonPasswordStatus;
+  setDaemonPassword?: (input: {
+    password: string | null;
+    currentPassword?: string;
+  }) => Promise<{ passwordConfigured: boolean; disconnectedSessionCount: number }>;
   logger: pino.Logger;
+  getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => Promise<DaemonConfigReloadResult>;
+  /** FULCRA(pairing): the paired device list and removal, which also closes connections. */
+  pairedDevices?: PairedDevicesControl;
+}
+
+export interface PairedDevicesControl {
+  list: () => Omit<
+    Extract<SessionOutboundMessage, { type: "daemon.list_paired_devices.response" }>["payload"],
+    "requestId"
+  >;
+  revoke: (deviceId: string) => Promise<{
+    recent: { deviceId: string; name: string; createdAt: string }[];
+  }>;
 }
 
 /**
@@ -82,14 +120,22 @@ export class DaemonSession {
   private readonly listAgents: () => ManagedAgent[];
   private readonly listProjects: () => Promise<PersistedProjectRecord[]>;
   private readonly listWorkspaces: () => Promise<PersistedWorkspaceRecord[]>;
-  private readonly listProviderAvailability: () => Promise<ProviderAvailability[]>;
+  private readonly listProviderAvailability: (options?: {
+    forceRefresh?: boolean;
+  }) => Promise<ProviderAvailability[]>;
   private readonly getTerminalsUnavailable: () => string | null;
   private readonly getWebSocketRuntimeMetrics: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   private readonly getObservationMetrics: DaemonSessionOptions["getObservationMetrics"];
+  private readonly listConnectedClients: DaemonSessionOptions["listConnectedClients"];
+  private readonly observeConnectedClients: DaemonSessionOptions["observeConnectedClients"];
+  private readonly getPasswordStatus: DaemonSessionOptions["getPasswordStatus"];
+  private readonly setDaemonPassword: DaemonSessionOptions["setDaemonPassword"];
   private readonly logger: pino.Logger;
+  private readonly getPermissions: () => readonly DaemonPermission[];
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly reloadConfig: () => Promise<DaemonConfigReloadResult>;
+  private readonly pairedDevices: PairedDevicesControl | undefined;
 
   constructor(options: DaemonSessionOptions) {
     this.host = options.host;
@@ -105,9 +151,15 @@ export class DaemonSession {
     this.getTerminalsUnavailable = options.getTerminalsUnavailable ?? (() => null);
     this.getWebSocketRuntimeMetrics = options.getWebSocketRuntimeMetrics ?? (() => null);
     this.getObservationMetrics = options.getObservationMetrics;
+    this.listConnectedClients = options.listConnectedClients;
+    this.observeConnectedClients = options.observeConnectedClients;
+    this.getPasswordStatus = options.getPasswordStatus;
+    this.setDaemonPassword = options.setDaemonPassword;
     this.logger = options.logger;
+    this.getPermissions = options.getPermissions;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
+    this.pairedDevices = options.pairedDevices;
     this.selfUpdate = new DaemonSelfUpdateSessionController({
       clientId: this.clientId,
       daemonVersion: this.daemonVersion ?? null,
@@ -137,6 +189,7 @@ export class DaemonSession {
           hubUrl: msg.hubUrl,
           token: msg.token,
           permissions: msg.permissions,
+          callerPermissions: this.getPermissions,
         });
         this.host.emit({
           type: "hub.management.daemon.connect.response",
@@ -148,6 +201,7 @@ export class DaemonSession {
         const status = await this.hubRelationships.updatePermissions({
           grant: msg.grant,
           revoke: msg.revoke,
+          callerPermissions: this.getPermissions,
         });
         this.host.emit({
           type: "hub.management.daemon.permissions.update.response",
@@ -175,55 +229,75 @@ export class DaemonSession {
           requestId: msg.requestId,
           requestType: msg.type,
           error: error instanceof Error ? error.message : String(error),
-          code: "handler_error",
+          code: error instanceof PermissionCeilingError ? "access_denied" : "handler_error",
         },
       });
     }
   }
 
-  /**
-   * Provider availability is an optional detail on a health answer, and it is not cheap:
-   * listProviderAvailability probes every registered provider, and a probe resolves a launch
-   * command, which can reach the filesystem or spawn a process. The CLI gives `daemon status`
-   * 1500ms (packages/cli/src/commands/daemon/status.ts), so on a loaded host the optional
-   * field ran past the deadline and the caller got no status at all — liveness lost to a
-   * detail. Bound the probe well inside that budget and answer with what was established.
-   *
-   * On expiry providers is empty, which is what this handler already reports when the listing
-   * rejects. Nothing is assumed available, and no cached verdict is invented; the rest of the
-   * status is real and is still delivered.
-   */
-  private async listProviderAvailabilityWithin(
-    budgetMs: number,
-  ): Promise<{ provider: string; available: boolean; error: string | null }[]> {
-    const expired = Symbol("provider-probe-expired");
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  async handleSetTailscaleRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.tailscale.set.request" }>,
+    localEndpoint?: string,
+  ): Promise<void> {
+    const setEnabled = this.daemonRuntimeConfig?.setTailscaleEnabled;
+    if (!setEnabled) throw new Error("Tailscale is unavailable");
+    const result = await setEnabled(msg.enabled, localEndpoint, msg.confirmed === true);
+    this.host.emit({
+      type: "daemon.tailscale.set.response",
+      payload: { requestId: msg.requestId, ...result },
+    });
+  }
+
+  async handleListClientsRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.clients.list.request" }>,
+    delivery: SessionDelivery,
+  ): Promise<void> {
+    const readSnapshot = (): DaemonClientsSnapshot =>
+      this.listConnectedClients?.({ includeInternal: msg.includeInternal === true }) ?? {
+        sessions: [],
+      };
+    if (!msg.observe || !this.observeConnectedClients) {
+      const snapshot = readSnapshot();
+      this.host.emit({
+        type: "daemon.clients.list.response",
+        payload: {
+          requestId: msg.requestId,
+          sessions: snapshot.sessions,
+        },
+      });
+      return;
+    }
+    let stop = () => {};
+    const owner = delivery.begin("daemon-clients", undefined, () => stop());
     try {
-      const probed = await Promise.race([
-        this.listProviderAvailability(),
-        new Promise<typeof expired>((resolve) => {
-          timer = setTimeout(() => resolve(expired), budgetMs);
-        }),
-      ]);
-      if (probed === expired) {
-        this.logger.warn(
-          { budgetMs },
-          "Provider availability probe exceeded its budget; reporting status without it",
-        );
-        return [];
-      }
-      return probed.map((p) => ({
-        provider: p.provider,
-        available: p.available,
-        error: p.error ?? null,
-      }));
-    } finally {
-      clearTimeout(timer);
+      stop = this.observeConnectedClients(() => {
+        const snapshot = readSnapshot();
+        owner.emit({
+          type: "daemon.clients.changed",
+          payload: {
+            subscriptionId: owner.id,
+            sessions: snapshot.sessions,
+          },
+        });
+      });
+      const snapshot = readSnapshot();
+      this.host.emit({
+        type: "daemon.clients.list.response",
+        payload: {
+          requestId: msg.requestId,
+          subscriptionId: owner.id,
+          sessions: snapshot.sessions,
+        },
+      });
+    } catch (error) {
+      await owner.release();
+      throw error;
     }
   }
 
   async handleGetStatusRequest(
     msg: Extract<SessionInboundMessage, { type: "daemon.get_status.request" }>,
+    localEndpoint?: string,
   ): Promise<void> {
     // Read outside the degraded-status fallback below: a status that cannot say whether
     // terminal cleanup finished must fail the request, not report that nothing is left.
@@ -231,9 +305,27 @@ export class DaemonSession {
       ({ pid, role, reason, detail }) => ({ pid, role, reason, detail }),
     );
     const terminalsUnavailable = this.getTerminalsUnavailable();
+    const listenStatus = await this.daemonRuntimeConfig?.getListenStatus?.(localEndpoint);
+    const passwordStatus = this.getPasswordStatus?.();
+    const passwordFields = passwordStatus
+      ? {
+          passwordConfigured: passwordStatus.configured,
+          passwordManagedByEnv: passwordStatus.managedByEnv,
+        }
+      : {};
     try {
       const pidInfo = await getPidLockInfo(this.paseoHome);
-      const providers = await this.listProviderAvailabilityWithin(PROVIDER_PROBE_BUDGET_MS);
+      const availability =
+        msg.includeProviders === false
+          ? []
+          : await this.listProviderAvailability(
+              msg.forceRefresh ? { forceRefresh: true } : undefined,
+            );
+      const providers = availability.map((p) => ({
+        provider: p.provider,
+        available: p.available,
+        error: p.error ?? null,
+      }));
       this.host.emit({
         type: "daemon.get_status.response",
         payload: {
@@ -247,6 +339,8 @@ export class DaemonSession {
           relay: this.daemonRuntimeConfig?.getRelayConfig() ?? null,
           providers,
           terminalCleanupUnconfirmed,
+          ...listenStatus,
+          ...passwordFields,
           ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
         },
       });
@@ -265,6 +359,8 @@ export class DaemonSession {
           relay: null,
           providers: [],
           terminalCleanupUnconfirmed,
+          ...listenStatus,
+          ...passwordFields,
           ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
         },
       });
@@ -279,13 +375,11 @@ export class DaemonSession {
       const pairing = await generateLocalPairingOffer({
         paseoHome: this.paseoHome,
         relayEnabled: relay?.enabled ?? false,
-        pairingOfferTtlSeconds: relay?.pairingOfferTtlSeconds,
         relayEndpoint: relay?.endpoint,
         relayPublicEndpoint: relay?.publicEndpoint,
         relayUseTls: relay?.useTls,
         relayPublicUseTls: relay?.publicUseTls,
-        relayRequireProtectedSecurity: relay?.requireProtectedSecurity ?? false,
-        appBaseUrl: this.daemonRuntimeConfig?.appBaseUrl,
+        relayRequireProtectedSecurity: relay?.requireProtectedSecurity ?? true,
         includeQr: true,
         logger: this.logger,
       });
@@ -296,7 +390,6 @@ export class DaemonSession {
           url: pairing.url ?? "",
           qr: pairing.qr ?? null,
           relayEnabled: pairing.relayEnabled,
-          ...(pairing.reason ? { reason: pairing.reason } : {}),
         },
       });
     } catch (error) {
@@ -306,6 +399,94 @@ export class DaemonSession {
         payload: {
           requestId: msg.requestId,
           requestType: "daemon.get_pairing_offer.request",
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handlePairedDevicesRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "daemon.list_paired_devices.request" | "daemon.revoke_paired_device.request" }
+    >,
+  ): Promise<void> {
+    const { requestId } = msg;
+    try {
+      if (!this.pairedDevices) throw new Error("This host has no paired devices");
+      if (msg.type === "daemon.list_paired_devices.request") {
+        this.host.emit({
+          type: "daemon.list_paired_devices.response",
+          payload: { requestId, ...this.pairedDevices.list() },
+        });
+        return;
+      }
+      const { recent } = await this.pairedDevices.revoke(msg.deviceId);
+      this.host.emit({
+        type: "daemon.revoke_paired_device.response",
+        payload: { requestId, recent },
+      });
+    } catch (error) {
+      this.logger.error({ err: error }, "Failed to handle paired device request");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleRunAccountCheckRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.run_account.check.request" }>,
+  ): Promise<void> {
+    try {
+      this.host.emit({
+        type: "daemon.run_account.check.response",
+        payload: { requestId: msg.requestId, ...(await checkRunAccount(this.paseoHome, msg)) },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  /** FULCRA(ask): one model call on a pooled account, without a session. */
+  handleAskRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "daemon.ask.start.request" | "daemon.ask.result.request" }
+    >,
+  ): void {
+    const { requestId } = msg;
+    try {
+      const jobs = askJobsFor(this.paseoHome);
+      if (msg.type === "daemon.ask.result.request") {
+        this.host.emit({
+          type: "daemon.ask.result.response",
+          payload: { requestId, ...jobs.result(msg.id) },
+        });
+        return;
+      }
+      const { type: _type, requestId: _requestId, ...input } = msg;
+      this.host.emit({
+        type: "daemon.ask.start.response",
+        payload: { requestId, ...jobs.start(input) },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: msg.type,
           error: error instanceof Error ? error.message : String(error),
         },
       });
@@ -322,6 +503,55 @@ export class DaemonSession {
       });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to reload daemon config");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+          code: "handler_error",
+        },
+      });
+    }
+  }
+
+  async handleSetPasswordRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.auth.password.set.request" }>,
+  ): Promise<void> {
+    try {
+      if (!this.setDaemonPassword) {
+        throw new Error("Daemon password management is unavailable");
+      }
+      const result = await this.setDaemonPassword({
+        password: msg.password,
+        currentPassword: msg.currentPassword,
+      });
+      this.host.emit({
+        type: "daemon.auth.password.set.response",
+        payload: {
+          requestId: msg.requestId,
+          passwordConfigured: result.passwordConfigured,
+          disconnectedSessionCount: result.disconnectedSessionCount,
+        },
+      });
+    } catch (error) {
+      if (error instanceof DaemonPasswordError) {
+        this.host.emit({
+          type: "rpc_error",
+          payload: {
+            requestId: msg.requestId,
+            requestType: msg.type,
+            error: error.message,
+            code: error.code,
+          },
+        });
+        return;
+      }
+      // Never log msg or password fields on failure.
+      this.logger.error(
+        { errorName: error instanceof Error ? error.name : "Error" },
+        "Failed to update daemon password",
+      );
       this.host.emit({
         type: "rpc_error",
         payload: {
@@ -364,7 +594,7 @@ export class DaemonSession {
         type: "diagnostics.response",
         payload: {
           requestId: msg.requestId,
-          diagnostic: `Fulcra diagnostics\n  Error: ${
+          diagnostic: `Paseo diagnostics\n  Error: ${
             error instanceof Error ? error.message : String(error)
           }`,
         },

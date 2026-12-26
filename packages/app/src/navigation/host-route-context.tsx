@@ -1,4 +1,3 @@
-import { HostRepairBoundary } from "@/components/host-repair-banner";
 import { createContext, type ReactNode, useContext } from "react";
 
 const HostRouteServerIdContext = createContext<string | null>(null);
@@ -12,7 +11,7 @@ export function HostRouteProvider({
 }) {
   return (
     <HostRouteServerIdContext.Provider value={serverId}>
-      <HostRepairBoundary serverId={serverId}>{children}</HostRepairBoundary>
+      {children}
     </HostRouteServerIdContext.Provider>
   );
 }

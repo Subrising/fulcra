@@ -1,6 +1,3 @@
-import { guardClaudeApiRuntime } from "./api-key-runtime.js";
-import { assertSafeClaudeApiSettings, assertClaudeApiCommand } from "./api-key-settings.js";
-import { trustedClaudeDenyRules } from "../../../plugins/trusted.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { query, type Options, type Query, type SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -9,27 +6,12 @@ import {
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
-import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.js";
-import { moveMcpConfigOffArgv } from "./mcp-config-file.js";
+import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
+import type { AgentLaunchContext } from "../../agent-sdk-types.js";
+import { guardClaudeApiRuntime } from "./api-key-runtime.js";
+import { assertSafeClaudeApiSettings, assertClaudeApiCommand } from "./api-key-settings.js";
 
-// Keep the raw SDK query import in this module only. Claude process launch behavior
-// must stay shared between production and tests so Windows .cmd/.bat handling cannot
-// diverge from the daemon path.
-
-export type ClaudeOptions = Options;
-export type ClaudeQueryInput = Parameters<typeof query>[0] & { options: ClaudeOptions };
-export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
-
-export interface ClaudeQueryContext {
-  runtimeSettings?: ProviderRuntimeSettings;
-  launchEnv?: Record<string, string>;
-  queryFactory?: ClaudeQueryFactory;
-  /** Called with the spawned child process so the caller can tree-kill it on close. */
-  onChildProcess?: (child: ChildProcess) => void;
-}
-
-// Apply this at the final spawn boundary too: the SDK and runtime overlays rebuild the environment.
-export function sanitizeClaudeApiEnv(env: Record<string, string | undefined>): void {
+export function sanitizeClaudeApiEnv(env: Record<string, string | undefined>) {
   for (const name of Object.keys(env)) {
     if (
       /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)$|FULCRA_API_KEY_)/i.test(
@@ -42,12 +24,30 @@ export function sanitizeClaudeApiEnv(env: Record<string, string | undefined>): v
   }
 }
 
+// Keep the raw SDK query import in this module only. Claude process launch behavior
+// must stay shared between production and tests so Windows .cmd/.bat handling cannot
+// diverge from the daemon path.
+
+export type ClaudeOptions = Options;
+export type ClaudeQueryInput = Parameters<typeof query>[0] & { options: ClaudeOptions };
+export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
+
+export interface ClaudeQueryContext {
+  runtimeSettings?: ProviderRuntimeSettings;
+  launchEnv?: Record<string, string>;
+  /** Start Claude Code as `[...wrap, command, ...args]`. */
+  wrap?: AgentLaunchContext["wrap"];
+  queryFactory?: ClaudeQueryFactory;
+  /** Called with the spawned child process so the caller can tree-kill it on close. */
+  onChildProcess?: (child: ChildProcess) => void;
+}
+
 function isChildProcessWithStreams(child: ChildProcess): child is ChildProcessWithoutNullStreams {
   return child.stdin !== null && child.stdout !== null && child.stderr !== null;
 }
 
 function resolveClaudeSpawnCommand(
-  spawnOptions: SpawnOptions,
+  spawnOptions: Pick<SpawnOptions, "command" | "args">,
   runtimeSettings?: ProviderRuntimeSettings,
 ): { command: string; args: string[] } {
   const commandConfig = runtimeSettings?.command;
@@ -71,46 +71,47 @@ function resolveClaudeSpawnCommand(
   };
 }
 
-function prepareApiKeyGuard(
-  launchEnv: Record<string, string> | undefined,
-  cwd: string | undefined,
-  env: Record<string, string>,
-  args: string[],
+type ClaudeLaunchEnvironment = Pick<ClaudeQueryContext, "runtimeSettings" | "launchEnv">;
+
+function createClaudeSpawnEnvSpec(
+  baseEnv: SpawnOptions["env"],
+  { runtimeSettings, launchEnv }: ClaudeLaunchEnvironment,
 ) {
-  if (!launchEnv?.FULCRA_API_KEY_HELPER) return null;
-  assertClaudeApiCommand(args, launchEnv.FULCRA_API_KEY_HELPER);
-  assertSafeClaudeApiSettings(cwd ?? process.cwd(), env);
-  if (args.some((arg) => /sk-ant-api/i.test(arg)))
-    throw new Error("Remove API keys from the Claude command arguments");
-  return guardClaudeApiRuntime(launchEnv.FULCRA_API_KEY_ACCOUNT);
+  const spec = createProviderEnvSpec({ baseEnv, runtimeSettings, overlays: [launchEnv] });
+  // Session-open hooks may supply a client identity. Clear inherited SDK/parent identities.
+  spec.envOverlay.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
+  return spec;
 }
 
-function buildClaudeSpawnEnv(
-  baseEnv: SpawnOptions["env"],
-  runtimeSettings: ProviderRuntimeSettings | undefined,
-  launchEnv: Record<string, string> | undefined,
-) {
-  const providerEnvSpec = createProviderEnvSpec({
-    baseEnv,
-    runtimeSettings,
-    overlays: [launchEnv],
+export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
+  executable: string;
+  cwd: string;
+  env: SpawnOptions["env"];
+}
+
+export function probeClaudeLaunchVersion(
+  launch: ClaudeLaunchVersionProbe,
+): Promise<{ stdout: string; stderr: string }> {
+  const { command, args } = resolveClaudeSpawnCommand(
+    { command: launch.executable, args: ["--version"] },
+    launch.runtimeSettings,
+  );
+  return execCommand(command, args, {
+    ...createClaudeSpawnEnvSpec(launch.env, launch),
+    cwd: launch.cwd,
+    shell: false,
+    timeout: 5_000,
   });
-  // Session-open hooks may explicitly supply a client identity. Keep inherited
-  // SDK/parent identities cleared while honoring this launch-only contribution.
-  providerEnvSpec.envOverlay.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
-  const providerEnv = createExternalProcessEnv(baseEnv, providerEnvSpec.envOverlay);
-  // A pooled API launch owns authentication; inherited keys and tokens never reach it.
-  if (launchEnv?.FULCRA_API_KEY_HELPER) sanitizeClaudeApiEnv(providerEnv);
-  return { providerEnvSpec, providerEnv };
 }
 
 function applyRuntimeSettingsToClaudeOptions(
   options: ClaudeOptions,
   context: ClaudeQueryContext,
 ): ClaudeOptions {
-  const { runtimeSettings, launchEnv, onChildProcess } = context;
+  const { runtimeSettings, onChildProcess, wrap } = context;
   return {
     ...options,
+    // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
     spawnClaudeCodeProcess: (spawnOptions) => {
       const resolved = resolveClaudeSpawnCommand(spawnOptions, runtimeSettings);
       // When the SDK passes a default JS runtime ("node"/"bun"), replace it with
@@ -118,36 +119,41 @@ function applyRuntimeSettingsToClaudeOptions(
       // PATH lookup failures in the managed runtime bundle.
       // When the SDK passes a native binary path (from pathToClaudeCodeExecutable)
       // or the user overrides the command via runtime settings, use that directly.
-      const isDefaultRuntime = ["node", "bun"].includes(resolved.command);
-      const api = Boolean(launchEnv?.FULCRA_API_KEY_HELPER);
-      const { providerEnvSpec, providerEnv } = buildClaudeSpawnEnv(
-        spawnOptions.env,
-        runtimeSettings,
-        launchEnv,
-      );
+      const isDefaultRuntime = resolved.command === "node" || resolved.command === "bun";
+      const providerEnvSpec = createClaudeSpawnEnvSpec(spawnOptions.env, context);
+      // Keep the SDK's own version marker. Without it and without an entrypoint, Claude Code
+      // labels the process a bare `claude -p` run (`sdk-cli`) and never writes the automatic
+      // chat title (`ai-title`) to the transcript. The SDK sets this to its own version on
+      // every query, so the value never comes from a parent Claude Code session.
+      providerEnvSpec.envOverlay.CLAUDE_AGENT_SDK_VERSION =
+        spawnOptions.env.CLAUDE_AGENT_SDK_VERSION;
+      const providerEnv = createExternalProcessEnv(spawnOptions.env, providerEnvSpec.envOverlay);
+      const helper = context.launchEnv?.FULCRA_API_KEY_HELPER;
+      if (helper) sanitizeClaudeApiEnv(providerEnv);
       const selfNodeCommand = isDefaultRuntime
         ? buildSelfNodeCommand(resolved.args, providerEnv)
         : null;
-      if (api && selfNodeCommand) sanitizeClaudeApiEnv(selfNodeCommand.env);
       const command = selfNodeCommand?.command ?? resolved.command;
-      // The MCP config can hold the agent's bearer token. Keep it out of argv, where the process list shows it.
-      const moved = moveMcpConfigOffArgv(selfNodeCommand?.args ?? resolved.args);
-      const args = moved.args;
-      let guard: ReturnType<typeof prepareApiKeyGuard>;
-      try {
-        guard = prepareApiKeyGuard(launchEnv, spawnOptions.cwd, providerEnv, args);
-      } catch (error) {
-        moved.cleanup();
-        throw error;
+      const args = selfNodeCommand?.args ?? resolved.args;
+      let guard: ReturnType<typeof guardClaudeApiRuntime> | undefined;
+      if (helper) {
+        if (wrap || args.some((arg) => /sk-ant-api/i.test(arg)))
+          throw new Error("Unsafe pooled launch");
+        if (selfNodeCommand) sanitizeClaudeApiEnv(selfNodeCommand.env);
+        assertClaudeApiCommand(args, helper);
+        assertSafeClaudeApiSettings(spawnOptions.cwd ?? process.cwd(), providerEnv);
+        guard = guardClaudeApiRuntime(context.launchEnv?.FULCRA_API_KEY_ACCOUNT);
       }
-      let spawnEnv: SpawnProcessOptions = providerEnvSpec;
-      if (api) spawnEnv = { baseEnv: providerEnv, envOverlay: {} };
-      if (selfNodeCommand) spawnEnv = { env: selfNodeCommand.env, envMode: "internal" };
+      // A pooled API launch passes its own environment and nothing over it.
+      const envSpec = helper ? { baseEnv: providerEnv, envOverlay: {} } : providerEnvSpec;
       let child: ChildProcess;
       try {
         child = spawnProcess(command, args, {
+          wrap,
           cwd: spawnOptions.cwd,
-          ...spawnEnv,
+          ...(selfNodeCommand
+            ? { env: selfNodeCommand.env, envMode: "internal" as const }
+            : envSpec),
           signal: spawnOptions.signal,
           stdio: ["pipe", "pipe", "pipe"],
           // Bypass cmd.exe on Windows: the SDK passes --mcp-config with inline JSON
@@ -157,11 +163,8 @@ function applyRuntimeSettingsToClaudeOptions(
         });
       } catch (error) {
         guard?.close();
-        moved.cleanup();
         throw error;
       }
-      child.once("exit", moved.cleanup);
-      child.once("error", moved.cleanup);
       guard?.attach(child);
       onChildProcess?.(child);
       if (typeof options.stderr === "function") {
@@ -177,30 +180,10 @@ function applyRuntimeSettingsToClaudeOptions(
   };
 }
 
-export function applyTrustedClaudeDeny(options: ClaudeOptions): ClaudeOptions {
-  const rules = trustedClaudeDenyRules();
-  if (rules.length === 0) return options;
-  // A settings path cannot be merged without dropping its settings; refuse it rather than weakening policy.
-  if (typeof options.settings === "string")
-    throw new Error("Trusted Claude deny requires inline settings");
-  const settings = options.settings ?? {};
-  return {
-    ...options,
-    disallowedTools: [...new Set([...(options.disallowedTools ?? []), ...rules])],
-    settings: {
-      ...settings,
-      permissions: {
-        ...settings.permissions,
-        deny: [...new Set([...(settings.permissions?.deny ?? []), ...rules])],
-      },
-    },
-  };
-}
-
 export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext = {}): Query {
   const launchQuery = context.queryFactory ?? query;
   return launchQuery({
     ...input,
-    options: applyTrustedClaudeDeny(applyRuntimeSettingsToClaudeOptions(input.options, context)),
+    options: applyRuntimeSettingsToClaudeOptions(input.options, context),
   });
 }

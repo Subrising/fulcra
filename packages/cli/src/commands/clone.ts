@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { isCompleteGitRemote } from "@getpaseo/protocol/git-remote";
 import { connectToDaemon } from "../utils/client.js";
+import { resolveCallerPath } from "../utils/paths.js";
 import type { CommandError, OutputSchema, SingleResult } from "../output/index.js";
 import type { CommandOptions } from "../output/with-output.js";
 
@@ -51,14 +52,14 @@ export async function runCloneCommand(
     throw cmdError(
       "UNSUPPORTED_BY_HOST",
       "This daemon does not support cloning GitHub repos.",
-      "Update the host to a newer Fulcra version.",
+      "Update the host to a newer Paseo version.",
     );
   }
 
   try {
     const response = await client.cloneGithubProject({
       repo,
-      targetDirectory,
+      targetDirectory: resolveCallerPath(targetDirectory, options.daemonTarget),
       ...(repoIsCompleteRemote ? {} : { cloneProtocol: options.protocol }),
     });
     if (response.error || !response.project || !response.checkoutPath) {

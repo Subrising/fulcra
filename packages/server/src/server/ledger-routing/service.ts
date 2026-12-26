@@ -3,7 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { ProjectDispatch, DispatchApproval } from "@getpaseo/protocol/project-dispatch";
+import type { ProjectDispatch, DispatchApproval } from "./project-dispatch.js";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent/agent-manager.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
@@ -11,9 +11,6 @@ import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
 import { ensureUnarchivedAgentLoaded } from "../agent/agent-loading.js";
 import { formatProviderModel } from "../agent/create-agent/create.js";
 import type { AgentSessionConfig } from "../agent/agent-sdk-types.js";
-import { FINAL_INPUT_CHECK } from "../agent/agent-sdk-types.js";
-import { createFinalInputCheck } from "../agent/final-input-check.js";
-import { sendPromptToAgent } from "../agent/agent-prompt.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import { reportsTo, type LineAgent } from "../reporting-lines.js";
 import {
@@ -27,19 +24,8 @@ import {
 } from "./ledger.js";
 export { parseDispatchRows, dispatchRowDigest, dispatchPrompt } from "./ledger.js";
 
-const ResultSchema = z.object({ state: z.enum(["DONE", "BLOCKED", "DECISION"]), line: z.string() });
-export type WorkerResult = z.infer<typeof ResultSchema>;
-export function parseWorkerResult(text: string | null | undefined): WorkerResult | null {
-  const line = text?.trim().split(/\r?\n/).at(-1)?.trim();
-  const match = line?.match(
-    /^(?:\*\*|__|`)?(DONE|BLOCKED|DECISION)(?:\*\*|__|`)?(?:(?:\s*[:.\-–—]\s*|\s+)(.*))?$/,
-  );
-  if (!match || (match[1] !== "DONE" && !match[2])) return null;
-  return ResultSchema.parse({
-    state: match[1],
-    line: `${match[1]}${match[2] ? ` ${match[2]}` : ""}`,
-  });
-}
+import { parseWorkerResult, type WorkerResult, ResultSchema } from "./result.js";
+export { parseWorkerResult } from "./result.js";
 const ClaimSchema = z.object({
   project: z.string(),
   item: z.string(),
@@ -294,7 +280,7 @@ export class LedgerRoutingService {
     );
   }
   private async agentsWithClaimed(): Promise<LineAgent[]> {
-    return withClaimedRecords(await this.deps.agentStorage.listLoaded(), this.state.claims, (id) =>
+    return withClaimedRecords(await this.deps.agentStorage.listActive(), this.state.claims, (id) =>
       this.deps.agentStorage.get(id),
     );
   }
@@ -362,6 +348,7 @@ export class LedgerRoutingService {
         `BLOCKED ${claim.item}: ${reason}. Inspect session ${claim.sessionId}.`,
       );
   }
+  // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
   private async reconcile(agents: readonly LineAgent[]): Promise<void> {
     for (const claim of this.state.claims) {
       const agent = agents.find(
@@ -391,17 +378,20 @@ export class LedgerRoutingService {
         continue;
       }
       if (claim.stage === "started") {
-        if (this.released(claim, await this.rows(claim.project)))
+        if (this.released(claim, await this.rows(claim.project))) {
+          const accepted = this.deps.agentManager.workAcceptance;
+          if (accepted?.forWorker(claim.sessionId)?.item !== claim.item) continue;
+          await accepted.assertCanClose(claim.sessionId);
           await this.settle(claim, "closed");
+        }
         continue;
       }
       if (claim.stage === "uncertain" && this.deps.agentManager.hasInFlightRun(claim.sessionId))
         continue;
       claim.sessionId = agent.id;
       if (claim.stage === "sending" || claim.stage === "uncertain") {
-        await ensureUnarchivedAgentLoaded(agent.id, { ...this.deps });
         if (
-          this.deps.agentManager.hasSubmittedFinishMessageNow(
+          await this.deps.agentManager.hasPromptReceipt(
             agent.id,
             `ledger-dispatch:${claim.operationId}`,
           )
@@ -421,8 +411,7 @@ export class LedgerRoutingService {
     this.save();
   }
   private assertAccount(id: string, wanted: string): void {
-    const account = this.deps.agentManager.getAgentUsageCredential(id);
-    if (!account?.isCurrent() || account.label?.toLowerCase() !== wanted.toLowerCase())
+    if (!this.deps.agentManager.matchesDispatchAccount(id, wanted))
       throw new Error("Requested dispatch account unavailable");
   }
   private async recoverLedgerClaims(agents: readonly LineAgent[]): Promise<void> {
@@ -507,9 +496,7 @@ export class LedgerRoutingService {
       (c) => c.project === project && this.busy(c, agents),
     ).length;
     for (const row of await this.rows(project)) {
-      const total = this.state.claims.filter((c) =>
-        this.busy(c, this.deps.agentStorage.listLoadedSync()),
-      ).length;
+      const total = this.state.claims.filter((c) => this.busy(c, agents)).length;
       if (this.stopped || active >= config.maxParallel || total >= MAX_ACTIVE) break;
       const selected = this.select(row, config, project);
       if (!selected) continue;
@@ -645,52 +632,88 @@ export class LedgerRoutingService {
         throw new Error("Ledger claim changed");
       claim.stage = "creating";
       this.save();
-      const created = await this.deps.agentManager.trustedPlugins.daemon(() =>
-        this.deps.createAgent({
-          kind: "mcp",
-          agentId: claim.sessionId,
-          provider: formatProviderModel(role.provider, role.model),
-          title: row.id,
-          cwd,
-          workspaceId,
-          mode: role.mode,
-          thinking: role.thinking,
-          env: { FULCRA_ACCOUNT_REQUEST: role.account },
-          callerAgentId: config.leadId,
-          notifyOnFinish: false,
-          creationAdmission: check,
-          labels: {
-            "fulcra.project": project,
-            "fulcra.role": role.role,
-            "fulcra.item": row.id,
-            "fulcra.item-generation": approval.generation,
-            "fulcra.reports-to": config.leadId,
-            "fulcra.dispatch-id": claim.operationId,
-            "fulcra.added-by": approval.addedBy,
-          },
-          onCreated: () => {
-            claim.stage = "created";
-            this.save();
-          },
-        }),
-      );
+      const created = await this.deps.createAgent({
+        kind: "mcp",
+        dispatchAgentId: claim.sessionId,
+        provider: formatProviderModel(role.provider, role.model),
+        title: row.id,
+        cwd,
+        workspaceId,
+        mode: role.mode,
+        thinking: role.thinking,
+        env: { FULCRA_ACCOUNT_REQUEST: role.account },
+        callerAgentId: config.leadId,
+        subscribe: true,
+        creationAdmission: check,
+        labels: {
+          "fulcra.project": project,
+          "fulcra.role": role.role,
+          "fulcra.item": row.id,
+          "fulcra.item-generation": approval.generation,
+          "fulcra.reports-to": config.leadId,
+          "fulcra.dispatch-id": claim.operationId,
+          "fulcra.added-by": approval.addedBy,
+        },
+        onCreated: () => {
+          claim.stage = "created";
+          this.save();
+        },
+      });
+      if (created.snapshot.id !== claim.sessionId)
+        throw new Error("Dispatch worker identity mismatch");
+      check(created.snapshot.config);
+      const store = this.deps.agentManager.workAcceptance;
+      if (!store) throw new Error("Missing assignment store");
+      await store.open({
+        item: row.id,
+        project,
+        workerId: claim.sessionId,
+        leadId: config.leadId,
+        cwd,
+        goal: row.brief,
+        acceptance: [],
+        approvalClass: "milestone",
+        requestId: approval.generation,
+      });
       check();
-      this.assertAccount(claim.sessionId, role.account);
-      await this.deps.agentStorage.armFinishNotice(created.snapshot, config.leadId, "report-up");
       claim.stage = "sending";
       this.save();
-      await this.deps.agentManager.trustedPlugins.daemon(() =>
-        sendPromptToAgent({
-          agentManager: this.deps.agentManager,
-          agentStorage: this.deps.agentStorage,
-          agentId: claim.sessionId,
-          prompt: dispatchPrompt(row, approval.addedBy),
-          messageId: `ledger-dispatch:${claim.operationId}`,
-          unarchive: false,
-          runOptions: { [FINAL_INPUT_CHECK]: createFinalInputCheck(check) },
-          logger: this.deps.logger,
-        }),
-      );
+      await new Promise<void>((resolve, reject) => {
+        let sent = false;
+        void this.deps.agentManager
+          .runAgent(claim.sessionId, dispatchPrompt(row, approval.addedBy), {
+            clientMessageId: "ledger-dispatch:" + claim.operationId,
+            beforeResumeHandoff: () => {
+              if (sent) throw new Error("Uncertain dispatch cannot be repeated");
+              check();
+              const active = this.deps.agentManager.getAgent(claim.sessionId);
+              if (!active || this.binding(active) !== claim)
+                throw new Error("Worker binding changed");
+              const currentLedger = path.join(this.deps.ledgerDir, project, "OPEN-ITEMS.md");
+              const current = parseDispatchRows(readFileSync(currentLedger, "utf8")).find(
+                (candidate) => candidate.id === row.id,
+              );
+              if (
+                !current ||
+                current.status !== "IN PROGRESS: dispatch " + claim.operationId ||
+                dispatchRowDigest(current) !== approval.digest
+              )
+                throw new Error("Ledger claim changed");
+              sent = true;
+              resolve();
+            },
+          })
+          .then(
+            () => {
+              if (!sent) reject(new Error("Worker input refused"));
+              return undefined;
+            },
+            () => {
+              if (sent) this.deps.logger.warn({ item: row.id }, "Dispatch turn failed");
+              else reject(new Error("Worker input failed"));
+            },
+          );
+      });
       claim.stage = "started";
       this.save();
       return true;
@@ -698,11 +721,7 @@ export class LedgerRoutingService {
       // A start refused for memory pressure created nothing and sent nothing: the slot is free, not uncertain.
       const refused = (err as { code?: unknown } | null)?.code === "memory_pressure";
       const unknown = !refused && (claim.stage === "sending" || claim.stage === "creating");
-      await this.settle(
-        claim,
-        unknown ? "uncertain" : "abandoned",
-        err instanceof Error ? err.message : "dispatch failed",
-      );
+      await this.settle(claim, unknown ? "uncertain" : "abandoned", "dispatch failed");
       return false;
     }
   }

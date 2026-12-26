@@ -1,28 +1,21 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { RotateCw } from "lucide-react-native";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { DesktopPermissionRow } from "@/desktop/components/desktop-permission-row";
 import { useDesktopPermissions } from "@/desktop/permissions/use-desktop-permissions";
-import {
-  DIGEST_MINUTES,
-  useDesktopSettings,
-  type DigestMinutes,
-} from "@/desktop/settings/desktop-settings";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
-import { settingsStyles } from "@/styles/settings";
+import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 
 const ThemedRotateCw = withUnistyles(RotateCw, (theme) => ({
   size: theme.iconSize.md,
   color: theme.colors.foregroundMuted,
 }));
 
-export function DesktopNotificationsSection() {
+export function DesktopNotificationsSection({ title }: { title?: string } = {}) {
   const { t } = useTranslation();
   const { settings, isSaving, updateSettings } = useDesktopSettings();
   const {
@@ -53,36 +46,6 @@ export function DesktopNotificationsSection() {
     [updateSettings],
   );
 
-  const handleDigestChange = useCallback(
-    (digest: boolean) => {
-      void updateSettings({ notifications: { delivery: digest ? "digest" : "immediate" } }).catch(
-        () => {
-          // useDesktopSettings owns the user-visible IPC error.
-        },
-      );
-    },
-    [updateSettings],
-  );
-
-  const handleDigestMinutesChange = useCallback(
-    (value: string) => {
-      const digestMinutes = Number(value) as DigestMinutes;
-      void updateSettings({ notifications: { digestMinutes } }).catch(() => {
-        // useDesktopSettings owns the user-visible IPC error.
-      });
-    },
-    [updateSettings],
-  );
-
-  const digestOptions = useMemo<SegmentedControlOption<string>[]>(
-    () =>
-      DIGEST_MINUTES.map((minutes) => ({
-        value: String(minutes),
-        label: t("settings.notifications.digestEvery", { count: minutes }),
-      })),
-    [t],
-  );
-
   const handleSendTestNotification = useCallback(() => {
     void sendTestNotification();
   }, [sendTestNotification]);
@@ -94,7 +57,6 @@ export function DesktopNotificationsSection() {
     () => (
       <Button
         variant="ghost"
-        size="sm"
         leftIcon={refreshIcon}
         onPress={handleRefreshPress}
         disabled={isPermissionBusy}
@@ -121,8 +83,11 @@ export function DesktopNotificationsSection() {
   const notificationsGranted = snapshot?.notifications.state === "granted";
 
   return (
-    <SettingsSection title={t("settings.notifications.title")} trailing={refreshButton}>
-      <View style={settingsStyles.card}>
+    <SettingsSection
+      title={title ?? t("settings.notifications.desktop.title")}
+      trailing={refreshButton}
+    >
+      <SettingsCard>
         <DesktopPermissionRow
           title={t("settings.notifications.permission")}
           status={snapshot?.notifications ?? null}
@@ -130,11 +95,10 @@ export function DesktopNotificationsSection() {
           onRequest={handleRequestNotifications}
           labels={permissionLabels}
         />
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.notifications.playSound")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.notifications.playSoundHint")}</Text>
-          </View>
+        <SettingsRow
+          label={t("settings.notifications.playSound")}
+          hint={t("settings.notifications.playSoundHint")}
+        >
           <Switch
             value={settings.notifications.playSound}
             onValueChange={handlePlaySoundChange}
@@ -142,48 +106,17 @@ export function DesktopNotificationsSection() {
             accessibilityLabel={t("settings.notifications.playSound")}
             testID="desktop-notifications-play-sound-switch"
           />
-        </View>
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.notifications.digest")}</Text>
-            <Text style={settingsStyles.rowHint}>{t("settings.notifications.digestHint")}</Text>
-          </View>
-          <Switch
-            value={settings.notifications.delivery === "digest"}
-            onValueChange={handleDigestChange}
-            disabled={isSaving}
-            accessibilityLabel={t("settings.notifications.digest")}
-            testID="desktop-notifications-digest-switch"
-          />
-        </View>
-        {settings.notifications.delivery === "digest" ? (
-          <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-            <View style={settingsStyles.rowContent}>
-              <Text style={settingsStyles.rowTitle}>
-                {t("settings.notifications.digestFrequency")}
-              </Text>
-            </View>
-            <SegmentedControl
-              options={digestOptions}
-              value={String(settings.notifications.digestMinutes)}
-              onValueChange={handleDigestMinutesChange}
-              size="sm"
-              testID="desktop-notifications-digest-minutes"
-            />
-          </View>
-        ) : null}
-        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
-          <View style={settingsStyles.rowContent}>
-            <Text style={settingsStyles.rowTitle}>{t("settings.notifications.test")}</Text>
-            <Text style={settingsStyles.rowHint}>
-              {notificationsGranted
-                ? t("settings.notifications.testHint")
-                : t("settings.notifications.permissionRequired")}
-            </Text>
-          </View>
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.notifications.test")}
+          hint={
+            notificationsGranted
+              ? t("settings.notifications.testHint")
+              : t("settings.notifications.permissionRequired")
+          }
+        >
           <Button
             variant="outline"
-            size="sm"
             onPress={handleSendTestNotification}
             disabled={!notificationsGranted || isPermissionBusy || isSendingTestNotification}
           >
@@ -191,8 +124,8 @@ export function DesktopNotificationsSection() {
               ? t("settings.notifications.sending")
               : t("settings.notifications.send")}
           </Button>
-        </View>
-      </View>
+        </SettingsRow>
+      </SettingsCard>
       {testNotificationState.status === "success" ? (
         <Alert
           size="sm"

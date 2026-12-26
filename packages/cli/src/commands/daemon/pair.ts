@@ -37,6 +37,7 @@ export interface PairingOffer {
 }
 
 const PAIRING_DAEMON_RPC_TIMEOUT_MS = 1500;
+const RELAY_DOCS_URL = "https://paseo.sh/docs/security";
 
 function createProcessOutput(): PairCommandOutput {
   return {
@@ -61,6 +62,7 @@ export function pairCommand(): Command {
     new Command("pair").description("Print the daemon pairing QR code and link"),
   )
     .option("--relay", "Enable relay without prompting")
+    .allowExcessArguments(false)
     .action(
       withGlobalOptions((options: PairOptions, _command: Command) => runPairCommand(options)),
     );
@@ -87,13 +89,11 @@ export async function resolveLocalPairingOffer(options: {
   return generateLocalPairingOffer({
     paseoHome: options.paseoHome,
     relayEnabled: config.relayEnabled,
-    pairingOfferTtlSeconds: config.relayPairingOfferTtlSeconds,
     relayEndpoint: config.relayEndpoint,
     relayPublicEndpoint: config.relayPublicEndpoint,
     relayUseTls: config.relayUseTls,
     relayPublicUseTls: config.relayPublicUseTls,
     relayRequireProtectedSecurity: config.relayRequireProtectedSecurity,
-    appBaseUrl: config.appBaseUrl,
     includeQr: true,
   });
 }
@@ -110,7 +110,7 @@ async function resolveDaemonPairingOffer(
   try {
     const serverInfo = client.getLastServerInfoMessage();
     if (serverInfo?.features?.daemonStatusRpc !== true) {
-      throw new Error("Update the Fulcra daemon before pairing from this command.");
+      throw new Error("Update the Paseo daemon before pairing from this command.");
     }
 
     let offer = await client.getDaemonPairingOffer({
@@ -118,7 +118,7 @@ async function resolveDaemonPairingOffer(
     });
     if (!offer.relayEnabled && enableRelay) {
       if (serverInfo.features.relayConfig !== true) {
-        throw new Error("Update the Fulcra daemon before enabling relay from this command.");
+        throw new Error("Update the Paseo daemon before enabling relay from this command.");
       }
       await client.patchDaemonConfig({ relay: { enabled: true } });
       try {
@@ -141,9 +141,8 @@ async function resolveDaemonPairingOffer(
 }
 
 export async function confirmRelayPairing(): Promise<boolean> {
-  log.message(
-    "Your connection is end-to-end encrypted. The relay cannot read your code or messages.",
-  );
+  log.message("Your connection is end-to-end encrypted. Paseo cannot read your code or messages.");
+  log.message(`Learn how it works: ${RELAY_DOCS_URL}`);
   const answer = await confirm({
     message: "Enable relay to pair a device?",
     initialValue: false,
@@ -156,6 +155,7 @@ export function printDirectConnectionGuidance(): void {
   console.log(
     "To connect another device directly, use the daemon's TCP address over your LAN, Tailscale, or another VPN.",
   );
+  console.log(`Learn more: ${RELAY_DOCS_URL}#direct-connections`);
 }
 
 export async function runPairCommand(options: PairOptions): Promise<void> {

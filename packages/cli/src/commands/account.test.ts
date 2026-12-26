@@ -1,132 +1,118 @@
-import { describe, expect, it } from "vitest";
-import { listAccounts, statusLabel, statusReason, switchAccountSession } from "./account.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, expect, test } from "vitest";
+import { listAccounts, switchAccountSession } from "./account.js";
 
-function port(output: unknown) {
-  const calls: Array<{ method: string; input: unknown }> = [];
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function madeUpPool(more: { id: string; name: string; extra: object }[] = []) {
+  const root = mkdtempSync(path.join(tmpdir(), "account-ls-"));
+  roots.push(root);
+  mkdirSync(path.join(root, "accounts"), { mode: 0o700 });
+  const account = (id: string, name: string, extra = {}) => ({
+    id,
+    name,
+    provider: "claude",
+    enabled: true,
+    priority: 1,
+    ...extra,
+  });
+  writeFileSync(
+    path.join(root, "accounts", "accounts.json"),
+    JSON.stringify({
+      v: 1,
+      policy: "priority",
+      accounts: [
+        account("a1", "Work"),
+        account("a2", "Spare", { enabled: false }),
+        ...more.map((entry) => account(entry.id, entry.name, entry.extra)),
+      ],
+      assignments: { agent1: { accountId: "a1", provider: "claude", ended: false } },
+      rotations: [],
+      defaults: { claude: "a1" },
+    }),
+    { mode: 0o600 },
+  );
+  return root;
+}
+
+test("gives the fields that scripts read", async () => {
+  const rows = await listAccounts(madeUpPool());
+
+  expect(rows).toEqual([
+    { id: "a1", name: "Work", provider: "claude", status: { state: "ok" }, isDefault: true },
+    {
+      id: "a2",
+      name: "Spare",
+      provider: "claude",
+      status: { state: "disabled" },
+      isDefault: false,
+    },
+  ]);
+});
+
+test("gives the same fields for one session", async () => {
+  const rows = await listAccounts(madeUpPool(), "agent1");
+
+  expect(rows.map((row) => [row.id, row.provider, row.isDefault])).toEqual([
+    ["a1", "claude", true],
+    ["a2", "claude", false],
+  ]);
+});
+
+test("shows no control characters from a provider's refusal text", async () => {
+  const root = madeUpPool([
+    { id: "a3", name: "Old", extra: { revoked: { reason: "bad\u001b[2J\u009bkey" } } },
+  ]);
+  const rows = await listAccounts(root);
+
+  expect(rows.at(-1)?.status.reason).toBe("bad [2J key");
+});
+
+function madeUpClient(work: string[]) {
+  const reloads: unknown[] = [];
   return {
-    calls,
+    reloads,
     client: {
-      fetchAgent: async () => ({ agent: { id: "resolved-session" } }),
-      invokePluginRpc: async (_plugin: string, method: string, input: unknown) => {
-        calls.push({ method, input });
-        return output;
+      checkAgentReload: async () => work,
+      refreshAgent: async (id: string, _requestId?: string, options?: object) => {
+        reloads.push([id, options]);
+        return {};
       },
     },
   };
 }
-describe("account commands", () => {
-  it("lists only public account fields without a switch or provider prompt", async () => {
-    const p = port({
-      accounts: [
-        {
-          id: "personal",
-          name: "Personal",
-          provider: "codex",
-          status: { state: "ok" },
-          credential: "never return",
-        },
-      ],
-    });
-    expect(await listAccounts(p.client)).toEqual([
-      { id: "personal", name: "Personal", provider: "codex", status: { state: "ok" } },
-    ]);
-    expect(p.calls).toEqual([{ method: "organization.accounts", input: {} }]);
-  });
-  it("resolves the selected session and uses the existing fenced switch", async () => {
-    const p = port({ ok: true, message: 'Switched to account "Personal".' });
-    expect(await switchAccountSession(p.client, "resolved", " Personal ")).toBe(
-      'Switched to account "Personal".',
-    );
-    expect(p.calls).toEqual([
-      {
-        method: "organization.accounts.switch",
-        input: { agentId: "resolved-session", account: "Personal" },
-      },
-    ]);
-  });
-  it("surfaces permission and pool refusals without reporting success", async () => {
-    const p = port({ ok: false, message: "Ask the owner to allow account management" });
-    await expect(switchAccountSession(p.client, "resolved", "Personal")).rejects.toThrow(
-      "Ask the owner",
-    );
-  });
-  it("retains local and remote limit sources in account listings", async () => {
-    const p = port({
-      accounts: [
-        {
-          id: "a",
-          name: "Work",
-          status: { state: "limited", until: "2026-10-15T14:00:00Z", source: "local" },
-        },
-        {
-          id: "b",
-          name: "Personal",
-          status: { state: "limited", until: "2026-10-15T14:00:00Z", source: "peer" },
-        },
-      ],
-    });
-    expect((await listAccounts(p.client)).map((row) => row.status.source)).toEqual([
-      "local",
-      "peer",
-    ]);
-  });
-  // FU-112: `account ls` says why an account is down.
-  it("keeps the reason of a revoked account and shows it in the REASON column", async () => {
-    const reason = "Failed to authenticate. API Error: 401 OAuth token has been revoked.";
-    const p = port({
-      accounts: [
-        { id: "a", name: "Tommi", provider: "claude", status: { state: "revoked", reason } },
-        {
-          id: "b",
-          name: "Work",
-          provider: "claude",
-          status: { state: "limited", until: "2026-10-13T00:00:00.000Z" },
-        },
-        { id: "c", name: "Personal", provider: "claude", status: { state: "ok" } },
-      ],
-    });
-    const rows = await listAccounts(p.client);
-    expect(rows[0].status).toEqual({ state: "revoked", reason });
-    expect(rows.map((row) => statusReason(row.status))).toEqual([
-      reason,
-      "limit until 2026-10-13T00:00:00.000Z",
-      "",
-    ]);
-    expect(statusReason({ state: "revoked" })).toBe("token revoked or invalid");
-    expect(rows.map((row) => statusLabel(row.status))).toEqual(["not usable", "limited", "ok"]);
-  });
+const session = { id: "agent1", provider: "claude" };
+const two = [{ id: "a3", name: "Other", extra: {} }];
+const pinned = async (root: string) =>
+  (await listAccounts(root, "agent1")).find((row) => row.isDefault)?.name;
+
+// FULCRA(FU-496): a switch restarts the session's process, so it waits for background work.
+test("refuses a switch while the session has background work, and changes nothing", async () => {
+  const root = madeUpPool(two);
+  const fake = madeUpClient(['shell "npm test"']);
+  await expect(switchAccountSession(fake.client, root, session, "Other", false)).rejects.toThrow(
+    /shell "npm test".*--force/s,
+  );
+  expect(fake.reloads).toEqual([]);
+  expect(await pinned(root)).toBe("Work");
 });
 
-it("revokes an account in one management request and returns deletion failures", async () => {
-  const { revokeAccount } = await import("./account.js");
-  const calls: unknown[] = [];
-  const client = {
-    fetchAgent: async () => null,
-    invokePluginRpc: async (_plugin: string, method: string, input: unknown) => {
-      calls.push({ method, input });
-      return method === "organization.accounts"
-        ? { accounts: [{ id: "account-id", name: "API fixture", status: { state: "ok" } }] }
-        : { ok: false, message: "The account is blocked. Retry revoke." };
-    },
-  };
-  await expect(revokeAccount(client, "API fixture")).rejects.toThrow("Retry revoke");
-  expect(calls).toEqual([
-    { method: "organization.accounts", input: {} },
-    { method: "organization.accounts.update", input: { id: "account-id", revoke: true } },
-  ]);
+test("control characters from the daemon do not reach the terminal", async () => {
+  const root = madeUpPool(two);
+  const fake = madeUpClient(['shell "a\u001b[2Jb\u009bc"']);
+  const { message } = await switchAccountSession(fake.client, root, session, "Other", true);
+  expect(message).not.toMatch(/\p{Cc}/u);
 });
 
-it("skips archived sessions before any account RPC", async () => {
-  const p = port({ ok: true, message: "unexpected" });
-  const client = {
-    ...p.client,
-    fetchAgent: async () => ({
-      agent: {
-        id: "archived-session",
-        archivedAt: "2026-01-01T00:00:00.000Z",
-      },
-    }),
-  };
-  await expect(switchAccountSession(client, "archived", "Work")).rejects.toThrow(/archived/i);
-  expect(p.calls).toEqual([]);
+test("switches with --force and says what ended", async () => {
+  const root = madeUpPool(two);
+  const fake = madeUpClient(['shell "npm test"']);
+  const { message } = await switchAccountSession(fake.client, root, session, "Other", true);
+  expect(message).toContain('Ended by the reload: shell "npm test".');
+  expect(fake.reloads).toEqual([["agent1", { force: true }]]);
 });

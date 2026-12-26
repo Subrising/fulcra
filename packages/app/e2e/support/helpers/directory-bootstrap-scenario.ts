@@ -1,4 +1,3 @@
-import { workspaceAgentTabByTitle } from "./workspace-tabs";
 import { expect, type Page } from "@playwright/test";
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
@@ -34,8 +33,10 @@ async function createRunningMockAgent(
   return { id: agent.id, title };
 }
 
-async function openCommandCenter(page: Page): Promise<void> {
+// Agents are found through their workspace: the query names the agent, the row shows it.
+async function searchCommandCenter(page: Page, query: string): Promise<void> {
   await page.getByTestId("sidebar-search").click();
+  await page.getByTestId("command-center-input").fill(query);
 }
 
 export class DirectoryBootstrapScenario {
@@ -58,7 +59,7 @@ export class DirectoryBootstrapScenario {
       (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
     );
     await waitForWorkspaceTabsVisible(page);
-    await expect(workspaceAgentTabByTitle(page, agent.title)).toBeVisible();
+    await expect(page.getByRole("button", { name: agent.title, exact: true })).toBeVisible();
     return scenario;
   }
 
@@ -79,10 +80,10 @@ export class DirectoryBootstrapScenario {
     const workspaceLink = this.page.getByText(workspace.projectDisplayName, { exact: true });
     await expect(workspaceLink).toHaveCount(1);
     await expect(workspaceLink).toBeVisible();
-    await openCommandCenter(this.page);
+    await searchCommandCenter(this.page, agent.title);
     const agentLink = this.page
-      .getByTestId(`command-center-agent-${getServerId()}:${agent.id}`)
-      .filter({ visible: true });
+      .getByTestId("command-center-workspace-agent")
+      .getByText(agent.title, { exact: true });
     await expect(agentLink).toHaveCount(1);
     await expect(agentLink).toBeVisible();
     await this.page.keyboard.press("Escape");
@@ -114,10 +115,10 @@ export class DirectoryBootstrapScenario {
     const workspaceLink = this.page.getByText(workspace.projectDisplayName, { exact: true });
     await expect(workspaceLink).toHaveCount(1);
     await expect(workspaceLink).toBeVisible();
-    await openCommandCenter(this.page);
+    await searchCommandCenter(this.page, agent.title);
     const agentLink = this.page
-      .getByTestId(`command-center-agent-${getServerId()}:${agent.id}`)
-      .filter({ visible: true });
+      .getByTestId("command-center-workspace-agent")
+      .getByText(agent.title, { exact: true });
     await expect(agentLink).toHaveCount(1);
     await expect(agentLink).toBeVisible();
     await agentLink.click();
@@ -126,7 +127,7 @@ export class DirectoryBootstrapScenario {
         `/workspace/${workspace.workspaceId}/agent/${agent.id}|/workspace/${workspace.workspaceId}`,
       ),
     );
-    await expect(workspaceAgentTabByTitle(this.page, agent.title)).toHaveAttribute(
+    await expect(this.page.getByRole("button", { name: agent.title, exact: true })).toHaveAttribute(
       "aria-selected",
       "true",
     );

@@ -16,6 +16,22 @@ import { loadPersistedConfig } from "./persisted-config.js";
 const roots: string[] = [];
 
 describe("server config", () => {
+  test("C4 startup explains the interruption and requires receipt checks", () => {
+    const cfg = resolveReloadableConfig({ version: 1 }, { env: {} });
+    expect(cfg.resumePrompt).toMatch(/restart/i);
+    expect(cfg.resumePrompt).toMatch(/receipt/i);
+  });
+  test("audit 07 load the old injection restrictions on startup", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "label-config-"));
+    roots.push(root);
+    const injectLabels = { "fulcra.mcp": "on", team: "design" };
+    await writeFile(
+      path.join(root, "config.json"),
+      JSON.stringify({ daemon: { mcp: { injectLabels } } }),
+    );
+    const loaded = loadConfig(root);
+    expect(loaded.mcpInjectLabels).toEqual(injectLabels);
+  });
   afterEach(async () => {
     await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   });
@@ -41,7 +57,7 @@ describe("server config", () => {
   });
 
   test.each([undefined, false, true])(
-    "restart recovery requires explicit opt-in (%s)",
+    "C4 restart recovery defaults on with explicit override (%s)",
     async (enabled) => {
       const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-recovery-"));
       roots.push(paseoHome);
@@ -53,7 +69,7 @@ describe("server config", () => {
         }),
       );
       const config = loadConfig(paseoHome, { env: {} });
-      expect(config.resumeOnStartup).toBe(enabled === true);
+      expect(config.resumeOnStartup).toBe(enabled !== false);
       expect(config.resumePrompt).toBe("Continue exactly.\n");
     },
   );
@@ -71,94 +87,15 @@ describe("server config", () => {
     expect(standaloneConfig.desktopManaged).toBe(false);
   });
 
-  test("MCP injection labels default to empty and load from persisted configuration", async () => {
-    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-labels-"));
-    roots.push(paseoHome);
-    expect(loadConfig(paseoHome, { env: {} }).mcpInjectLabels).toEqual({});
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({
-        daemon: {
-          mcp: { enabled: true, injectIntoAgents: true, injectLabels: { "fulcra.mcp": "on" } },
-        },
-      }),
-    );
-    expect(loadConfig(paseoHome, { env: {} }).mcpInjectLabels).toEqual({ "fulcra.mcp": "on" });
-    expect(
-      resolveConfigFromPersisted(paseoHome, loadPersistedConfig(paseoHome), { env: {} })
-        .mcpInjectLabels,
-    ).toEqual({ "fulcra.mcp": "on" });
-  });
-
-  test("idle sleep defaults to 20 minutes, is read from the file, and 0 turns it off", async () => {
-    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-idle-sleep-config-"));
-    roots.push(paseoHome);
-    expect(loadConfig(paseoHome, { env: {} }).idleSleepMinutes).toBe(20);
-    expect(loadConfig(paseoHome, { env: {} }).idleSleepProviders).toEqual(["claude"]);
-    // The default is code only: loading must not write the key, because older readers reject unknown keys.
-    expect(loadPersistedConfig(paseoHome).daemon?.idleSleepMinutes).toBeUndefined();
-    expect(loadPersistedConfig(paseoHome).daemon?.idleSleepProviders).toBeUndefined();
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({ daemon: { idleSleepMinutes: 0 } }),
-    );
-    expect(loadConfig(paseoHome, { env: {} }).idleSleepMinutes).toBe(0);
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({ daemon: { idleSleepMinutes: 45 } }),
-    );
-    expect(loadConfig(paseoHome, { env: {} }).idleSleepMinutes).toBe(45);
-  });
-
-  test("loads the independent idle-lead nudge setting", async () => {
-    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-nudge-config-"));
-    roots.push(paseoHome);
-    expect(loadConfig(paseoHome, { env: {} }).idleLeadNudge).toBeUndefined();
-    expect(loadConfig(paseoHome, { env: {} }).idleLeadNudgeSkipOwners).toEqual([]);
-    expect(loadConfig(paseoHome, { env: {} }).idleLeadNudgeMinIntervalMinutes).toBe(60);
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({
-        daemon: {
-          idleLeadNudge: false,
-          reportUpOnTurnEnd: true,
-          idleLeadNudgeSkipOwners: ["Owner A"],
-          idleLeadNudgeMinIntervalMinutes: 15,
-        },
-      }),
-    );
-    const config = loadConfig(paseoHome, { env: {} });
-    expect(config.idleLeadNudge).toBe(false);
-    expect(config.idleLeadNudgeSkipOwners).toEqual(["Owner A"]);
-    expect(config.idleLeadNudgeMinIntervalMinutes).toBe(15);
-    expect(config.reportUpOnTurnEnd).toBe(true);
-    expect(
-      resolveConfigFromPersisted(paseoHome, loadPersistedConfig(paseoHome), { env: {} })
-        .idleLeadNudge,
-    ).toBe(false);
-  });
-
-  test("native finish notice setting defaults off and reads an explicit true", async () => {
-    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-native-finish-config-"));
-    roots.push(paseoHome);
-    expect(loadConfig(paseoHome, { env: {} }).nativeFinishNotices).toBe(false);
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({ daemon: { nativeFinishNotices: true } }),
-    );
-    expect(loadConfig(paseoHome, { env: {} }).nativeFinishNotices).toBe(true);
-  });
-
-  test("idle runtime cleanup defaults off and supports a host-wide opt-in", async () => {
-    // FU-657 row 12: Fulcra keeps agent-idle-sleep; the upstream 60-minute release stays opt-in.
+  test("idle runtime cleanup defaults on and supports a host-wide opt-out", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-idle-cleanup-"));
     roots.push(paseoHome);
-    expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(false);
+    expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(true);
     await writeFile(
       path.join(paseoHome, "config.json"),
-      JSON.stringify({ agents: { idleRuntimeCleanup: true } }),
+      JSON.stringify({ agents: { idleRuntimeCleanup: false } }),
     );
-    expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(true);
+    expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(false);
   });
 
   test("loads the provider catalog refresh timeout", async () => {
@@ -199,7 +136,7 @@ describe("server config", () => {
       env: {
         PASEO_LISTEN: "127.0.0.1:7000",
         PASEO_PASSWORD: "secret",
-        PASEO_RELAY_ENDPOINT: "127.0.0.1:8787",
+        PASEO_RELAY_ENDPOINT: "relay.example.test:443",
         PASEO_TRUSTED_PROXIES: "true",
         PASEO_WEB_UI_ENABLED: "true",
         PASEO_LOG_FILE_PATH: "custom.log",
@@ -219,8 +156,6 @@ describe("server config", () => {
       "log.file.path",
     ]);
     expect(config.listen).toBe("127.0.0.1:7000");
-    expect(config.relayEndpoint).toBe("127.0.0.1:8787");
-    expect(config.relayUseTls).toBe(false);
     expect(config.trustedProxies).toBe(true);
     expect(config.log?.file?.path).toBe("custom.log");
     expect(config.voiceLlmProvider).toBe("codex");
@@ -354,19 +289,5 @@ test("loads private plugin registry settings through the configuration boundary"
     expect(config.pluginRegistries).toEqual(pluginRegistries);
   } finally {
     await rm(home, { recursive: true, force: true });
-  }
-});
-
-test("loads optional receipt retention from daemon config", async () => {
-  const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-receipt-config-"));
-  try {
-    expect(loadConfig(paseoHome, { env: {} }).receiptRetentionMs).toBeUndefined();
-    await writeFile(
-      path.join(paseoHome, "config.json"),
-      JSON.stringify({ daemon: { receiptRetentionMs: 172800000 } }),
-    );
-    expect(loadConfig(paseoHome, { env: {} }).receiptRetentionMs).toBe(172800000);
-  } finally {
-    await rm(paseoHome, { recursive: true, force: true });
   }
 });

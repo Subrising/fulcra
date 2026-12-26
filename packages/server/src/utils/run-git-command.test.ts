@@ -1,5 +1,3 @@
-import pino from "pino";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,11 +12,11 @@ interface FakeSpawnBehavior {
   spawnError?: Error;
   stderrData?: Buffer | string;
   stdoutData?: Buffer | string;
+  stdoutDelayMs?: number;
 }
 
 interface FakeSpawnController {
   activeCount: number;
-  nextPid: number;
   peakActiveCount: number;
   processes: FakeChildProcess[];
   queue: FakeSpawnBehavior[];
@@ -27,7 +25,6 @@ interface FakeSpawnController {
 
 const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
   activeCount: 0,
-  nextPid: 1000,
   peakActiveCount: 0,
   processes: [],
   queue: [],
@@ -37,7 +34,6 @@ const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
     }
 
     this.activeCount = 0;
-    this.nextPid = 1000;
     this.peakActiveCount = 0;
     this.processes = [];
     this.queue = [];
@@ -45,9 +41,11 @@ const fakeSpawnController = vi.hoisted<FakeSpawnController>(() => ({
 }));
 
 class FakeChildProcess extends EventEmitter {
-  public readonly pid: number;
+  public readonly pid = undefined;
   public readonly stderr = new EventEmitter();
   public readonly stdout = new EventEmitter();
+  public exitCode: number | null = null;
+  public signalCode: NodeJS.Signals | null = null;
   public killed = false;
   public killSignals: NodeJS.Signals[] = [];
   public closed = false;
@@ -59,8 +57,6 @@ class FakeChildProcess extends EventEmitter {
   public constructor(behavior: FakeSpawnBehavior) {
     super();
     this.behavior = behavior;
-    this.pid = fakeSpawnController.nextPid;
-    fakeSpawnController.nextPid += 1;
 
     fakeSpawnController.activeCount += 1;
     fakeSpawnController.peakActiveCount = Math.max(
@@ -96,10 +92,6 @@ class FakeChildProcess extends EventEmitter {
     return true;
   }
 
-  public complete(): void {
-    this.finishClose({ exitCode: 0, signal: null });
-  }
-
   public dispose(): void {
     this.clearTimers();
     if (!this.exited) {
@@ -115,7 +107,7 @@ class FakeChildProcess extends EventEmitter {
       this.schedule(() => {
         if (this.closed) return;
         this.stdout.emit("data", stdoutData);
-      }, 0);
+      }, this.behavior.stdoutDelayMs ?? 0);
     }
 
     const stderrData = this.behavior.stderrData;
@@ -177,6 +169,8 @@ class FakeChildProcess extends EventEmitter {
     if (this.exited) return;
 
     this.exited = true;
+    this.exitCode = exitCode;
+    this.signalCode = signal;
     fakeSpawnController.activeCount -= 1;
     this.emit("exit", exitCode, signal);
   }
@@ -229,23 +223,6 @@ async function loadRunGitCommand(concurrency: number) {
   return import("./run-git-command.js");
 }
 
-const killControl = vi.hoisted(() => ({ fail: false }));
-
-vi.mock("@getpaseo/plugin/server/git", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@getpaseo/plugin/server/git")>();
-  const childProcess = await import("node:child_process");
-  return {
-    ...actual,
-    // Runner tests own fake lifecycles. Never install real SDK timers around fake PIDs.
-    spawnGitProcess: (args: string[], options: import("node:child_process").SpawnOptions) =>
-      childProcess.spawn("git", args, options),
-    terminateGitProcess: async (child: { kill: (signal: string) => void }) => {
-      if (killControl.fail) throw new Error("kill failed");
-      child.kill("SIGKILL");
-    },
-  };
-});
-
 describe("runGitCommand", () => {
   beforeEach(() => {
     fakeSpawnController.reset();
@@ -255,62 +232,6 @@ describe("runGitCommand", () => {
     fakeSpawnController.reset();
     vi.resetModules();
     vi.unstubAllEnvs();
-  });
-
-  it("refuses a revoked pre-spawn guard after held scheduler admission without spawning", async () => {
-    const { runGitCommand, startGitCommandMetrics, stopGitCommandMetrics } =
-      await loadRunGitCommand(1);
-    startGitCommandMetrics();
-    enqueueSpawnBehaviors({ delayMs: 5_000 });
-    const blocker = runGitCommand(["status"], { cwd: process.cwd() });
-    await vi.waitFor(() => expect(fakeSpawnController.processes).toHaveLength(1));
-    let admitted = true;
-    const beforeSpawn = vi.fn(() => {
-      if (!admitted) throw new Error("Original authority revoked");
-    });
-    const selected = runGitCommand(["stash", "apply", "a".repeat(40)], {
-      cwd: process.cwd(),
-      beforeSpawn,
-    });
-    const refusal = expect(selected).rejects.toThrow("Original authority revoked");
-    expect(beforeSpawn).not.toHaveBeenCalled();
-    admitted = false;
-    fakeSpawnController.processes[0]!.complete();
-    await blocker;
-    await refusal;
-    expect(beforeSpawn).toHaveBeenCalledTimes(1);
-    expect(fakeSpawnController.processes).toHaveLength(1);
-    // A refused start must release the scheduler slot and settle failed accounting.
-    await runGitCommand(["status"], { cwd: process.cwd() });
-    expect(fakeSpawnController.processes).toHaveLength(2);
-    expect(stopGitCommandMetrics()).toMatchObject({
-      submitted: 3,
-      started: 3,
-      completed: 3,
-      active: 0,
-      pending: 0,
-      failed: 1,
-    });
-  });
-
-  it("runs a valid pre-spawn guard once after held scheduler admission", async () => {
-    const { runGitCommand } = await loadRunGitCommand(1);
-    enqueueSpawnBehaviors({ delayMs: 5_000 });
-    const blocker = runGitCommand(["status"], { cwd: process.cwd() });
-    await vi.waitFor(() => expect(fakeSpawnController.processes).toHaveLength(1));
-    const beforeSpawn = vi.fn(() => {
-      expect(fakeSpawnController.processes).toHaveLength(1);
-    });
-    const selected = runGitCommand(["stash", "apply", "b".repeat(40)], {
-      cwd: process.cwd(),
-      beforeSpawn,
-    });
-    expect(beforeSpawn).not.toHaveBeenCalled();
-    fakeSpawnController.processes[0]!.complete();
-    await blocker;
-    await expect(selected).resolves.toMatchObject({ exitCode: 0 });
-    expect(beforeSpawn).toHaveBeenCalledTimes(1);
-    expect(fakeSpawnController.processes).toHaveLength(2);
   });
 
   it("throttles concurrent git commands to the configured limit", async () => {
@@ -328,25 +249,6 @@ describe("runGitCommand", () => {
 
     expect(fakeSpawnController.peakActiveCount).toBe(2);
     expect(fakeSpawnController.activeCount).toBe(0);
-  });
-
-  // FU-372 review: a caller deletes the old command's locks after `stopped`. A failed kill must not look like a stop.
-  it("rejects the timeout's stopped promise when the tree could not be killed", async () => {
-    const { runGitCommand, GitCommandTimeoutError } = await loadRunGitCommand(1);
-    enqueueSpawnBehaviors({ delayMs: 300 });
-    killControl.fail = true;
-    try {
-      const error = await runGitCommand(["status"], { cwd: process.cwd(), timeout: 50 }).catch(
-        (failure: unknown) => failure,
-      );
-
-      expect(error).toBeInstanceOf(GitCommandTimeoutError);
-      await expect((error as InstanceType<typeof GitCommandTimeoutError>).stopped).rejects.toThrow(
-        "kill failed",
-      );
-    } finally {
-      killControl.fail = false;
-    }
   });
 
   it("kills timed out processes and releases the limiter slot", async () => {
@@ -541,6 +443,35 @@ describe("runGitCommand", () => {
     expect(fakeSpawnController.processes[0]?.killSignals).toEqual(["SIGKILL"]);
   });
 
+  it("keeps truncated output when cleanup finishes after the deadline and pipes already closed", async () => {
+    const { createRunGitCommand } = await loadRunGitCommand(1);
+    enqueueSpawnBehaviors({ delayMs: 5000, stdoutData: "too much" });
+    const run = createRunGitCommand("test", {
+      terminate: async (child) => {
+        child.kill("SIGKILL");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return "killed";
+      },
+    });
+    await expect(
+      run(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+    ).resolves.toMatchObject({ truncated: true, stdout: "t" });
+  });
+
+  it("times out if a descendant holds stdout open after the launcher exits", async () => {
+    const { runGitCommand } = await loadRunGitCommand(1);
+    enqueueSpawnBehaviors({
+      exitDelayMs: 0,
+      closeDelayMs: 5000,
+      stdoutDelayMs: 20,
+      stdoutData: "too much",
+    });
+
+    await expect(
+      runGitCommand(["status"], { cwd: process.cwd(), timeout: 100, maxOutputBytes: 1 }),
+    ).rejects.toThrow("Git command timed out after 100ms");
+  });
+
   it("rejects process errors and frees the limiter for the next command", async () => {
     const { runGitCommand } = await loadRunGitCommand(1);
 
@@ -608,8 +539,7 @@ describe("runGitCommand", () => {
         timeout: 30_000,
         maxOutputBytes: 20 * 1024 * 1024,
         acceptExitCodes: [0, 1],
-        envOverlayKeys:
-          process.platform === "win32" ? ["GIT_OPTIONAL_LOCKS"] : ["GIT_OPTIONAL_LOCKS", "PATH"],
+        envOverlayKeys: ["GIT_OPTIONAL_LOCKS"],
       }),
       "Spawning git command",
     );
@@ -755,56 +685,5 @@ describe("runGitCommand", () => {
       expect.objectContaining({ exitCode: 0, stdout: "third", truncated: false }),
       expect.objectContaining({ exitCode: 0, stdout: "fourth", truncated: false }),
     ]);
-  });
-});
-
-describe("Git queue wait warnings", () => {
-  afterEach(() => {
-    fakeSpawnController.reset();
-    vi.useRealTimers();
-    vi.resetModules();
-    vi.unstubAllEnvs();
-  });
-
-  it("logs once at 60 seconds while queued and clears the warning when spawning starts", async () => {
-    const { runGitCommand, configureGitProcessPolicy } = await loadRunGitCommand(1);
-    const rows: Array<{
-      msg: string;
-      waitMs: number;
-      operation: string;
-      active: number;
-      pending: number;
-    }> = [];
-    const logger = pino({ level: "warn" }, { write: (line) => rows.push(JSON.parse(line)) });
-    configureGitProcessPolicy({ maxProcessesPerSecond: 1000, maxProcessConcurrency: 1 }, logger);
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-    enqueueSpawnBehaviors({ delayMs: 180_000 });
-    const blocker = runGitCommand(["status"], { cwd: process.cwd(), timeout: 180_000 });
-    const queued = runGitCommand(["rev-parse", "--show-toplevel"], { cwd: process.cwd() });
-    try {
-      await vi.advanceTimersByTimeAsync(59_999);
-      expect(rows).toEqual([]);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(rows).toEqual([
-        expect.objectContaining({
-          msg: "Git command has waited 60 seconds for a process slot",
-          operation: "rev-parse",
-          waitMs: 60_000,
-          active: 1,
-          pending: 1,
-        }),
-      ]);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(rows).toHaveLength(1);
-    } finally {
-      fakeSpawnController.processes[0]!.complete();
-      await blocker;
-      await nextTurn();
-      await vi.advanceTimersByTimeAsync(0);
-      await queued;
-      await vi.advanceTimersByTimeAsync(60_000);
-      vi.useRealTimers();
-    }
-    expect(rows).toHaveLength(1);
   });
 });

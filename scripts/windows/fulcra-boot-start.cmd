@@ -3,7 +3,7 @@ rem Fulcra boot daemon start (FU-470 option C, FU-780).
 rem The scheduled task "Fulcra Daemon At Boot" runs this as the user with S4U (no stored password):
 rem at boot, and every 5 minutes, so a daemon comes back after a Windows sign-out stopped the app daemon.
 rem It starts a daemon only when none runs. "paseo daemon start" then answers "already_running" with exit 0,
-rem and this script exits 0 and writes nothing to the log. Any other answer goes to the log.
+rem and this script exits 0. The log records only failures and the exit code.
 rem It starts nothing while one of these is fresh: newer than the last boot AND under 12 hours old. An older
 rem one is stale and is ignored, so the boot trigger always starts a daemon. The 12 h limit covers a resume
 rem from hibernate, which keeps the last boot time.
@@ -35,17 +35,9 @@ if defined HOLD exit /b 0
 set "CHECK=%RESTART%"
 if exist "%RESTART%" call :fresh
 if defined HOLD exit /b 0
-set "OUT=%TEMP%\fulcra-boot-start-%RANDOM%.out"
-call "%CLI%" daemon start --json > "%OUT%" 2>&1
+call "%CLI%" daemon start --json >nul 2>&1
 set "RC=%ERRORLEVEL%"
-findstr /c:"already_running" "%OUT%" >nul 2>&1
-if not errorlevel 1 if "%RC%"=="0" (
-  del "%OUT%" >nul 2>&1
-  exit /b 0
-)
->> "%LOG%" echo %date% %time% boot start, exit %RC%
-type "%OUT%" >> "%LOG%"
-del "%OUT%" >nul 2>&1
+if not "%RC%"=="0" >> "%LOG%" echo %date% %time% boot start, exit %RC%
 exit /b %RC%
 
 :fresh

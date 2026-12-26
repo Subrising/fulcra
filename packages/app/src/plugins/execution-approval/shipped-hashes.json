@@ -1,0 +1,12 @@
+{
+  "releases": [
+    {
+      "version": "0.22.2",
+      "esbuild": "0.25.12",
+      "plugins": {
+        "fulcra-inbox": "aab693ed15bd197cb93fd722710965d2ab832e75ac16d44ee732dfac5a5a2248",
+        "fulcra-leads": "239afffa7a0cf72d069ef5a7739df82cd473765521bec5493b7b166f2d5c453c"
+      }
+    }
+  ]
+}

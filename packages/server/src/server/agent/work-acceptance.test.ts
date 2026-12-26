@@ -1,9 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
-import { registerArchiveReportCount } from "../archive-observation.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { AgentManager } from "./agent-manager.js";
@@ -22,6 +21,7 @@ import {
 
 const logger = createTestLogger();
 const LEAD: Approver = { kind: "lead", id: "lead-1" };
+const OWNER: Approver = { kind: "owner" };
 const GOOD = { passed: true, checks: [{ command: "npm test", exitCode: 0 }], evidence: "ok 12/12" };
 const BAD = { passed: false, checks: [{ command: "npm test", exitCode: 1 }], evidence: "fail 3" };
 
@@ -32,11 +32,9 @@ afterEach(async () => {
 });
 
 function home(): string {
-  const dir = mkdtempSync(join(tmpdir(), "work-acceptance-"));
+  const dir = createTempDirSync("work-acceptance-");
   // A store write that is still in flight recreates files while the directory is removed (ENOTEMPTY).
-  cleanups.push(() =>
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
-  );
+  cleanups.push(() => removeTempDirSync(dir));
   return dir;
 }
 
@@ -79,7 +77,6 @@ async function fixture(options: { turns?: string[] } = {}) {
   const manager = new AgentManager({
     registry: storage,
     logger,
-    archiveLedgerDirectory: join(dir, "ledgers"),
     workAcceptance: store,
     clients: {
       codex: createTestAgentClient("codex", {
@@ -100,6 +97,34 @@ async function fixture(options: { turns?: string[] } = {}) {
     archiveAgentCommand({ agentManager: manager, agentStorage: storage, logger }, id);
   return { dir, storage, store, manager, spawn, archive, turns };
 }
+
+test("idle archive rechecks changes at the final write and refuses unapproved work", async () => {
+  const { manager, storage, store, spawn } = await fixture();
+  const worker = await spawn();
+  await storage.applySnapshot(worker);
+  const changed = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  await expect(manager.archiveIdleWorker(worker.id, null, changed)).rejects.toThrow(
+    /state changed/,
+  );
+  expect(changed).toHaveBeenCalledTimes(2);
+  expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+  await openFor(store, worker.id);
+  await expect(manager.archiveIdleWorker(worker.id, null, async () => true)).rejects.toThrow(
+    /passing check/,
+  );
+  expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+});
+
+test("idle archive retains the stored worker and does not cascade", async () => {
+  const { manager, storage, spawn } = await fixture();
+  const worker = await spawn();
+  const child = await spawn({ [PARENT_AGENT_ID_LABEL]: worker.id });
+  await storage.applySnapshot(worker);
+  await storage.applySnapshot(child);
+  expect(await manager.archiveIdleWorker(worker.id, null, async () => true)).toBe("archived");
+  expect((await storage.get(worker.id))?.archivedAt).toBeTruthy();
+  expect((await storage.get(child.id))?.archivedAt).toBeFalsy();
+});
 
 /** Takes an assignment through a passing check and a lead approval. */
 async function approved(store: WorkAcceptanceStore, workerId: string) {
@@ -232,6 +257,12 @@ test("design: routine work is approved by its passing check record, and a change
   await store.observeCandidate("FU-1", "sha-2");
   expect(store.get("FU-1")).toMatchObject({ state: "RUNNING", approval: undefined });
   await expect(archive(worker.id)).rejects.toThrow(/Archive refused/);
+});
+
+test("an unreadable live result never authorizes a close", async () => {
+  const store = newStore(home(), async () => null);
+  await approved(store, "worker");
+  await expect(store.assertCanClose("worker")).rejects.toMatchObject({ code: "wrong-candidate" });
 });
 
 test("design: a live result that differs from the approved result cancels approval at close time", async () => {
@@ -380,48 +411,6 @@ test("design: pending review produces no periodic model turns", async () => {
 
 // --- design test 8 -------------------------------------------------------------------------------------
 
-test("design: protected and cancelled sessions retain their existing archive guards", async () => {
-  const { store, spawn, archive, storage, manager } = await fixture();
-
-  // Protected leads still need the app, even with an approved result.
-  registerArchiveReportCount(manager, () => 0);
-  const lead = await spawn({ "fulcra.role": "orchestration" });
-  await approved(store, lead.id);
-  await expect(archive(lead.id)).rejects.toThrow(/Confirm in the app/);
-  expect((await storage.get(lead.id))?.archivedAt).toBeFalsy();
-
-  // A cancelled assignment records CANCELLED, never DONE, and the ordinary archive then runs.
-  const worker = await spawn();
-  await store.open({
-    item: "FU-2",
-    project: "fulcra",
-    workerId: worker.id,
-    leadId: LEAD.id,
-    goal: "g",
-    acceptance: [],
-    approvalClass: "milestone",
-    requestId: "r2",
-  });
-  await expect(store.cancel("FU-2", { kind: "lead", id: worker.id }, "self")).rejects.toMatchObject(
-    {
-      code: "unauthorised",
-    },
-  );
-  await store.cancel("FU-2", LEAD, "Superseded by FU-9");
-  expect(store.get("FU-2")).toMatchObject({ state: "CANCELLED" });
-  expect(store.get("FU-2")?.approval).toBeUndefined();
-  await archive(worker.id);
-  expect((await storage.get(worker.id))?.archivedAt).toBeTruthy();
-  expect(store.get("FU-2")?.state).toBe("CANCELLED");
-
-  // A session without an assignment keeps today's behaviour.
-  const plain = await spawn();
-  await archive(plain.id);
-  expect((await storage.get(plain.id))?.archivedAt).toBeTruthy();
-});
-
-// --- design test 9 -------------------------------------------------------------------------------------
-
 test("design: direct and cascading lifecycle actions cannot mark unapproved work DONE", async () => {
   const f = await fixture();
   const parent = await f.spawn();
@@ -511,7 +500,7 @@ test("a failed write leaves memory and disk unchanged", async () => {
   const store = newStore(dir);
   await openFor(store, "w1");
   // A directory where the file belongs makes the next durable write fail.
-  rmSync(join(dir, "work-acceptance"), { recursive: true, force: true });
+  removeTempDirSync(join(dir, "work-acceptance"));
   writeFileSync(join(dir, "work-acceptance"), "file in the way");
   await expect(store.submit("w1", { kind: "commit", id: "sha-1" }, GOOD)).rejects.toThrow();
   expect(store.get("FU-1")?.state).toBe("RUNNING");
@@ -521,6 +510,44 @@ test("a failed write leaves memory and disk unchanged", async () => {
 // --- FU-349 addition: stop the Stop-hook and goal loop outside the model ------------------------------
 
 const STOP = { stopHook: true, toolAction: false };
+
+test("C11 bind a final WAITING line after an update", async () => {
+  const { manager, spawn, store } = await fixture();
+  const worker = await spawn();
+  await openFor(store, worker.id);
+  const scope = { agentId: worker.id };
+  const read = vi.spyOn(manager["timeline"], "lastAssistantMessage");
+  read.mockResolvedValue("Update\nWAITING job-72\n");
+  await manager.runAgent(worker.id, "check");
+  expect(store.forWorker(worker.id)?.pendingJob).toBe("job-72");
+  read.mockResolvedValue("WAITING wrong\nStill working");
+  await manager.runAgent(scope.agentId, "check again");
+  expect(store.forWorker(worker.id)?.pendingJob).toBe("job-72");
+  read.mockRestore();
+});
+test("audit 05 bind the worker WAITING line to its own repeat guard", async () => {
+  const { manager, spawn, store } = await fixture();
+  const worker = await spawn();
+  await openFor(store, worker.id, { turnLimit: 10 });
+  await manager.runAgent(worker.id, "respond with exactly: WAITING queued-123");
+  expect(await manager.getLastAssistantMessage(worker.id)).toBe("WAITING queued-123");
+  expect(store.forWorker(worker.id)?.pendingJob).toBe("queued-123");
+  for (let i = 0; i < 3; i++)
+    await manager.runAgent(worker.id, "Stop hook feedback: still running");
+  expect(store.forWorker(worker.id)?.waitingFor?.jobId).toBe("queued-123");
+});
+
+test("audit 05 three real Stop repeats block a fourth turn until verified release", async () => {
+  const { manager, spawn, store, turns } = await fixture();
+  const worker = await spawn();
+  await openFor(store, worker.id);
+  store.declareJob(worker.id, "previous-job");
+  for (let i = 0; i < 3; i++)
+    await manager.runAgent(worker.id, "Stop hook feedback: still running");
+  expect(store.forWorker(worker.id)?.state).toBe("WAITING");
+  await expect(manager.runAgent(worker.id, "continue")).rejects.toThrow(/WAITING/);
+  expect(turns).toHaveLength(3);
+});
 
 test("loop guard: 3 no-tool Stop-hook repeats set WAITING with the job id and start no turns", async () => {
   const store = newStore(home());
@@ -542,6 +569,30 @@ test("loop guard: 3 no-tool Stop-hook repeats set WAITING with the job id and st
   await expect(store.assertCanClose("w1")).rejects.toMatchObject({ code: "unverified" });
 });
 
+test("audit 05 a restored wait stays blocked without a matching completion event", async () => {
+  const dir = home();
+  const before = newStore(dir);
+  await openFor(before, "w1");
+  before.declareJob("w1", "pending");
+  for (let i = 0; i < 3; i++) before.recordStopRepeat("w1", STOP);
+  // Wait behind the asynchronous writes with the same idempotent assignment request.
+  expect((await openFor(before, "w1")).state).toBe("WAITING");
+  const restored = newStore(dir);
+  expect(() => restored.assertTurnAllowed("w1")).toThrow(/WAITING/);
+  const input = {
+    item: "FU-1",
+    workerId: "w1",
+    jobId: "pending",
+    since: restored.get("FU-1")!.waitingFor!.since,
+    receipt: { item: "FU-1", workerId: "w1", jobId: "pending", reference: "proof" },
+  };
+  await expect(restored.releaseWait({ ...input, jobId: "unrelated" }, LEAD)).rejects.toThrow();
+  expect((await restored.releaseWait(input, LEAD)).state).toBe("RUNNING");
+  await expect(restored.releaseWait(input, LEAD)).rejects.toThrow();
+  expect((await openFor(restored, "w1")).state).toBe("RUNNING");
+  await expect(restored.assertCanClose("w1")).rejects.toMatchObject({ code: "unverified" });
+});
+
 test("loop guard: without a declared job the id is recorded as unknown", async () => {
   const store = newStore(home());
   await openFor(store, "w1");
@@ -554,10 +605,17 @@ test("loop guard: the job completion event resumes the worker once and the count
   await openFor(store, "w1");
   store.declareJob("w1", "job-7");
   for (let i = 0; i < 3; i += 1) store.recordStopRepeat("w1", STOP);
-  expect(store.resumeFromJob("other-job")).toEqual([]);
+  const completion = {
+    item: "FU-1",
+    workerId: "w1",
+    jobId: "job-7",
+    since: store.get("FU-1")!.waitingFor!.since,
+    receipt: { item: "FU-1", workerId: "w1", jobId: "job-7", reference: "checked receipt" },
+  };
+  await expect(store.releaseWait({ ...completion, jobId: "other-job" }, LEAD)).rejects.toThrow();
   expect(store.get("FU-1")?.state).toBe("WAITING");
-  expect(store.resumeFromJob("job-7")).toEqual(["FU-1"]);
-  expect(store.resumeFromJob("job-7")).toEqual([]); // a repeated event changes nothing
+  await store.releaseWait(completion, LEAD);
+  await expect(store.releaseWait(completion, LEAD)).rejects.toThrow();
   expect(store.get("FU-1")).toMatchObject({ state: "RUNNING", waitingFor: undefined });
   expect(() => store.assertTurnAllowed("w1")).not.toThrow();
 
@@ -659,15 +717,15 @@ test("M2: a worker at its turn limit can be rejected by the lead and gets a fres
   expect(store.recordTurn("w1")).toMatchObject({ code: "turn-limit" });
   await store.raiseTurnLimit("FU-1", LEAD, 5);
   expect(store.recordTurn("w1")).toBeUndefined();
-  // A WAITING worker can be rejected too: it returns to RUNNING and the wait is cleared.
+  // Rejection cannot bypass a job receipt.
   const waiting = newStore(home());
   await openFor(waiting, "w1");
   waiting.declareJob("w1", "job-1");
   for (let i = 0; i < 3; i += 1)
     waiting.recordStopRepeat("w1", { stopHook: true, toolAction: false });
   expect(waiting.get("FU-1")?.state).toBe("WAITING");
-  await waiting.reject("FU-1", LEAD, "Report instead");
-  expect(waiting.get("FU-1")).toMatchObject({ state: "RUNNING", waitingFor: undefined });
+  await expect(waiting.reject("FU-1", LEAD, "Report instead")).rejects.toThrow(/wait/i);
+  expect(waiting.get("FU-1")?.state).toBe("WAITING");
 });
 
 test("M4: a routine result is approved only from a real check record, not a bare claim", async () => {
@@ -690,49 +748,6 @@ test("M4: a routine result is approved only from a real check record, not a bare
   expect(real.assignment.approval?.approver.kind).toBe("check");
 });
 
-test("B1: idle cleanup refuses unapproved work and leaves the session live", async () => {
-  const dir = home();
-  const storage = new AgentStorage(join(dir, "agents"), logger);
-  await storage.initialize();
-  const store = newStore(dir);
-  const manager = new AgentManager({
-    registry: storage,
-    logger,
-    archiveLedgerDirectory: join(dir, "ledgers"),
-    workAcceptance: store,
-    clients: { codex: createTestAgentClient("codex") },
-  });
-  cleanups.push(async () => {
-    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id).catch(() => {});
-    await manager.flush();
-  });
-  const worker = await manager.createAgent(
-    { provider: "codex", model: "fixture-model", cwd: dir },
-    undefined,
-    { workspaceId: undefined, labels: { owner: "orca-control" } },
-  );
-  await openFor(store, worker.id);
-  const sequence = manager.trustedPlugins.sequence(worker.id);
-  const request = (archive: boolean) => ({
-    agentId: worker.id,
-    runtimeInstanceId: worker.instanceId,
-    updatedAt: worker.updatedAt.toISOString(),
-    lastUserMessageAt: worker.lastUserMessageAt?.toISOString() ?? null,
-    boot: sequence.boot,
-    humanAt: sequence.humanAt,
-    archive,
-  });
-  await expect(manager.cleanupIdleAgent(request(true))).rejects.toThrow(/Archive refused/);
-  await expect(manager.cleanupIdleAgent(request(false))).rejects.toThrow(/Archive refused/);
-  expect(manager.getAgent(worker.id)).toBeTruthy();
-  expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
-  expect(store.get("FU-1")?.state).toBe("RUNNING");
-});
-
-// --- FU-349 review round 2 -----------------------------------------------------------------------------
-
-const OWNER: Approver = { kind: "owner" };
-
 test("an owner cancel or raise is recorded in the same write as the change, and a failed write keeps neither", async () => {
   const dir = home();
   const file = join(dir, "work-acceptance", "assignments.json");
@@ -747,7 +762,7 @@ test("an owner cancel or raise is recorded in the same write as the change, and 
   ]);
 
   // A write that fails changes neither the state nor the override log.
-  rmSync(join(dir, "work-acceptance"), { recursive: true, force: true });
+  removeTempDirSync(join(dir, "work-acceptance"));
   writeFileSync(join(dir, "work-acceptance"), "file in the way");
   await expect(store.cancel("FU-1", OWNER, "Lead is gone")).rejects.toThrow();
   expect(store.get("FU-1")?.state).toBe("RUNNING");

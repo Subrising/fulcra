@@ -1,227 +1,200 @@
+import path from "node:path";
 import { Command } from "commander";
-import { z } from "zod";
+import {
+  accountStatus,
+  publicAccountText,
+  readAccountsAsync,
+  sessionAccounts,
+  switchSession,
+} from "@getpaseo/server/fulcra-accounts";
 import { connectToDaemon } from "../utils/client.js";
+import { terminalSafe } from "../utils/terminal-text.js";
+import { selectDaemonTarget } from "../utils/daemon-target.js";
+import { resolveAgentEntry } from "../utils/agent-directory.js";
 import { addJsonAndDaemonHostOptions } from "../utils/command-options.js";
 import { withOutput, type CommandOptions, type OutputSchema } from "../output/index.js";
-import { controllerPluginIdFromTrustedReports } from "@getpaseo/protocol/bundled-controller";
 
-const account = z.object({
-  id: z.string(),
-  name: z.string(),
-  provider: z.string().optional(),
-  status: z.object({
-    state: z.string(),
-    until: z.string().optional(),
-    reason: z.string().optional(),
-    source: z.string().optional(),
-  }),
-  isDefault: z.boolean().optional(),
-});
-const listing = z.object({ accounts: z.array(account) });
-const reply = z.object({ ok: z.boolean(), message: z.string().nullable() });
-type Account = z.infer<typeof account>;
-export interface AccountClient {
-  invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown>;
-  fetchAgent(options: {
-    agentId: string;
-  }): Promise<{ agent: { id: string; archivedAt?: string | null } } | null>;
-  getPluginCatalog?(): Promise<{
-    trustedPlugins?: readonly { id: string; contract?: "1.1"; hooks: readonly string[] }[];
-  }>;
+/** One row of `account ls`, with the field names of 0.2.48: scripts read them. */
+export interface AccountRow {
+  id: string;
+  name: string;
+  provider?: string;
+  status: { state: string; until?: string; reason?: string; source?: string };
+  isDefault?: boolean;
 }
 
-/** The host's configured bundled controller; the legacy ID when the catalog can't say. */
-async function controllerId(client: AccountClient): Promise<string> {
-  const catalog = await client.getPluginCatalog?.().catch(() => undefined);
-  return controllerPluginIdFromTrustedReports(catalog?.trustedPlugins);
+function localHome(command: Command) {
+  const selected = selectDaemonTarget(command.optsWithGlobals(), process.env, true);
+  if (selected.kind !== "instance") throw new Error("Select a local home");
+  return { selected, root: path.join(selected.home, "command-centre") };
 }
-interface AccountOptions extends CommandOptions {
-  agent?: string;
-}
-
-export async function listAccounts(client: AccountClient, agentId?: string): Promise<Account[]> {
-  if (!agentId) {
-    const plugin = await controllerId(client);
-    return listing.parse(await client.invokePluginRpc(plugin, "organization.accounts", {}))
-      .accounts;
-  }
-  const id = await resolveAgent(client, agentId);
-  const result = await client.invokePluginRpc(
-    await controllerId(client),
-    "organization.accounts.session",
-    {
-      agentId: id,
-    },
-  );
-  return listing.parse(result).accounts;
-}
-
-async function resolveAgent(client: AccountClient, agentId: string): Promise<string> {
-  const result = await client.fetchAgent({ agentId });
-  if (!result) throw new Error(`Session not found: ${agentId}`);
-  return result.agent.id;
-}
-
-export async function switchAccountSession(
-  client: AccountClient,
-  agentId: string,
-  name: string,
-): Promise<string> {
-  const accountName = name.trim();
-  if (!accountName || accountName.length > 80)
-    throw new Error("Name an account (1 to 80 characters).");
-  const session = await client.fetchAgent({ agentId });
-  if (!session) throw new Error(`Session not found: ${agentId}`);
-  if (session.agent.archivedAt) throw new Error(`Session is archived: ${agentId}`);
-  const id = session.agent.id;
-  const result = reply.parse(
-    await client.invokePluginRpc(await controllerId(client), "organization.accounts.switch", {
-      agentId: id,
-      account: accountName,
-    }),
-  );
-  if (!result.ok) throw new Error(result.message ?? "The account could not be switched.");
-  return result.message ?? "Switched account.";
-}
-
-export async function revokeAccount(client: AccountClient, name: string): Promise<string> {
-  const wanted = name.trim().toLowerCase();
-  const found = (await listAccounts(client)).find(
-    (a) => a.id.toLowerCase() === wanted || a.name.toLowerCase() === wanted,
-  );
-  if (!wanted || !found) throw new Error("No such account");
-  const result = reply.parse(
-    await client.invokePluginRpc(await controllerId(client), "organization.accounts.update", {
-      id: found.id,
-      revoke: true,
-    }),
-  );
-  if (!result.ok) throw new Error(result.message ?? "The key could not be revoked");
-  return result.message ?? "Revoked locally.";
-}
-
-/** The environment name the host's account hook reads to pin a launch to one pooled account (FU-59). */
-export const ACCOUNT_REQUEST_ENV = "FULCRA_ACCOUNT_REQUEST";
 
 /**
- * Checks a named account for `fulcra run --account`: it must exist for the provider and be usable now. Returns the
- * account's name, which the host's launch hook pins the new session to. Errors name the account and the reason.
+ * Checks a named account for `fulcra run --account` with the daemon that runs the session. Returns the
+ * account's name; the errors are those of 0.2.48.
  */
 export async function resolveRunAccount(
-  client: AccountClient,
-  name: string,
+  client: {
+    checkRunAccount(
+      provider: string,
+      account: string,
+    ): Promise<{ name: string | null; error: { code: string; message: string } | null }>;
+  },
+  account: string,
   provider: string,
 ): Promise<string> {
-  const wanted = name.trim().toLowerCase();
-  if (!wanted) throw { code: "INVALID_ACCOUNT", message: "--account needs an account name" };
-  const found = (await listAccounts(client)).find(
-    (a) =>
-      (a.provider === undefined || a.provider === provider) &&
-      (a.name.toLowerCase() === wanted || a.id.toLowerCase() === wanted),
-  );
-  if (!found)
-    throw {
-      code: "ACCOUNT_NOT_FOUND",
-      message: `No ${provider} account is named "${name.trim()}"`,
-    };
-  if (found.status.state !== "ok") {
-    const until = (found.status as { until?: string }).until;
-    const reason = (found.status as { reason?: string }).reason;
-    throw {
-      code: found.status.state === "limited" ? "ACCOUNT_LIMITED" : "ACCOUNT_UNAVAILABLE",
-      message: `Account "${found.name}" cannot be used now (${found.status.state}${until ? ` until ${until}` : ""}${reason ? `: ${reason}` : ""})`,
-    };
-  }
-  return found.name;
+  const checked = await client.checkRunAccount(provider, account);
+  if (checked.name !== null) return checked.name;
+  throw checked.error ?? { code: "ACCOUNT_UNAVAILABLE", message: "The account cannot be used" };
 }
 
-/** FU-898: the table says plainly that a refused account cannot be used. JSON output keeps the state "revoked". */
-export function statusLabel(status: { state: string }): string {
+export async function listAccounts(root: string, agentId?: string): Promise<AccountRow[]> {
+  const state = await readAccountsAsync(root);
+  const provider = agentId ? state.assignments[agentId]?.provider : undefined;
+  const rows: AccountRow[] =
+    agentId && provider
+      ? sessionAccounts(state, agentId, provider).accounts.map((entry) =>
+          Object.assign(entry, { provider }),
+        )
+      : state.accounts.map((entry) => ({
+          id: entry.id,
+          name: entry.name,
+          provider: entry.provider,
+          status: accountStatus(entry),
+          isDefault: state.defaults?.[entry.provider] === entry.id,
+        }));
+  for (const row of rows) {
+    row.name = shownText(row.name, "Unnamed");
+    // The reason is text from a provider: it must not reach the terminal as it came.
+    const { reason } = row.status;
+    if (reason !== undefined)
+      row.status = { ...row.status, reason: shownText(reason, "Not usable") };
+  }
+  return rows;
+}
+
+/** Without secrets and without control characters, the C1 range included. */
+function shownText(value: string, fallback: string): string {
+  return publicAccountText(value.replace(/[\u0080-\u009f]/g, " "), fallback);
+}
+
+/** The table says plainly that a refused account cannot be used. JSON output keeps "revoked". */
+function statusLabel(status: AccountRow["status"]): string {
   return status.state === "revoked" ? "not usable" : status.state;
 }
 
-export function statusReason(status: { state: string; until?: string; reason?: string }): string {
+function statusReason(status: AccountRow["status"]): string {
   if (status.state === "revoked") return status.reason || "token revoked or invalid";
   if (status.state === "limited") return `limit until ${status.until ?? "unknown"}`;
   return "";
 }
 
-const schema: OutputSchema<Account> = {
+const listSchema: OutputSchema<AccountRow> = {
   idField: "id",
   columns: [
     { header: "ACCOUNT", field: "name" },
     { header: "PROVIDER", field: (row) => row.provider ?? "" },
     { header: "STATUS", field: (row) => statusLabel(row.status) },
     { header: "SOURCE", field: (row) => row.status.source ?? "" },
-    // Why an account is down: the CLI's own line for a revoked token, or the reset time of a usage limit.
     { header: "REASON", field: (row) => statusReason(row.status) },
   ],
 };
 
-export function createAccountCommand(): Command {
-  const cmd = new Command("account").description(
-    "List pooled accounts or switch one session with its history",
-  );
+interface AccountOptions extends CommandOptions {
+  agent?: string;
+  force?: boolean;
+}
+
+interface SwitchClient {
+  checkAgentReload(agentId: string): Promise<string[]>;
+  refreshAgent(
+    agentId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ): Promise<unknown>;
+}
+
+export async function switchAccountSession(
+  client: SwitchClient,
+  root: string,
+  session: { id: string; provider: string },
+  account: string,
+  force: boolean,
+) {
+  // FU-496: the switch restarts the session's process. Ask first, so a refusal changes nothing.
+  const work = (await client.checkAgentReload(session.id)).map(terminalSafe);
+  if (work.length > 0 && !force) {
+    throw new Error(
+      `This session has background work that a switch ends: ${work.join(", ")}. Wait until it ends, stop it, or use --force.`,
+    );
+  }
+  const result = await switchSession(root, {
+    sessionId: session.id,
+    provider: session.provider,
+    account,
+  });
+  if (!result.ok) throw new Error(result.message ?? "The account could not be switched.");
+  let message = result.message ?? "Switched account.";
+  if (result.moved === "switch") {
+    try {
+      await client.refreshAgent(session.id, undefined, force ? { force } : {});
+    } catch (error) {
+      throw new Error(
+        "Assignment saved. Session reload failed. Check the session before sending.",
+        {
+          cause: error,
+        },
+      );
+    }
+    if (work.length > 0) message += ` Ended by the reload: ${work.join(", ")}.`;
+  }
+  return { agentId: session.id, message };
+}
+
+async function switchAccount(command: Command, account: string, agent: string, force: boolean) {
+  const { selected, root } = localHome(command);
+  const client = await connectToDaemon({ target: selected });
+  try {
+    const record = await resolveAgentEntry(client, agent);
+    if (!record || record.archivedAt) throw new Error("Select an open session");
+    if (record.status === "running" || record.status === "initializing") {
+      throw new Error("Wait for the current turn before switching accounts");
+    }
+    return await switchAccountSession(client, root, record, account, force);
+  } finally {
+    await client.close();
+  }
+}
+
+export function createAccountCommand() {
+  const cmd = new Command("account").description("Manage local Fulcra pool accounts");
   addJsonAndDaemonHostOptions(
     cmd.command("ls").alias("list").option("--agent <id>", "List accounts for this session"),
   ).action(
-    withOutput<Account, []>(async (options: AccountOptions, _command: Command) => {
-      const client = await connectToDaemon({ target: options.daemonTarget });
-      try {
-        return { type: "list" as const, data: await listAccounts(client, options.agent), schema };
-      } finally {
-        await client.close().catch(() => {});
-      }
-    }),
+    withOutput<AccountRow, []>(async (options: AccountOptions, command: Command) => ({
+      type: "list" as const,
+      data: await listAccounts(localHome(command).root, options.agent),
+      schema: listSchema,
+    })),
   );
   addJsonAndDaemonHostOptions(
     cmd
       .command("use")
       .argument("<name>", "Account name or ID")
-      .requiredOption("--agent <id>", "Session to switch to this account"),
+      .requiredOption("--agent <id>", "Session to switch to this account")
+      .option("--force", "Switch also when it ends background work of the session"),
   ).action(
-    withOutput(async (name: string, options: AccountOptions, _command: Command) => {
-      const client = await connectToDaemon({ target: options.daemonTarget });
-      try {
-        const message = await switchAccountSession(client, options.agent!, name);
-        return {
-          type: "single" as const,
-          data: { agentId: options.agent!, message },
-          schema: {
-            idField: "agentId" as const,
-            columns: [
-              { header: "SESSION", field: "agentId" as const },
-              { header: "RESULT", field: "message" as const },
-            ],
-          },
-        };
-      } finally {
-        await client.close().catch(() => {});
-      }
-    }),
-  );
-  addJsonAndDaemonHostOptions(
-    cmd
-      .command("revoke")
-      .argument("<name>", "Account name or ID")
-      .description("Block the account, remove its key, and stop its API processes"),
-  ).action(
-    withOutput(async (name: string, options: AccountOptions, _command: Command) => {
-      const client = await connectToDaemon({ target: options.daemonTarget });
-      try {
-        const message = await revokeAccount(client, name);
-        return {
-          type: "single" as const,
-          data: { message },
-          schema: {
-            idField: "message" as const,
-            columns: [{ header: "RESULT", field: "message" as const }],
-          },
-        };
-      } finally {
-        await client.close().catch(() => {});
-      }
-    }),
+    withOutput(async (name: string, options: AccountOptions, command: Command) => ({
+      type: "single" as const,
+      data: await switchAccount(command, name, options.agent!, options.force === true),
+      schema: {
+        idField: "agentId" as const,
+        columns: [
+          { header: "SESSION", field: "agentId" as const },
+          { header: "RESULT", field: "message" as const },
+        ],
+      },
+    })),
   );
   return cmd;
 }

@@ -2,7 +2,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { test, expect, type Page } from "../support/fixtures";
 import {
   closeModelPicker,
-  searchAllModels,
+  drillIntoProvider,
   openModelPicker,
   seedModelProvider,
 } from "../support/helpers/agent-profiles";
@@ -24,7 +24,7 @@ async function rememberModel(page: Page) {
         "@paseo:create-agent-preferences",
         JSON.stringify({
           provider,
-          providerPreferences: { [provider]: { model, modelChosenByUser: true } },
+          providerPreferences: { [provider]: { model } },
         }),
       );
     },
@@ -34,7 +34,7 @@ async function rememberModel(page: Page) {
 
 async function expectRecoveredModelInPicker(page: Page) {
   await openModelPicker(page);
-  await searchAllModels(page, LABEL);
+  await drillIntoProvider(page, PROVIDER);
   await expect(
     page.getByTestId("combobox-desktop-container").getByText(LABEL, { exact: true }),
   ).toBeVisible();

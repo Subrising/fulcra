@@ -35,8 +35,11 @@ describe("Claude SDK env", () => {
       [undefined, "Paseo", "custom-client"].map((entrypoint) => ({ command, entrypoint })),
     ),
   )(
-    "preserves explicit launch identity $entrypoint in $command while clearing inherited session env",
+    "preserves explicit launch identity $entrypoint and the SDK version in $command while clearing inherited session env",
     async ({ command, entrypoint }) => {
+      // A daemon started from a Claude Code terminal carries that session's env.
+      vi.stubEnv("CLAUDECODE", "1");
+      vi.stubEnv("CLAUDE_CODE_ENTRYPOINT", "cli");
       let output = "";
       let exited = Promise.resolve<unknown[]>([]);
       const query = claudeQuery(
@@ -52,10 +55,15 @@ describe("Claude SDK env", () => {
               command,
               args: [
                 "-e",
-                "process.stdout.write(JSON.stringify({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, parentSession: process.env.CLAUDECODE ?? null }))",
+                "process.stdout.write(JSON.stringify({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, parentSession: process.env.CLAUDECODE ?? null, sdkVersion: process.env.CLAUDE_AGENT_SDK_VERSION ?? null }))",
               ],
               cwd: process.cwd(),
-              env: { ...process.env, CLAUDE_CODE_ENTRYPOINT: "sdk-ts", CLAUDECODE: "1" },
+              env: {
+                ...process.env,
+                CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+                CLAUDECODE: "1",
+                CLAUDE_AGENT_SDK_VERSION: "0.3.326",
+              },
               signal: new AbortController().signal,
             });
             child.stdout.on("data", (chunk: Buffer) => {
@@ -72,9 +80,11 @@ describe("Claude SDK env", () => {
         expect(JSON.parse(output)).toEqual({
           ...(entrypoint === undefined ? {} : { entrypoint }),
           parentSession: null,
+          sdkVersion: "0.3.326",
         });
       } finally {
         query.close();
+        vi.unstubAllEnvs();
       }
     },
   );
@@ -143,6 +153,8 @@ describe("Claude SDK env", () => {
       expect(capturedEnv?.MCP_TIMEOUT).toBe("claude-startup-timeout");
       expect(capturedEnv?.MCP_TOOL_TIMEOUT).toBe("claude-tool-timeout");
       expect(session.usageSession?.()?.env).toBe(capturedEnv);
+      // Fulcra: the 1-hour cache, so that a long wait does not rewrite the whole context.
+      expect(capturedEnv?.ENABLE_PROMPT_CACHING_1H).toBe("1");
       // Paseo reads session_state_changed to know when an autonomous turn is over.
       expect(capturedEnv?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).toBe("1");
       // Without it, Stop and replace kill every background subagent along with the turn.
@@ -150,6 +162,56 @@ describe("Claude SDK env", () => {
     } finally {
       await session.close();
       expect(session.usageSession?.()).toBeNull();
+    }
+  });
+
+  test("resume uses current plugin instructions and excludes them from persistence", async () => {
+    const prompts: unknown[] = [];
+    const queryFactory = ({ options }: ClaudeQueryInput) => {
+      prompts.push(options.systemPrompt);
+      return createQueryMock([
+        {
+          type: "system",
+          subtype: "init",
+          session_id: "persisted-session",
+          permissionMode: "default",
+          model: "opus",
+        },
+        { type: "assistant", message: { content: "done" } },
+        {
+          type: "result",
+          subtype: "success",
+          usage: { input_tokens: 1, cache_read_input_tokens: 0, output_tokens: 1 },
+          total_cost_usd: 0,
+        },
+      ]);
+    };
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      queryFactory,
+      resolveBinary: async () => "/test/claude/bin",
+    });
+    const first = await client.createSession({
+      provider: "claude",
+      cwd: process.cwd(),
+      pluginAppendSystemPrompt: ["Plugin instructions"],
+    });
+    await first.run("first");
+    const handle = first.describePersistence()!;
+    expect(handle.metadata).not.toHaveProperty("pluginAppendSystemPrompt");
+    await first.close();
+    const resumed = await client.resumeSession(handle, {
+      cwd: process.cwd(),
+      pluginAppendSystemPrompt: undefined,
+    });
+    try {
+      await resumed.run("after disable");
+      expect(prompts).toEqual([
+        { type: "preset", preset: "claude_code", append: "Plugin instructions" },
+        { type: "preset", preset: "claude_code", append: "", snapshot: false },
+      ]);
+    } finally {
+      await resumed.close();
     }
   });
 
@@ -221,203 +283,6 @@ describe("Claude SDK env", () => {
     } finally {
       await session.close();
       expect(session.usageSession?.()).toBeNull();
-    }
-  });
-});
-
-test("trusted denies cover Claude create, resume, option rebuilds and model probe", async () => {
-  const { TrustedPlugins } = await import("../../../plugins/trusted.js");
-  const { probeClaudeModels } = await import("./model-discovery.js");
-  const authority = new TrustedPlugins();
-  authority.register("fixture-deny", true, (server) =>
-    server.claude.deny(() => ["Read(/protected/**)"]),
-  );
-  const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
-    expect(options.disallowedTools).toContain("Read(/protected/**)");
-    expect(options.settings).toMatchObject({ permissions: { deny: ["Read(/protected/**)"] } });
-    return createQueryMock([]);
-  });
-  const client = new ClaudeAgentClient({
-    logger: createTestLogger(),
-    queryFactory,
-    resolveBinary: async () => "/fixture/claude",
-    // Profile runtime settings must not bypass the global launch policy.
-    runtimeSettings: { env: { PROFILE_FIXTURE: "derived" } },
-  });
-  try {
-    for (const resume of [false, true]) {
-      const config = { provider: "claude", cwd: process.cwd(), model: "opus" };
-      const session = resume
-        ? await client.resumeSession(
-            { provider: "claude", sessionId: "fixture-session", metadata: { cwd: process.cwd() } },
-            config,
-          )
-        : await client.createSession(config);
-      const before = queryFactory.mock.calls.length;
-      try {
-        await session.setMode("plan");
-        await session.setModel!("sonnet");
-        await session.setThinkingOption!(null);
-        await session.setMode("default");
-        expect(queryFactory.mock.calls.length).toBeGreaterThanOrEqual(before + 2);
-      } finally {
-        await session.close();
-      }
-    }
-    const beforeProbe = queryFactory.mock.calls.length;
-    await probeClaudeModels({ claudeBinary: "/fixture/claude", queryFactory });
-    expect(queryFactory).toHaveBeenCalledTimes(beforeProbe + 1);
-  } finally {
-    authority.close();
-  }
-});
-
-test("trusted denies survive manager import, reload and quiet MCP replacement", async () => {
-  const { AgentManager } = await import("../../agent-manager.js");
-  const { TrustedPlugins } = await import("../../../plugins/trusted.js");
-  const authority = new TrustedPlugins();
-  authority.register("fixture-deny", true, (server) =>
-    server.claude.deny(() => ["Read(/protected/**)"]),
-  );
-  const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
-    expect(options.disallowedTools).toContain("Read(/protected/**)");
-    expect(options.settings).toMatchObject({ permissions: { deny: ["Read(/protected/**)"] } });
-    return createQueryMock([]);
-  });
-  const client = new ClaudeAgentClient({
-    logger: createTestLogger(),
-    queryFactory,
-    resolveBinary: async () => "/fixture/claude",
-    modelProbe: async () => [],
-    resolveVersion: async () => "2.1.0",
-  });
-  vi.spyOn(client, "isAvailable").mockResolvedValue(true);
-  const manager = new AgentManager({
-    clients: { claude: client },
-    logger: createTestLogger(),
-    trustedPlugins: authority,
-  });
-  let agentId: string | undefined;
-  try {
-    const config = { provider: "claude", cwd: process.cwd(), model: "opus" };
-    const agent = await manager.resumeAgentFromPersistence(
-      { provider: "claude", sessionId: "fixture-native", metadata: config },
-      config,
-    );
-    agentId = agent.id;
-    await manager.setAgentMode(agent.id, "default");
-    const afterImport = queryFactory.mock.calls.length;
-    expect(afterImport).toBeGreaterThan(0);
-    await manager.reloadAgentSession(agent.id);
-    await manager.setAgentMode(agent.id, "default");
-    expect(queryFactory.mock.calls.length).toBeGreaterThan(afterImport);
-    const state = (await manager.getAgentMcpRefreshState(agent.id))!;
-    const afterReload = queryFactory.mock.calls.length;
-    expect(
-      await manager.refreshAgentMcp({
-        agentId: agent.id,
-        expected: {
-          provider: state.provider,
-          sessionId: state.sessionId!,
-          configRevision: state.configRevision,
-        },
-        changes: {},
-        reconnect: true,
-      }),
-    ).toMatchObject({ outcome: "refreshed" });
-    await manager.setAgentMode(agent.id, "default");
-    expect(queryFactory.mock.calls.length).toBeGreaterThan(afterReload);
-  } finally {
-    if (agentId) await manager.closeAgent(agentId);
-    authority.close();
-  }
-});
-
-test.each(["api-key", "subscription"] as const)(
-  "%s launch has no spend-related background or schedule restriction",
-  async (kind) => {
-    let captured: Record<string, string | undefined> | undefined;
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveBinary: async () => "/test/claude/bin",
-      queryFactory: ({ options }) => {
-        captured = options.env;
-        return createQueryMock([
-          {
-            type: "system",
-            subtype: "init",
-            session_id: "cost-env",
-            permissionMode: "default",
-            model: "opus",
-          },
-          { type: "assistant", message: { content: "done" } },
-          {
-            type: "result",
-            subtype: "success",
-            total_cost_usd: 0,
-            usage: { input_tokens: 1, output_tokens: 1 },
-          },
-        ]);
-      },
-    });
-    const session = await client.createSession(
-      { provider: "claude", cwd: process.cwd() },
-      {
-        env:
-          kind === "api-key"
-            ? { FULCRA_API_KEY_HELPER: "fixture-helper" }
-            : { CLAUDE_CODE_OAUTH_TOKEN: "fixture-token" },
-      },
-    );
-    try {
-      await session.run("Fixture");
-      expect(captured?.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe(undefined);
-      expect(captured?.CLAUDE_CODE_DISABLE_CRON).toBeUndefined();
-    } finally {
-      await session.close();
-    }
-  },
-);
-
-describe("Claude prompt cache TTL", () => {
-  async function launchEnv(options: {
-    runtimeEnv?: Record<string, string>;
-    launchEnv?: Record<string, string>;
-  }) {
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      queryFactory: vi.fn(),
-      resolveBinary: async () => "/test/claude/bin",
-      runtimeSettings: options.runtimeEnv ? { env: options.runtimeEnv } : undefined,
-    });
-    const session = await client.createSession(
-      { provider: "claude", cwd: process.cwd() },
-      { env: options.launchEnv },
-    );
-    const env = session.usageSession?.()?.env;
-    await session.close();
-    return env;
-  }
-
-  test("turns on the 1-hour cache for main turns and subagents by default", async () => {
-    vi.stubEnv("ENABLE_PROMPT_CACHING_1H", undefined);
-    try {
-      expect((await launchEnv({}))?.ENABLE_PROMPT_CACHING_1H).toBe("1");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  test.each([
-    ["daemon env", { daemonEnv: "0" }],
-    ["provider runtime settings", { runtimeEnv: { ENABLE_PROMPT_CACHING_1H: "0" } }],
-    ["launch env", { launchEnv: { ENABLE_PROMPT_CACHING_1H: "0" } }],
-  ])("keeps an explicit value from the %s", async (_source, options) => {
-    vi.stubEnv("ENABLE_PROMPT_CACHING_1H", "daemonEnv" in options ? options.daemonEnv : undefined);
-    try {
-      expect((await launchEnv(options))?.ENABLE_PROMPT_CACHING_1H).toBe("0");
-    } finally {
-      vi.unstubAllEnvs();
     }
   });
 });

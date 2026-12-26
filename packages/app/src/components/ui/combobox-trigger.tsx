@@ -1,4 +1,3 @@
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import {
   forwardRef,
   useCallback,
@@ -18,8 +17,9 @@ import {
   type StyleProp,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 
@@ -27,18 +27,21 @@ const chevronColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
 
-interface TriggerState {
+export interface ComboboxTriggerState {
   pressed: boolean;
   hovered: boolean;
   focused: boolean;
 }
 
-type TriggerStyleProp = StyleProp<ViewStyle> | ((state: TriggerState) => StyleProp<ViewStyle>);
+type TriggerStyleProp =
+  | StyleProp<ViewStyle>
+  | ((state: ComboboxTriggerState) => StyleProp<ViewStyle>);
 
 interface ComboboxTriggerProps extends Omit<PressableProps, "style" | "children"> {
   style?: TriggerStyleProp;
-  children?: ReactNode;
+  children?: ReactNode | ((state: ComboboxTriggerState) => ReactNode);
   chevron?: ReactNode | null;
+  tooltip?: ReactNode;
   // Fill the Pressable's width and use the standard sidebar-row gap, so the
   // trigger reads as a full-width row: the label expands and the chevron pins to
   // the trailing edge. Default (false) keeps the content-width pill used by the
@@ -47,19 +50,18 @@ interface ComboboxTriggerProps extends Omit<PressableProps, "style" | "children"
 }
 
 export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function ComboboxTrigger(
-  { children, chevron, style, block = false, onFocus, onBlur, ...props },
+  { children, chevron, tooltip, style, block = false, onFocus, onBlur, ...props },
   ref,
 ): ReactElement {
-  const touch = useTouchTargets();
   const [focused, setFocused] = useState(false);
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
-      return [
-        typeof style === "function" ? style({ pressed, hovered, focused }) : style,
-        touch && touchTargetStyles.icon,
-      ];
+      if (typeof style === "function") {
+        return style({ pressed, hovered, focused });
+      }
+      return style;
     },
-    [focused, style, touch],
+    [focused, style],
   );
   const handleFocus = useCallback(
     (event: NativeSyntheticEvent<TargetedEvent>) => {
@@ -77,8 +79,15 @@ export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function C
   );
 
   const rowStyle = useMemo(() => [styles.row, block && styles.rowBlock], [block]);
+  const chevronElement =
+    chevron !== null &&
+    (chevron ?? (
+      <View style={styles.chevronContainer}>
+        <ThemedChevronDown size={ICON_SIZE.sm} uniProps={chevronColorMapping} />
+      </View>
+    ));
 
-  return (
+  const button = (
     <Pressable
       ref={ref}
       collapsable={false}
@@ -87,16 +96,30 @@ export const ComboboxTrigger = forwardRef<View, ComboboxTriggerProps>(function C
       onBlur={handleBlur}
       {...props}
     >
-      <View style={rowStyle}>
-        {children}
-        {chevron !== null &&
-          (chevron ?? (
-            <View style={styles.chevronContainer}>
-              <ThemedChevronDown size={ICON_SIZE.sm} uniProps={chevronColorMapping} />
-            </View>
-          ))}
-      </View>
+      {typeof children === "function" ? (
+        ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => (
+          <View style={rowStyle}>
+            {children({ pressed, hovered, focused })}
+            {chevronElement}
+          </View>
+        )
+      ) : (
+        <View style={rowStyle}>
+          {children}
+          {chevronElement}
+        </View>
+      )}
     </Pressable>
+  );
+
+  if (!tooltip) return button;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="top" align="center" offset={8}>
+        {tooltip}
+      </TooltipContent>
+    </Tooltip>
   );
 });
 

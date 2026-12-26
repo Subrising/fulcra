@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { startDaemonInstance, resolvePaseoHome } from "@getpaseo/server/daemon-control";
 import { packagedInspectorFlags } from "@getpaseo/server/inspector-flavour";
+import { sourceLoaderExecArgv } from "@getpaseo/server/source-loader";
 const require = createRequire(import.meta.url);
 function resolveServerRunnerFromDir(currentDir: string): string | null {
   const packageJsonPath = path.join(currentDir, "package.json");
@@ -41,10 +42,10 @@ function resolveDaemonRunnerEntry(): string {
   throw new Error("Unable to resolve @getpaseo/server package root for daemon runner");
 }
 
-/** Node args for the supervisor. A packaged supervisor gets the inspector flags first (FU-466). */
+/** Node args for the supervisor. A built supervisor gets the inspector flags first. */
 export function daemonRunnerArgs(entry: string): string[] {
-  if (entry.endsWith(".ts")) return ["--import", "tsx", entry];
-  return [...packagedInspectorFlags().filter((flag) => flag.length > 0), entry];
+  if (entry.endsWith(".ts")) return [...sourceLoaderExecArgv(entry), entry];
+  return [...packagedInspectorFlags(), entry];
 }
 
 export async function launchLocalDaemon(options: {

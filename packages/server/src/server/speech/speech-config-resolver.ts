@@ -182,9 +182,6 @@ export function resolveSpeechConfig(params: {
       providers,
       localModelsDir: local.modelsDir,
       sttLanguages: local.sttLanguages,
-      ...(params.persisted.features?.voiceMode?.turnDetection?.pauseMs !== undefined
-        ? { voiceTurnPauseMs: params.persisted.features.voiceMode.turnDetection.pauseMs }
-        : {}),
       ...(local.local ? { local: local.local } : {}),
     },
   };

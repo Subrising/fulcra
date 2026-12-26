@@ -1,15 +1,19 @@
-import { LIMIT_RESUME_AT_LABEL, LIMIT_RESUME_OPT_OUT_LABEL } from "@getpaseo/protocol/limit-resume";
+import {
+  PARENT_AGENT_ID_LABEL,
+  REPORTS_TO_LABEL,
+  SEAT_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
 import type { AgentManager } from "./agent/agent-manager.js";
-import { FINAL_INPUT_CHECK, type AgentTimelineItem } from "./agent/agent-sdk-types.js";
-import {
-  createFinalInputCheck,
-  FinalInputWithdrawnError,
-  waitForFinalInputHandoff,
-} from "./agent/final-input-check.js";
+import type { AgentStorage } from "./agent/agent-storage.js";
+import type { AgentTimelineItem } from "./agent/agent-sdk-types.js";
+import { isArchiveLead } from "./agent/archive-policy.js";
+import { LIMIT_RESUME_AT_LABEL, LIMIT_RESUME_OPT_OUT_LABEL } from "./limit-resume/service.js";
 import { finishNoticeWanted } from "./finish-notice-filter.js";
 
-export const IDLE_TURN_PROMPT = "check your background job output now and finish in the foreground";
+const PREVIOUS_NUDGE = "check your background job output now and finish in the foreground";
+export const IDLE_TURN_PROMPT =
+  "Fulcra notice. Your turn ended without a result. Check your last tool output. Check job output only if you started a background job. Finish the work in the foreground.";
 
 const WAITING_LINE = /^[ \t]*(?:\*\*|__|`)?WAITING\b/m;
 
@@ -50,98 +54,135 @@ export function unfinishedIdleTurn(
     );
   if (last?.type !== "tool_call" && !waiting) return null;
   const user = items[start];
-  return { retried: promptTextOf(user)?.trim() === IDLE_TURN_PROMPT };
+  return { retried: [IDLE_TURN_PROMPT, PREVIOUS_NUDGE].includes(promptTextOf(user)?.trim() ?? "") };
 }
+
+type Reader = Pick<
+  AgentManager,
+  "getLoadedTimelineHead" | "fetchTimeline" | "getLastAssistantMessage"
+>;
+type Result = "continued" | "duplicate" | { blocked: string } | undefined;
 
 export class IdleTurnRecovery {
   private readonly handled = new Map<string, string>();
-
+  private readonly leadLimits = new Map<string, number>();
   constructor(
-    private readonly deps: {
-      agentManager: AgentManager;
-      logger: Logger;
-      stopped: () => boolean;
-      blocked: (id: string, reason: string) => Promise<void>;
-    },
+    private readonly manager: Reader,
+    private readonly logger: Logger,
   ) {}
 
-  /** One action per observed idle turn. The recovery prompt in history prevents a second continuation. */
-  async handle(id: string): Promise<boolean> {
-    // A terminal event precedes the manager's run cleanup. Let that cleanup finish first.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    const { agentManager: manager } = this.deps;
-    const live = manager.getAgent(id);
-    if (
-      this.deps.stopped() ||
-      !live ||
-      live.internal ||
-      live.archivedAt ||
-      live.lifecycle !== "idle"
-    )
-      return false;
-    const items = manager.getTimeline?.(id) ?? [];
-    const unfinished = unfinishedIdleTurn(items);
-    if (!unfinished) return false;
-    const stamp = JSON.stringify([live.instanceId, live.lastUserMessageAt, items.length]);
-    if (this.handled.get(id) === stamp) return true;
-    this.handled.set(id, stamp);
-    if (unfinished.retried) {
-      await this.deps.blocked(
-        id,
-        "the session stopped unfinished again after one automatic continuation",
-      );
-      return true;
-    }
+  // Call only for a lead with open work. An unreadable answer cannot clear a previous limit.
+  async allowLeadNudge(id: string, now: number, interval: number): Promise<boolean> {
+    const prior = this.leadLimits.get(id);
+    if (prior !== undefined && now - prior < interval) return false;
     try {
-      await this.continueOne(id);
-    } catch (error) {
-      // FU-611: a safety refusal is a deliberate decision, not a failure. It must not wake the parent.
-      if (error instanceof FinalInputWithdrawnError) {
-        this.deps.logger.info(
-          { agentId: id, reason: error.reason },
-          "Idle turn continuation withdrawn by safety check",
-        );
-        return true;
-      }
-      this.deps.logger.warn({ err: error, agentId: id }, "Idle turn continuation failed");
-      await this.deps.blocked(id, "the unfinished idle turn could not be continued safely");
+      const answer = await this.manager.getLastAssistantMessage(id);
+      if (
+        !answer ||
+        WAITING_LINE.test(answer) ||
+        finishNoticeWanted(answer) ||
+        prior !== this.leadLimits.get(id)
+      )
+        return false;
+      this.leadLimits.set(id, now);
+      return true;
+    } catch {
+      this.logger.warn({ agentId: id }, "Could not read the lead answer");
+      return false;
     }
-    return true;
   }
 
-  private async continueOne(id: string): Promise<void> {
-    const { agentManager: manager } = this.deps;
-    const live = manager.getAgent(id);
-    if (!live || manager.hasInFlightRun(id))
-      throw new FinalInputWithdrawnError("Idle turn recovery refused", "session busy or missing");
-    const cutAt = live.lastUserMessageAt?.toISOString() ?? null;
-    const instanceId = live.instanceId;
-    const check = () => {
-      const current = manager.getAgent(id);
-      if (
-        this.deps.stopped() ||
-        !current ||
-        current.instanceId !== instanceId ||
-        current.archivedAt ||
-        (current.lastUserMessageAt?.toISOString() ?? null) !== cutAt ||
-        !manager.canRunUnscopedLimitResume(id) ||
-        manager.getPendingPermissions(id).length > 0 ||
-        ["paused", "blocked", "done"].includes(current.labels["fulcra.hold"]) ||
-        current.labels[LIMIT_RESUME_OPT_OUT_LABEL] === "off" ||
-        Date.parse(current.labels[LIMIT_RESUME_AT_LABEL] ?? "") > Date.now()
-      )
-        throw new FinalInputWithdrawnError(
-          "Idle turn recovery refused",
-          "session safety check changed",
-        );
-    };
-    check();
-    const finalCheck = createFinalInputCheck(check);
-    void manager
-      .runAgent(id, IDLE_TURN_PROMPT, { [FINAL_INPUT_CHECK]: finalCheck })
-      .catch((error) => {
-        this.deps.logger.warn({ err: error, agentId: id }, "Idle turn continuation failed");
-      });
-    await waitForFinalInputHandoff(finalCheck);
+  // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
+  async handle(
+    id: string,
+    eligible: () => boolean,
+    resume: (receipt: string) => Promise<void>,
+  ): Promise<Result> {
+    if (!eligible()) return;
+    let key: string | undefined;
+    try {
+      const head = await this.manager.getLoadedTimelineHead(id);
+      if (!head) return;
+      key = JSON.stringify([head.epoch, head.seq]);
+      if (this.handled.get(id) === key) return "duplicate";
+      const pages: AgentTimelineItem[][] = [];
+      let page = await this.manager.fetchTimeline(id, { limit: 256 });
+      for (;;) {
+        if (page.epoch !== head.epoch || page.reset || page.staleCursor)
+          throw new Error("Stale idle page");
+        const items = page.rows.map((r) => r.item);
+        pages.push(items);
+        if (items.some(isTurnPrompt) || !page.hasOlder) break;
+        if (page.startSeq === null) throw new Error("Missing page cursor");
+        const cursor = { epoch: head.epoch, seq: page.startSeq };
+        page = await this.manager.fetchTimeline(id, { direction: "before", cursor, limit: 256 });
+        if (page.startSeq === null || page.startSeq >= cursor.seq)
+          throw new Error("Nonmoving page cursor");
+      }
+      const unfinished = unfinishedIdleTurn(pages.toReversed().flat());
+      if (!unfinished) return;
+      const latest = await this.manager.getLoadedTimelineHead(id);
+      if (latest?.epoch !== head.epoch || latest.seq !== head.seq || !eligible()) return;
+      if (this.handled.get(id) === key) return "duplicate";
+      this.handled.set(id, key);
+      if (unfinished.retried)
+        return { blocked: "BLOCKED The worker stopped after one automatic continuation." };
+      await resume("idle-" + id + "-" + head.epoch + "-" + head.seq);
+      return "continued";
+    } catch {
+      this.logger.warn({ agentId: id }, "Could not safely continue the idle turn");
+      if (!key || !eligible()) return;
+      this.handled.set(id, key);
+      return { blocked: "BLOCKED The daemon could not safely continue the idle turn." };
+    }
   }
+}
+
+export function workerRecovery(manager: AgentManager, storage: AgentStorage, logger: Logger) {
+  const recovery = new IdleTurnRecovery(manager, logger);
+  return async (id: string, lead: string, turn: string, signal: AbortSignal) => {
+    const binding = manager.getLimitResumeBinding(id);
+    if (!binding) return;
+    const record = await storage.get(id);
+    if (!record || record.archivedAt || record.internal || record.owner) return;
+    const valid = () => {
+      const agent = manager.getAgent(id);
+      if (
+        !agent ||
+        agent.owner ||
+        agent.internal ||
+        isArchiveLead(agent) ||
+        agent.labels[SEAT_LABEL]
+      )
+        return false;
+      return (
+        !signal.aborted &&
+        agent.lastSettledTurnId === turn &&
+        (agent.labels[REPORTS_TO_LABEL] ?? agent.labels[PARENT_AGENT_ID_LABEL]) === lead &&
+        !agent.labels["fulcra.hold"] &&
+        !agent.labels[LIMIT_RESUME_AT_LABEL] &&
+        agent.labels[LIMIT_RESUME_OPT_OUT_LABEL] !== "off" &&
+        manager.getLimitResumeBinding(id) === binding
+      );
+    };
+    const eligible = () =>
+      valid() &&
+      manager.getAgent(id)?.lifecycle === "idle" &&
+      !manager.capturePreClosureActiveState(id).wasActive;
+    return recovery.handle(id, eligible, async (clientMessageId) => {
+      await new Promise<void>((resolve, reject) => {
+        let sent = false;
+        void manager
+          .runAgent(id, IDLE_TURN_PROMPT, {
+            clientMessageId,
+            beforeResumeHandoff: () => {
+              if (sent || !valid()) throw new Error("Worker state changed");
+              sent = true;
+              resolve();
+            },
+          })
+          .then(() => resolve(), reject);
+      });
+    });
+  };
 }

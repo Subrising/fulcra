@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { assertTestHome } from "../../../../../scripts/test-support/test-home.cjs";
 import { getAvailableHostDaemonPort } from "./isolated-host-daemon";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
@@ -63,6 +62,38 @@ export async function startRestartableHostDaemon(version: string): Promise<Resta
   };
 }
 
+export interface HostDaemon {
+  serverId: string;
+  port: number;
+  dispose(): Promise<void>;
+}
+
+/** A host daemon of its own, for tests that need host configuration the worker daemon lacks. */
+export async function startHostDaemon(options: {
+  version: string;
+  pluginRegistryUrl?: string;
+}): Promise<HostDaemon> {
+  const paseoHomeRoot = await mkdtemp(path.join(tmpdir(), "paseo-e2e-host-"));
+  try {
+    const daemon = await startVersionedHostDaemon({
+      ...options,
+      port: await getAvailableHostDaemonPort(),
+      paseoHomeRoot,
+    });
+    return {
+      serverId: daemon.serverId,
+      port: daemon.port,
+      async dispose() {
+        await daemon.stop();
+        await rm(paseoHomeRoot, { recursive: true, force: true });
+      },
+    };
+  } catch (error) {
+    await rm(paseoHomeRoot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 interface VersionedHostDaemon {
   serverId: string;
   port: number;
@@ -74,6 +105,7 @@ interface VersionedHostDaemonOptions {
   version: string;
   port: number;
   paseoHomeRoot: string;
+  pluginRegistryUrl?: string;
 }
 
 // Starts the versioned test daemon on an explicit port with a caller-owned PASEO_HOME. The caller
@@ -81,11 +113,15 @@ interface VersionedHostDaemonOptions {
 async function startVersionedHostDaemon(
   options: VersionedHostDaemonOptions,
 ): Promise<VersionedHostDaemon> {
-  assertTestHome(options.paseoHomeRoot, `the versioned e2e daemon ${options.version}`);
   const child = spawnTsx(
     VERSIONED_DAEMON_ENTRYPOINT,
     [options.version, String(options.port), options.paseoHomeRoot],
-    { stdio: ["ignore", "pipe", "pipe", "ipc"] },
+    {
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      env: options.pluginRegistryUrl
+        ? { ...process.env, PASEO_PLUGIN_REGISTRY: options.pluginRegistryUrl }
+        : process.env,
+    },
   );
   const ready = Promise.withResolvers<{ port: number; serverId: string }>();
   let output = "";

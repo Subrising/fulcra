@@ -22,10 +22,14 @@
  */
 
 import assert from "node:assert";
-import { connectToDaemon } from "../src/utils/client.ts";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createTempDirs, runPaseoCli, startTestDaemon } from "./helpers/test-daemon.ts";
+import {
+  createE2ETestContext,
+  createTempDirs,
+  runPaseoCli,
+  startTestDaemon,
+} from "./helpers/test-daemon.ts";
 
 console.log("=== Provider Commands ===\n");
 
@@ -47,18 +51,116 @@ interface ProviderDiagnostic {
   diagnostic: string;
 }
 
+const EXPECTED_CLAUDE_MODELS = [
+  {
+    id: "claude-opus-5-5",
+    model: "Opus 5.5",
+    // Not "Latest release": this build also lists Opus 5.6 once Claude Code offers it.
+    descriptionFragment: "Opus 5.5",
+  },
+  {
+    id: "claude-opus-5",
+    model: "Opus 5",
+    descriptionFragment: "Previous release",
+  },
+  {
+    id: "claude-fable-5-2",
+    model: "Fable 5.2",
+    descriptionFragment: "Most powerful",
+  },
+  {
+    id: "claude-fable-5-1",
+    model: "Fable 5.1",
+    descriptionFragment: "Previous release",
+  },
+  {
+    id: "claude-fable-5",
+    model: "Fable 5",
+    descriptionFragment: "Previous release",
+  },
+  {
+    id: "claude-opus-4-8[1m]",
+    model: "Opus 4.8 1M",
+    descriptionFragment: "1M context window",
+  },
+  {
+    id: "claude-opus-4-8",
+    model: "Opus 4.8",
+    descriptionFragment: "Previous release",
+  },
+  {
+    id: "claude-sonnet-5-5",
+    model: "Sonnet 5.5",
+    descriptionFragment: "Best for everyday tasks",
+  },
+  {
+    id: "claude-sonnet-5",
+    model: "Sonnet 5",
+    descriptionFragment: "Previous release",
+  },
+  {
+    id: "claude-opus-4-7[1m]",
+    model: "Opus 4.7 1M",
+    descriptionFragment: "1M context window",
+  },
+  {
+    id: "claude-opus-4-7",
+    model: "Opus 4.7",
+    descriptionFragment: "Previous release",
+  },
+  {
+    id: "claude-opus-4-6[1m]",
+    model: "Opus 4.6 1M",
+    descriptionFragment: "1M context window",
+  },
+  {
+    id: "claude-sonnet-4-6[1m]",
+    model: "Sonnet 4.6 1M",
+    descriptionFragment: "1M context window",
+  },
+  {
+    id: "claude-sonnet-4-6",
+    model: "Sonnet 4.6",
+    descriptionFragment: "Best for everyday tasks",
+  },
+  {
+    id: "claude-opus-4-6",
+    model: "Opus 4.6",
+    descriptionFragment: "Most capable",
+  },
+  {
+    id: "claude-haiku-5-5",
+    model: "Haiku 5.5",
+    descriptionFragment: "Fastest",
+  },
+  {
+    id: "claude-haiku-4-5",
+    model: "Haiku 4.5",
+    descriptionFragment: "Previous release",
+  },
+] as const;
+
+const EXPECTED_CLAUDE_CONTEXT_MODELS = [
+  {
+    id: "claude-sonnet-5[1m]",
+    model: "Sonnet 5 1M",
+    descriptionFragment: "1M context window",
+  },
+] as const;
+
+const EXPECTED_CLAUDE_CATALOG_MODELS = [
+  ...new Map(
+    [...EXPECTED_CLAUDE_MODELS, ...EXPECTED_CLAUDE_CONTEXT_MODELS].map((model) => [
+      model.id,
+      model,
+    ]),
+  ).values(),
+];
+
 let claudeModelIdsFromJson: string[] = [];
 let claudeModelsFromJson: ProviderModel[] = [];
 
-// FU-864: keep the real CLI, daemon and SDK. Only the remote catalog is a fixture.
-const dirs = await createTempDirs();
-const command = [process.execPath, join(import.meta.dirname, "helpers", "opencode-catalog.mjs")];
-await writeFile(
-  join(dirs.paseoHome, "config.json"),
-  JSON.stringify({ version: 1, agents: { providers: { opencode: { command } } } }),
-);
-const daemon = await startTestDaemon({ ...dirs, timeout: 120000 });
-const ctx = { ...daemon, paseo: (args: string[]) => runPaseoCli(daemon, args) };
+const ctx = await createE2ETestContext({ timeout: 120000 });
 
 async function runProviderModelsJson(provider: string): Promise<ProviderModel[]> {
   const transientNeedles = ["transport closed", "timed out", "timeout", "socket", "econn"];
@@ -84,33 +186,35 @@ async function runProviderModelsJson(provider: string): Promise<ProviderModel[]>
   return attemptRun(1);
 }
 
-async function assertRuntimeModels(
-  data: ProviderModel[],
-  provider: "claude" | "codex" | "opencode",
-): Promise<void> {
-  const client = await connectToDaemon({ target: { kind: "instance", home: ctx.paseoHome } });
-  try {
-    const result = await client.listProviderModels(provider);
-    assert.strictEqual(result.error, null);
-    const expected = (result.models ?? []).map((model) => ({
-      id: model.id,
-      model: model.label,
-      description: model.description ?? "",
-    }));
-    assert(expected.length > 0, `${provider} runtime catalog should not be empty`);
+function assertClaudeModels(data: ProviderModel[]): void {
+  const byId = new Map(data.map((model) => [model.id, model]));
+
+  assert.strictEqual(byId.size, data.length, "claude model IDs should be unique");
+
+  for (const expectedModel of EXPECTED_CLAUDE_CATALOG_MODELS) {
+    const actualModel = byId.get(expectedModel.id);
+    assert(actualModel, `claude output should include ${expectedModel.id}`);
     assert.strictEqual(
-      new Set(data.map((model) => model.id)).size,
-      data.length,
-      `${provider} model IDs should be unique`,
+      actualModel.model,
+      expectedModel.model,
+      `${expectedModel.id} should keep its display name`,
     );
-    // Claude Code owns availability and descriptions. The CLI must preserve its complete daemon catalog.
-    assert.deepStrictEqual(
-      data.map(({ id, model, description }) => ({ id, model, description })),
-      expected,
+    assert(
+      (actualModel.description ?? "").includes(expectedModel.descriptionFragment),
+      `${expectedModel.id} description should mention ${expectedModel.descriptionFragment}`,
     );
-  } finally {
-    await client.close();
   }
+
+  const fable52Index = data.findIndex((model) => model.id === "claude-fable-5-2");
+  assert.deepStrictEqual(
+    data.slice(fable52Index, fable52Index + 3).map((model) => model.id),
+    ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"],
+    "Fable models should stay adjacent and newest-first",
+  );
+  assert(
+    !byId.has("claude-fable-5[1m]"),
+    "compatibility-only Fable aliases should not appear in CLI output",
+  );
 }
 
 try {
@@ -188,7 +292,6 @@ try {
           version: 1,
           agents: {
             providers: {
-              opencode: { command },
               claude: {
                 enabled: false,
               },
@@ -247,12 +350,12 @@ try {
     console.log("✓ provider ls --quiet outputs provider names only\n");
   }
 
-  // Test 6: provider models claude lists the daemon runtime catalog unchanged
+  // Test 6: provider models claude lists canonical model aliases
   {
-    console.log("Test 6: provider models claude lists the daemon runtime catalog unchanged");
+    console.log("Test 6: provider models claude lists canonical model aliases");
     const data = await runProviderModelsJson("claude");
-    await assertRuntimeModels(data, "claude");
-    console.log("✓ provider models claude lists the daemon runtime catalog unchanged\n");
+    assertClaudeModels(data);
+    console.log("✓ provider models claude lists canonical model aliases\n");
   }
 
   // Test 7: provider models codex includes concrete codex model IDs
@@ -277,8 +380,16 @@ try {
   {
     console.log("Test 8: provider models opencode returns namespaced model IDs");
     const data = await runProviderModelsJson("opencode");
-    // A shared model name must stay distinct across provider namespaces.
-    assert.deepStrictEqual(data.map((m) => m.id).sort(), ["local/shared", "opencode/shared"]);
+    assert(data.length >= 1, "opencode model list should not be empty");
+    const ids = data.map((m) => m.id);
+    assert(
+      data.every((m) => m.id.includes("/")),
+      "opencode model IDs should be provider-namespaced",
+    );
+    assert(
+      ids.some((id) => id.startsWith("opencode/")),
+      "opencode output should include at least one first-party opencode model",
+    );
     assert(
       data.every((m) => m.model && m.id && m.description !== undefined),
       "every opencode model should have model, id, and description fields",
@@ -308,7 +419,7 @@ try {
       data.every((m) => m.model && m.id),
       "each model should have name and id",
     );
-    await assertRuntimeModels(data, "claude");
+    assertClaudeModels(data);
     claudeModelIdsFromJson = data.map((m) => m.id);
     claudeModelsFromJson = data;
     console.log("✓ provider models --json outputs valid JSON\n");

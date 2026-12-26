@@ -1,0 +1,237 @@
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type {
+  AgentPromptInput,
+  AgentProvider,
+  AgentTimelineItem,
+  ProviderSwitchContextSummary,
+} from "../agent-sdk-types.js";
+import type { ProjectedTimelineRow } from "../timeline-projection.js";
+import { parseAgentMessages } from "../agent-messages/envelope.js";
+import {
+  curateProjectedActivityEntries,
+  MAX_FORK_CONTEXT_CHARS,
+  type ActivityEntry,
+} from "../activity-curator.js";
+
+export const HANDOFF_TAIL_LIMIT = 80;
+export const MAX_HANDOFF_CONTEXT_CHARS = MAX_FORK_CONTEXT_CHARS;
+const MAX_HANDOFF_METADATA_CHARS = 1_000;
+const HANDOFF_OMITTED_MARKER = "[Earlier chat history omitted]\n";
+const HANDOFF_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
+  "user_message",
+  "assistant_message",
+  "tool_call",
+  "provider_switch",
+];
+
+type TextAgentAttachment = Extract<AgentAttachment, { type: "text" }>;
+
+export interface ProviderSwitchHandoffResult {
+  attachment: TextAgentAttachment | null;
+  summary: ProviderSwitchContextSummary;
+}
+
+function trimMetadata(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.slice(0, MAX_HANDOFF_METADATA_CHARS) : null;
+}
+
+function wrapHandoffContextText(input: {
+  body: string;
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  agentTitle?: string | null;
+  cwd?: string | null;
+}): string {
+  const header = [
+    `Chat history from this Paseo conversation before switching from ${input.fromProvider} to ${input.toProvider}.`,
+  ];
+  const agentTitle = trimMetadata(input.agentTitle);
+  const cwd = trimMetadata(input.cwd);
+  if (agentTitle) header.push(`Conversation: ${agentTitle}`);
+  if (cwd) header.push(`Directory: ${cwd}`);
+  return `<chat-history-summary>\n${header.join("\n")}\n\n${input.body}\n</chat-history-summary>`;
+}
+
+function fitHandoffEntries(
+  entries: readonly ActivityEntry[],
+  budget: number,
+  alreadyHasOlder: boolean,
+): { body: string; includedItems: number; charBudgetTruncated: boolean } {
+  const prefix = alreadyHasOlder ? HANDOFF_OMITTED_MARKER : "";
+  const fullJoined = entries.map((entry) => entry.text).join("\n");
+  if (prefix.length + fullJoined.length <= budget) {
+    return {
+      body: prefix + fullJoined,
+      includedItems: entries.length,
+      charBudgetTruncated: false,
+    };
+  }
+
+  const selected: string[] = [];
+  let remaining = Math.max(0, budget - HANDOFF_OMITTED_MARKER.length);
+  for (let index = entries.length - 1; index >= 0; index--) {
+    const text = entries[index]!.text;
+    const size = text.length + (selected.length > 0 ? 1 : 0);
+    if (size > remaining) {
+      if (selected.length === 0 && remaining > 0) {
+        const marker = "\n[Message truncated]\n";
+        if (remaining > marker.length + 2) {
+          const available = remaining - marker.length;
+          const head = Math.ceil(available / 2);
+          selected.push(text.slice(0, head) + marker + text.slice(-(available - head)));
+        } else {
+          selected.push(text.slice(0, remaining));
+        }
+      }
+      break;
+    }
+    selected.push(text);
+    remaining -= size;
+  }
+
+  return {
+    body: HANDOFF_OMITTED_MARKER + selected.toReversed().join("\n"),
+    includedItems: selected.length,
+    charBudgetTruncated: true,
+  };
+}
+
+function originalGoal(
+  first: ProjectedTimelineRow | undefined,
+  tail: readonly ProjectedTimelineRow[],
+): string {
+  if (first?.item.type !== "user_message" || first.seq >= (tail[0]?.seq ?? 0)) return "";
+  const messages = parseAgentMessages(first.item.text);
+  if (!messages) return first.item.text.trim() ? "[User] " + first.item.text.trim() : "";
+  // Carry only an attributed assignment. Never turn notifications into instructions.
+  const brief = messages.find((m) => m.source?.kind === "agent-message");
+  if (!brief || brief.source?.kind !== "agent-message") return "";
+  const sender = brief.source.agentId.replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
+  return (
+    "[Agent " +
+    sender +
+    ", quoted history] " +
+    JSON.stringify(brief.text.trim()).replaceAll("<", "\\u003c")
+  );
+}
+
+export function buildProviderSwitchHandoff(input: {
+  rows: readonly ProjectedTimelineRow[];
+  firstPrompt?: ProjectedTimelineRow;
+  hasOlder: boolean;
+  fromProvider: AgentProvider;
+  toProvider: AgentProvider;
+  agentTitle?: string | null;
+  cwd?: string | null;
+  budgetChars?: number;
+}): ProviderSwitchHandoffResult {
+  const budgetChars = input.budgetChars ?? MAX_HANDOFF_CONTEXT_CHARS;
+  const tailWindowExceeded = input.rows.length > HANDOFF_TAIL_LIMIT;
+  const boundedRows = tailWindowExceeded ? input.rows.slice(-HANDOFF_TAIL_LIMIT) : input.rows;
+  const hasOlder = input.hasOlder || tailWindowExceeded;
+  const first =
+    input.firstPrompt ??
+    (!input.hasOlder ? input.rows.find((row) => row.item.type === "user_message") : undefined);
+  const goal = hasOlder ? originalGoal(first, boundedRows) : "";
+  const entries = curateProjectedActivityEntries(
+    (goal ? boundedRows.slice(-(HANDOFF_TAIL_LIMIT - 1)) : boundedRows).map((row) => row.item),
+    {
+      maxItems: 0,
+      labelAssistantMessages: true,
+      includeKinds: HANDOFF_CONTEXT_KINDS,
+      includeExternalToolInput: false,
+    },
+  );
+
+  if (entries.length === 0 && !hasOlder) {
+    return {
+      attachment: null,
+      summary: {
+        includedItems: 0,
+        truncated: false,
+        charCount: 0,
+        budgetChars,
+      },
+    };
+  }
+
+  const wrapperOverhead = wrapHandoffContextText({
+    body: "",
+    fromProvider: input.fromProvider,
+    toProvider: input.toProvider,
+    agentTitle: input.agentTitle,
+    cwd: input.cwd,
+  }).length;
+  const bodyBudget = Math.max(0, budgetChars - wrapperOverhead);
+  const available = Math.min(2000, Math.floor(bodyBudget / 3));
+  const original =
+    goal && available >= 32
+      ? (goal.length <= available ? goal : goal.slice(0, available - 12) + " [truncated]") + "\n"
+      : "";
+
+  const fitted =
+    entries.length > 0
+      ? fitHandoffEntries(entries, bodyBudget - original.length, hasOlder)
+      : { body: HANDOFF_OMITTED_MARKER.trimEnd(), includedItems: 0, charBudgetTruncated: false };
+
+  const omittedReasons: string[] = [];
+  if (hasOlder) omittedReasons.push("tail_window_limit");
+  if (fitted.charBudgetTruncated) omittedReasons.push("char_budget");
+
+  const text = wrapHandoffContextText({
+    body: original + fitted.body,
+    fromProvider: input.fromProvider,
+    toProvider: input.toProvider,
+    agentTitle: input.agentTitle,
+    cwd: input.cwd,
+  });
+
+  return {
+    attachment: {
+      type: "text",
+      mimeType: "text/plain",
+      contextKind: "chat_history",
+      title: "Chat history",
+      text,
+    },
+    summary: {
+      includedItems: fitted.includedItems + (original ? 1 : 0),
+      truncated: omittedReasons.length > 0,
+      charCount: text.length,
+      budgetChars,
+      ...(omittedReasons.length > 0 ? { omittedReasons } : {}),
+    },
+  };
+}
+
+export function promptHasChatHistoryAttachment(prompt: AgentPromptInput): boolean {
+  if (!Array.isArray(prompt)) return false;
+  return prompt.some(
+    (block) =>
+      block.type === "text" && "contextKind" in block && block.contextKind === "chat_history",
+  );
+}
+
+export function prependHandoffAttachment(
+  prompt: AgentPromptInput,
+  attachment: TextAgentAttachment | null,
+): AgentPromptInput {
+  if (!attachment) return prompt;
+  if (typeof prompt === "string") {
+    return [attachment, { type: "text", text: prompt }];
+  }
+  if (!Array.isArray(prompt)) {
+    return prompt;
+  }
+  return [attachment, ...prompt];
+}
+
+export function renderProviderPromptText(prompt: AgentPromptInput): string {
+  if (typeof prompt === "string") return prompt;
+  if (!Array.isArray(prompt)) return "";
+  return prompt
+    .flatMap((block) => (block.type === "text" ? [block.text] : []))
+    .join("\n\n")
+    .trim();
+}

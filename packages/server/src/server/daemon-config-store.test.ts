@@ -3,40 +3,30 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 
-import { DaemonConfigStore, applyMutableProviderConfigToOverrides } from "./daemon-config-store.js";
+import {
+  DaemonConfigStore,
+  applyMutableProviderConfigToOverrides,
+  toWireDaemonConfig,
+} from "./daemon-config-store.js";
 import { loadConfig } from "./config.js";
 import { loadPersistedConfig } from "./persisted-config.js";
-import { writeNotificationSetting } from "./notification-settings.js";
 import { readSpeechSettings } from "./speech/speech-settings.js";
 import type { PersistedConfig } from "./persisted-config.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 
-function autoResumeOf(daemon: NonNullable<PersistedConfig["daemon"]>) {
-  return { autoResumeOnLimit: daemon.autoResumeOnLimit ?? true };
-}
-
-function notificationModeOf(daemon: NonNullable<PersistedConfig["daemon"]>) {
-  return { notificationMode: daemon.notificationMode ?? ("primes" as const) };
-}
-
-function nudgeSettingsOf(daemon: NonNullable<PersistedConfig["daemon"]>) {
-  return {
-    idleLeadNudge: daemon.idleLeadNudge,
-    idleLeadNudgeSkipOwners: daemon.idleLeadNudgeSkipOwners ?? [],
-    idleLeadNudgeMinIntervalMinutes: daemon.idleLeadNudgeMinIntervalMinutes ?? 60,
-  };
-}
-
-function mcpSettingsOf(daemon: NonNullable<PersistedConfig["daemon"]>) {
-  return {
-    enabled: true,
-    injectIntoAgents: false,
-    ...(daemon.mcp?.injectLabels !== undefined ? { injectLabels: daemon.mcp.injectLabels } : {}),
-  };
-}
-
 function usageEnabled(persisted: PersistedConfig): boolean {
   return persisted.daemon?.usage?.enabled !== false;
+}
+
+function relayConfig(
+  persisted: PersistedConfig,
+  options: { relayEnabledFallback?: boolean },
+): MutableDaemonConfig["relay"] {
+  const relay = persisted.daemon?.relay;
+  return {
+    enabled: relay?.enabled ?? options.relayEnabledFallback ?? true,
+    requireProtectedSecurity: relay?.requireProtectedSecurity ?? true,
+  };
 }
 
 function reloadableConfig(
@@ -44,26 +34,18 @@ function reloadableConfig(
   options: { relayEnabledFallback?: boolean } = {},
 ): MutableDaemonConfig {
   const daemon = persisted.daemon ?? {};
-  const relay = daemon.relay ?? {};
   const git = daemon.git ?? {};
   const agents = persisted.agents ?? {};
   return {
-    relay: {
-      enabled: relay.enabled ?? options.relayEnabledFallback ?? true,
-    },
-    mcp: mcpSettingsOf(daemon),
+    relay: relayConfig(persisted, options),
+    mcp: { enabled: true, injectIntoAgents: false },
     usage: { enabled: usageEnabled(persisted) },
     browserTools: { enabled: daemon.browserTools?.enabled ?? false },
     providers: (agents.providers ?? {}) as MutableDaemonConfig["providers"],
     metadataGeneration: { providers: agents.metadataGeneration?.providers ?? [] },
     autoArchiveAfterMerge: daemon.autoArchiveAfterMerge ?? false,
-    ...notificationModeOf(daemon),
     enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
-    ...autoResumeOf(daemon),
-    reportUpOnTurnEnd: daemon.reportUpOnTurnEnd,
-    nativeFinishNotices: Boolean(daemon.nativeFinishNotices),
-    ...nudgeSettingsOf(daemon),
-    idleRuntimeCleanup: agents.idleRuntimeCleanup === true,
+    idleRuntimeCleanup: agents.idleRuntimeCleanup !== false,
     appendSystemPrompt: daemon.appendSystemPrompt ?? "",
     terminalProfiles: daemon.terminalProfiles,
     agentProfiles: daemon.agentProfiles,
@@ -73,7 +55,7 @@ function reloadableConfig(
       maxProcessesPerSecond: git.maxProcessesPerSecond ?? 64,
       maxProcessConcurrency: git.maxProcessConcurrency ?? 8,
     },
-    app: { baseUrl: "fulcra://pair" },
+    app: { baseUrl: "https://app.paseo.sh" },
     pluginsEnabled: persisted.pluginsEnabled ?? false,
     plugins: persisted.plugins ?? {},
   };
@@ -136,6 +118,52 @@ describe("DaemonConfigStore", () => {
     }
   });
 
+  test("overlapping MCP Server updates each apply to the result of the one before", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+
+    await Promise.all([
+      store.updateMcpServer((current) => ({ ...current, enabled: true })),
+      store.updateMcpServer((current) => ({ ...current, auth: { bearerTokens: false } })),
+    ]);
+    await expect(
+      store.updateMcpServer(() => {
+        throw new Error("refused");
+      }),
+    ).rejects.toThrow("refused");
+
+    const expected = { enabled: true, auth: { bearerTokens: false } };
+    expect(store.readMcpServer()).toEqual(expected);
+    expect(loadPersistedConfig(paseoHome).daemon?.mcpServer).toEqual(expected);
+  });
+
+  test("a hand-written MCP Server config with every default spelled out loads", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const mcpServer = {
+      enabled: false,
+      tunnelProviderId: null,
+      publicUrl: null,
+      auth: { bearerTokens: true, oauth: false, defaultPermissions: [] },
+    };
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { mcpServer } }),
+    );
+
+    expect(loadPersistedConfig(paseoHome).daemon?.mcpServer).toEqual(mcpServer);
+  });
+
   test("patch persists relay state and emits its field change", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
@@ -146,9 +174,7 @@ describe("DaemonConfigStore", () => {
       providers: {},
       metadataGeneration: { providers: [] },
       autoArchiveAfterMerge: false,
-      notificationMode: "primes",
       enableTerminalAgentHooks: false,
-      autoResumeOnLimit: true,
       appendSystemPrompt: "",
     });
     const changes: unknown[] = [];
@@ -187,6 +213,51 @@ describe("DaemonConfigStore", () => {
     expect(changes).toEqual([true]);
     expect(store.get().relay).toEqual({ enabled: true, requireProtectedSecurity: true });
     expect(loadPersistedConfig(paseoHome).daemon?.relay?.requireProtectedSecurity).toBe(true);
+
+    await store.patch({ relay: { requireProtectedSecurity: false } });
+
+    expect(changes).toEqual([true, false]);
+    expect(store.get().relay).toEqual({ enabled: true, requireProtectedSecurity: false });
+    expect(loadPersistedConfig(paseoHome).daemon?.relay?.requireProtectedSecurity).toBe(false);
+  });
+
+  test("reload defaults requireProtectedSecurity to true when omitted and applies explicit false", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { relay: { enabled: true } } }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted), undefined, {
+      startupPersisted: persisted,
+      reloadSource: {
+        resolve: (nextPersisted) => ({
+          mutable: reloadableConfig(nextPersisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+    expect(store.get().relay?.requireProtectedSecurity).toBe(true);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        daemon: { relay: { enabled: true, requireProtectedSecurity: false } },
+      }),
+    );
+    const optOutReload = await store.reload();
+    expect(optOutReload.appliedPaths).toContain("daemon.relay.requireProtectedSecurity");
+    expect(store.get().relay?.requireProtectedSecurity).toBe(false);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ version: 1, daemon: { relay: { enabled: true } } }),
+    );
+    const defaultReload = await store.reload();
+    expect(defaultReload.appliedPaths).toContain("daemon.relay.requireProtectedSecurity");
+    expect(store.get().relay?.requireProtectedSecurity).toBe(true);
   });
 
   test("patch round-trips agent profiles through the strictly-parsed persisted config", async () => {
@@ -199,9 +270,7 @@ describe("DaemonConfigStore", () => {
       providers: {},
       metadataGeneration: { providers: [] },
       autoArchiveAfterMerge: false,
-      notificationMode: "primes",
       enableTerminalAgentHooks: false,
-      autoResumeOnLimit: true,
       appendSystemPrompt: "",
     });
 
@@ -230,11 +299,386 @@ describe("DaemonConfigStore", () => {
         model: "claude-opus-5",
         modeId: "plan",
         thinkingOptionId: "think-hard",
-        featureValues: { webSearch: true },
+        options: { webSearch: true },
         notes: "Use for components, layout and design tokens.",
       },
     ]);
     expect(store.get().agentProfiles).toHaveLength(1);
+  });
+
+  test("preserves stored profile systemPrompt when omitted by an older client and clears on empty string", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+
+    await store.patch({
+      agentProfiles: [
+        {
+          id: "profile_ui",
+          name: "UI work",
+          provider: "claude",
+          model: "claude-opus-5",
+          systemPrompt: "  Focus on layout and design tokens.  ",
+        },
+      ],
+    });
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles?.[0]?.systemPrompt).toBe(
+      "Focus on layout and design tokens.",
+    );
+
+    // An older client edits the profile without sending `systemPrompt`.
+    await store.patch({
+      agentProfiles: [
+        {
+          id: "profile_ui",
+          name: "UI work updated",
+          provider: "claude",
+          model: "claude-opus-5",
+        },
+      ],
+    });
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles?.[0]).toMatchObject({
+      name: "UI work updated",
+      systemPrompt: "Focus on layout and design tokens.",
+    });
+
+    // A newer client explicitly clears `systemPrompt` by sending an empty string.
+    await store.patch({
+      agentProfiles: [
+        {
+          id: "profile_ui",
+          name: "UI work updated",
+          provider: "claude",
+          model: "claude-opus-5",
+          systemPrompt: "",
+        },
+      ],
+    });
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles?.[0]).not.toHaveProperty(
+      "systemPrompt",
+    );
+  });
+
+  test("a profile written with featureValues is stored as options, and the config API answers with both", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+    // The unchanged app sends back the `options` it read plus the `featureValues` it edited.
+    await store.patch({
+      agentProfiles: [
+        {
+          id: "p",
+          name: "P",
+          provider: "claude",
+          options: { fast_mode: false },
+          featureValues: { fast_mode: true },
+        },
+      ],
+    });
+
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles).toEqual([
+      { id: "p", name: "P", provider: "claude", options: { fast_mode: true } },
+    ]);
+    expect(store.get().agentProfiles).toEqual([
+      { id: "p", name: "P", provider: "claude", options: { fast_mode: true } },
+    ]);
+    expect(toWireDaemonConfig(store.get()).agentProfiles).toEqual([
+      {
+        id: "p",
+        name: "P",
+        provider: "claude",
+        options: { fast_mode: true },
+        featureValues: { fast_mode: true },
+      },
+    ]);
+  });
+
+  function storeWithProfile(): { store: DaemonConfigStore; paseoHome: string } {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+      agentProfiles: [
+        {
+          id: "p",
+          name: "P",
+          provider: "codex",
+          options: { sandbox_mode: "read-only", plan_mode: false },
+        },
+      ],
+    });
+    return { store, paseoHome };
+  }
+
+  test("a profile written with empty options, as the form sends it once the last one is removed, keeps none", async () => {
+    const { store, paseoHome } = storeWithProfile();
+
+    await store.patch({
+      agentProfiles: [{ id: "p", name: "P", provider: "codex", options: {} }],
+    });
+
+    expect(store.get().agentProfiles).toEqual([{ id: "p", name: "P", provider: "codex" }]);
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles).toEqual([
+      { id: "p", name: "P", provider: "codex" },
+    ]);
+  });
+
+  describe("a profile edited by the unchanged app", () => {
+    test("keeps the options its form never shows when it changes a control", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({
+        agentProfiles: [
+          { id: "p", name: "Renamed", provider: "codex", featureValues: { plan_mode: true } },
+        ],
+      });
+
+      expect(store.get().agentProfiles).toEqual([
+        {
+          id: "p",
+          name: "Renamed",
+          provider: "codex",
+          options: { sandbox_mode: "read-only", plan_mode: true },
+        },
+      ]);
+    });
+
+    test("keeps every option when it sends no featureValues at all", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({ agentProfiles: [{ id: "p", name: "Renamed", provider: "codex" }] });
+
+      expect(store.get().agentProfiles).toEqual([
+        {
+          id: "p",
+          name: "Renamed",
+          provider: "codex",
+          options: { sandbox_mode: "read-only", plan_mode: false },
+        },
+      ]);
+    });
+
+    test("starts from no options when it moves the profile to another provider", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({
+        agentProfiles: [
+          { id: "p", name: "P", provider: "claude", featureValues: { fast_mode: true } },
+        ],
+      });
+
+      expect(store.get().agentProfiles).toEqual([
+        { id: "p", name: "P", provider: "claude", options: { fast_mode: true } },
+      ]);
+    });
+
+    test("drops the old provider's options when it moves the profile with no featureValues", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({ agentProfiles: [{ id: "p", name: "P", provider: "claude" }] });
+
+      expect(store.get().agentProfiles).toEqual([{ id: "p", name: "P", provider: "claude" }]);
+    });
+
+    test("folds featureValues over the options a write carries, not over the stored ones", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({
+        agentProfiles: [
+          {
+            id: "p",
+            name: "P",
+            provider: "codex",
+            options: { sandbox_mode: "workspace-write" },
+            featureValues: { plan_mode: true },
+          },
+        ],
+      });
+
+      expect(store.get().agentProfiles).toEqual([
+        {
+          id: "p",
+          name: "P",
+          provider: "codex",
+          options: { sandbox_mode: "workspace-write", plan_mode: true },
+        },
+      ]);
+    });
+
+    test("converts a Codex profile's legacy fast_mode to service_tier", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({
+        agentProfiles: [
+          { id: "p", name: "P", provider: "codex", featureValues: { fast_mode: true } },
+        ],
+      });
+
+      expect(store.get().agentProfiles).toEqual([
+        {
+          id: "p",
+          name: "P",
+          provider: "codex",
+          options: { sandbox_mode: "read-only", plan_mode: false, service_tier: "fast" },
+        },
+      ]);
+    });
+
+    test("removes an option whose featureValues entry is null", async () => {
+      const { store } = storeWithProfile();
+
+      await store.patch({
+        agentProfiles: [
+          { id: "p", name: "P", provider: "codex", featureValues: { plan_mode: null } },
+        ],
+      });
+
+      expect(store.get().agentProfiles).toEqual([
+        { id: "p", name: "P", provider: "codex", options: { sandbox_mode: "read-only" } },
+      ]);
+    });
+  });
+
+  test("a profile stored with featureValues loads as options", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+      agentProfiles: [
+        {
+          id: "legacy",
+          name: "Legacy",
+          provider: "codex",
+          featureValues: { service_tier: "fast" },
+        },
+      ],
+    });
+
+    expect(store.get().agentProfiles).toEqual([
+      { id: "legacy", name: "Legacy", provider: "codex", options: { service_tier: "fast" } },
+    ]);
+  });
+
+  describe("a profile holding Codex's legacy fast_mode", () => {
+    const legacyProfiles = ["codex", "my-codex"].map((provider) => ({
+      id: provider,
+      name: provider,
+      provider,
+      options: { fast_mode: true },
+    }));
+
+    function storeWithLegacyProfiles(agentProfiles: unknown[] = legacyProfiles): DaemonConfigStore {
+      const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+      tempDirs.push(paseoHome);
+      return new DaemonConfigStore(paseoHome, {
+        relay: { enabled: false },
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: { "my-codex": { extends: "codex" } },
+        metadataGeneration: { providers: [] },
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+        agentProfiles,
+      } as MutableDaemonConfig);
+    }
+
+    test("reads the same for codex and a provider that extends it", () => {
+      const store = storeWithLegacyProfiles();
+
+      expect(store.get().agentProfiles).toEqual([
+        { id: "codex", name: "codex", provider: "codex", options: { service_tier: "fast" } },
+        {
+          id: "my-codex",
+          name: "my-codex",
+          provider: "my-codex",
+          options: { service_tier: "fast" },
+        },
+      ]);
+      expect(toWireDaemonConfig(store.get()).agentProfiles).toEqual([
+        expect.objectContaining({ featureValues: { service_tier: "fast" } }),
+        expect.objectContaining({ featureValues: { service_tier: "fast" } }),
+      ]);
+    });
+
+    test.each(["codex", "my-codex"])("resetting %s's speed removes what was shown", async (id) => {
+      const store = storeWithLegacyProfiles();
+
+      await store.patch({
+        agentProfiles: [{ id, name: id, provider: id, featureValues: { service_tier: null } }],
+      });
+
+      expect(store.get().agentProfiles).toEqual([{ id, name: id, provider: id }]);
+    });
+
+    test("a provider edit in the same write does not hide which adapter a profile runs on", async () => {
+      const store = storeWithLegacyProfiles();
+
+      await store.patch({
+        providers: { "my-codex": { label: "Renamed" } },
+        agentProfiles: [
+          { id: "p", name: "P", provider: "my-codex", featureValues: { fast_mode: false } },
+        ],
+      });
+
+      expect(store.get().agentProfiles).toEqual([
+        { id: "p", name: "P", provider: "my-codex", options: { service_tier: "default" } },
+      ]);
+    });
+
+    test("a malformed value rejects the write and leaves config reads working", async () => {
+      const store = storeWithLegacyProfiles();
+
+      await expect(
+        store.patch({
+          agentProfiles: [
+            { id: "p", name: "P", provider: "my-codex", options: { fast_mode: "false" } },
+          ],
+        }),
+      ).rejects.toThrow(/fast_mode must be true, false or null/);
+
+      expect(toWireDaemonConfig(store.get()).agentProfiles).toHaveLength(2);
+    });
+
+    test("a malformed value in a stored profile does not stop the config from loading", () => {
+      const store = storeWithLegacyProfiles([
+        { id: "p", name: "P", provider: "codex", options: { fast_mode: "false" } },
+      ]);
+
+      expect(store.get().agentProfiles?.[0]?.options).toEqual({ fast_mode: "false" });
+    });
   });
 
   test("patch replaces the whole agent profile list rather than merging entries", async () => {
@@ -247,9 +691,7 @@ describe("DaemonConfigStore", () => {
       providers: {},
       metadataGeneration: { providers: [] },
       autoArchiveAfterMerge: false,
-      notificationMode: "primes",
       enableTerminalAgentHooks: false,
-      autoResumeOnLimit: true,
       appendSystemPrompt: "",
       agentProfiles: [
         { id: "a", name: "Keep", provider: "claude" },
@@ -273,9 +715,7 @@ describe("DaemonConfigStore", () => {
       providers: {},
       metadataGeneration: { providers: [] },
       autoArchiveAfterMerge: false,
-      notificationMode: "primes",
       enableTerminalAgentHooks: false,
-      autoResumeOnLimit: true,
       appendSystemPrompt: "",
     });
     store.onFieldChange("relay.enabled", (enabled) => {
@@ -301,9 +741,7 @@ describe("DaemonConfigStore", () => {
       providers: {},
       metadataGeneration: { providers: [] },
       autoArchiveAfterMerge: false,
-      notificationMode: "primes",
       enableTerminalAgentHooks: false,
-      autoResumeOnLimit: true,
       appendSystemPrompt: "",
     });
     let browserToolsEnabled = false;
@@ -337,9 +775,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -371,9 +807,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -404,9 +838,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -462,9 +894,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -498,9 +928,7 @@ describe("DaemonConfigStore", () => {
       providers: { claude: { enabled: false } },
       metadataGeneration: { providers: [] },
       autoArchiveAfterMerge: false,
-      notificationMode: "primes",
       enableTerminalAgentHooks: false,
-      autoResumeOnLimit: true,
       appendSystemPrompt: "",
     });
 
@@ -568,9 +996,7 @@ describe("DaemonConfigStore", () => {
         },
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -618,9 +1044,7 @@ describe("DaemonConfigStore", () => {
         providers: { gemini: {} },
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -682,9 +1106,7 @@ describe("DaemonConfigStore", () => {
           ],
         },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -735,9 +1157,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -763,9 +1183,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -791,7 +1209,6 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         appendSystemPrompt: "",
       },
       undefined,
@@ -815,9 +1232,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -847,6 +1262,39 @@ describe("DaemonConfigStore", () => {
     });
   });
 
+  test("patch persists shown models in order without repeats, and an empty list clears them", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: { pi: { enabled: true } },
+        metadataGeneration: { providers: [] },
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+      },
+      undefined,
+    );
+
+    const shown = await store.patch({
+      providers: { pi: { shownModels: ["gpt-5", "sonnet", "gpt-5", "haiku"] } },
+    });
+    expect(shown.providers.pi?.shownModels).toEqual(["gpt-5", "sonnet", "haiku"]);
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.pi?.shownModels).toEqual([
+      "gpt-5",
+      "sonnet",
+      "haiku",
+    ]);
+
+    const cleared = await store.patch({ providers: { pi: { shownModels: [] } } });
+    expect(cleared.providers.pi).toEqual({ enabled: true });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.pi).not.toHaveProperty("shownModels");
+  });
+
   test("patch persists daemon append system prompt into config.json", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
@@ -859,9 +1307,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -886,9 +1332,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -898,30 +1342,6 @@ describe("DaemonConfigStore", () => {
 
     const persisted = loadPersistedConfig(paseoHome);
     expect(persisted.daemon?.enableTerminalAgentHooks).toBe(true);
-  });
-
-  test("patch persists the daily explanation cap into config.json and the live config", async () => {
-    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
-    tempDirs.push(paseoHome);
-
-    const store = new DaemonConfigStore(
-      paseoHome,
-      {
-        mcp: { injectIntoAgents: false },
-        providers: {},
-        metadataGeneration: { providers: [] },
-        autoArchiveAfterMerge: false,
-        notificationMode: "primes",
-        enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
-        appendSystemPrompt: "",
-      },
-      undefined,
-    );
-
-    expect((await store.patch({ explainDailyLimit: 12 })).explainDailyLimit).toBe(12);
-    expect(store.get().explainDailyLimit).toBe(12);
-    expect(loadPersistedConfig(paseoHome).daemon?.explainDailyLimit).toBe(12);
   });
 
   test("patch persists metadata generation providers into config.json", async () => {
@@ -936,9 +1356,7 @@ describe("DaemonConfigStore", () => {
         providers: {},
         metadataGeneration: { providers: [] },
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
       },
       undefined,
@@ -990,9 +1408,7 @@ describe("DaemonConfigStore", () => {
         browserTools: { enabled: false },
         providers: {},
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
         metadataGeneration: { providers: [{ provider: "claude", model: "haiku" }] },
       },
@@ -1003,6 +1419,72 @@ describe("DaemonConfigStore", () => {
 
     const persisted = loadPersistedConfig(paseoHome);
     expect(persisted.agents?.metadataGeneration).toEqual({ providers: [] });
+  });
+
+  test("patch persists and clears host metadata generation instructions without clobbering providers", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: {},
+        metadataGeneration: { providers: [{ provider: "claude", model: "haiku" }] },
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+      },
+      undefined,
+    );
+
+    const updated = await store.patch({
+      metadataGeneration: {
+        instructions: "  Write in Simplified Chinese.\nDo not use em dashes.  ",
+      },
+    });
+    expect(updated.metadataGeneration).toEqual({
+      providers: [{ provider: "claude", model: "haiku" }],
+      instructions: "Write in Simplified Chinese.\nDo not use em dashes.",
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.metadataGeneration).toEqual({
+      instructions: "Write in Simplified Chinese.\nDo not use em dashes.",
+    });
+
+    // Updating providers preserves instructions.
+    const withProviders = await store.patch({
+      metadataGeneration: {
+        providers: [{ provider: "codex", model: "gpt-5.4-mini" }],
+      },
+    });
+    expect(withProviders.metadataGeneration).toEqual({
+      providers: [{ provider: "codex", model: "gpt-5.4-mini" }],
+      instructions: "Write in Simplified Chinese.\nDo not use em dashes.",
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.metadataGeneration).toEqual({
+      providers: [{ provider: "codex", model: "gpt-5.4-mini" }],
+      instructions: "Write in Simplified Chinese.\nDo not use em dashes.",
+    });
+
+    // Removing a provider preserves instructions.
+    const afterRemove = await store.patch({ removeProviders: ["codex"] });
+    expect(afterRemove.metadataGeneration).toEqual({
+      providers: [],
+      instructions: "Write in Simplified Chinese.\nDo not use em dashes.",
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.metadataGeneration).toEqual({
+      providers: [],
+      instructions: "Write in Simplified Chinese.\nDo not use em dashes.",
+    });
+
+    // Clearing instructions with whitespace removes the key while preserving providers.
+    const cleared = await store.patch({
+      metadataGeneration: { instructions: "   \n  " },
+    });
+    expect(cleared.metadataGeneration).toEqual({ providers: [] });
+    expect(cleared.metadataGeneration.instructions).toBeUndefined();
+    expect(loadPersistedConfig(paseoHome).agents?.metadataGeneration).toEqual({ providers: [] });
   });
 
   test("patch persists the host idle runtime cleanup opt-out for the next daemon start", async () => {
@@ -1062,9 +1544,7 @@ describe("DaemonConfigStore", () => {
         browserTools: { enabled: false },
         providers: {},
         autoArchiveAfterMerge: false,
-        notificationMode: "primes",
         enableTerminalAgentHooks: false,
-        autoResumeOnLimit: true,
         appendSystemPrompt: "",
         metadataGeneration: { providers: [] },
       },
@@ -1139,96 +1619,6 @@ describe("DaemonConfigStore reload", () => {
     writeFileSync(path.join(paseoHome, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
   }
 
-  test("removing report-up opt-in reloads the unset setting and notifies live readers", async () => {
-    const { paseoHome, store } = createReloadableStore({
-      initialPersisted: { daemon: { reportUpOnTurnEnd: true } },
-    });
-    const changes: unknown[] = [];
-    store.onFieldChange("reportUpOnTurnEnd", (value) => changes.push(value));
-    writeConfig(paseoHome, { daemon: {} });
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.reportUpOnTurnEnd"]);
-    expect(store.get().reportUpOnTurnEnd).toBeUndefined();
-    expect(changes).toEqual([undefined]);
-    expect((await store.reload()).appliedPaths).toEqual([]);
-  });
-
-  test("combined notification and auto-resume edits retain independent persisted preferences", async () => {
-    const { paseoHome, store } = createReloadableStore();
-
-    await store.patch({ notificationMode: "off", autoResumeOnLimit: false });
-    expect(store.get().notificationMode).toBe("off");
-    expect(store.get().autoResumeOnLimit).toBe(false);
-    expect(loadPersistedConfig(paseoHome).daemon?.notificationMode).toBe("off");
-    expect(loadPersistedConfig(paseoHome).daemon?.autoResumeOnLimit).toBe(false);
-
-    await store.patch({ notificationMode: "all" });
-    expect(store.get().notificationMode).toBe("all");
-    expect(store.get().autoResumeOnLimit).toBe(false);
-    expect(loadPersistedConfig(paseoHome).daemon?.autoResumeOnLimit).toBe(false);
-
-    await store.patch({ autoResumeOnLimit: true });
-    expect(store.get().notificationMode).toBe("all");
-    expect(store.get().autoResumeOnLimit).toBe(true);
-    expect(loadPersistedConfig(paseoHome).daemon?.notificationMode).toBe("all");
-    expect((await store.reload()).appliedPaths).toEqual([]);
-  });
-
-  test("reload applies external sidecar policy without a main-file change", async () => {
-    const { paseoHome, store } = createReloadableStore();
-    writeNotificationSetting(paseoHome, "off");
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.notificationMode"]);
-    expect(store.get().notificationMode).toBe("off");
-    expect((await store.reload()).appliedPaths).toEqual([]);
-  });
-
-  test("a failed notification transition rolls back both combined settings", async () => {
-    const { paseoHome, store } = createReloadableStore();
-    const transitions: unknown[] = [];
-    store.onFieldChange("notificationMode", (next) => {
-      transitions.push(next);
-      if (next === "off") throw new Error("Notification transition refused");
-    });
-
-    await expect(
-      store.patch({ notificationMode: "off", autoResumeOnLimit: false }),
-    ).rejects.toThrow("Notification transition refused");
-    expect(transitions).toEqual(["off", "primes"]);
-    expect(store.get().notificationMode).toBe("primes");
-    expect(store.get().autoResumeOnLimit).toBe(true);
-    expect(loadPersistedConfig(paseoHome).daemon?.notificationMode).toBe("primes");
-    expect(loadPersistedConfig(paseoHome).daemon?.autoResumeOnLimit).toBe(true);
-  });
-
-  test("a failed live notification rollback remains an aggregate failure", async () => {
-    const { paseoHome, store } = createReloadableStore();
-    const applyError = new Error("Notification transition refused");
-    const rollbackError = new Error("Notification owner could not restore");
-    let ownerMode: MutableDaemonConfig["notificationMode"] = "primes";
-    store.onFieldChange("notificationMode", (next) => {
-      if (next === "off") {
-        ownerMode = next;
-        throw applyError;
-      }
-      throw rollbackError;
-    });
-    let failure: unknown;
-    try {
-      await store.patch({ notificationMode: "off", autoResumeOnLimit: false });
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toMatchObject({
-      message: "Daemon config apply failed and one or more live owners could not roll back",
-      cause: applyError,
-      rollbackErrors: [rollbackError],
-    });
-    expect(ownerMode).toBe("off");
-    expect(store.get().notificationMode).toBe("primes");
-    expect(store.get().autoResumeOnLimit).toBe(true);
-    expect(loadPersistedConfig(paseoHome).daemon?.notificationMode).toBe("primes");
-    expect(loadPersistedConfig(paseoHome).daemon?.autoResumeOnLimit).toBe(true);
-  });
-
   test("applies overlapping plugin mutations to the latest committed sources", async () => {
     const { store } = createReloadableStore({
       initialPersisted: {
@@ -1254,6 +1644,64 @@ describe("DaemonConfigStore reload", () => {
     expect(store.get().plugins).toEqual({
       a: { source: "directory", path: "/a", enabled: true },
       b: { source: "directory", path: "/b", enabled: false },
+    });
+  });
+
+  describe("plugin entries edited in config.json while the daemon runs", () => {
+    const other = { source: "directory", path: "/other", enabled: true } as const;
+    const local = { source: "directory", path: "/local", enabled: true } as const;
+
+    function disableOther(store: DaemonConfigStore) {
+      return store.patch((current) => ({
+        plugins: { ...current.plugins, other: { ...current.plugins.other!, enabled: false } },
+      }));
+    }
+
+    function removeOther(store: DaemonConfigStore) {
+      return store.patch((current) => {
+        const { other: _removed, ...rest } = current.plugins;
+        return { plugins: rest };
+      });
+    }
+
+    test("keeps a hand-added entry on disk when another plugin changes", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other, local } });
+
+      await disableOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({
+        other: { ...other, enabled: false },
+        local,
+      });
+      expect(store.get().plugins).toEqual({ other: { ...other, enabled: false } });
+    });
+
+    test("does not write back an entry removed by hand when another plugin changes", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other, local } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other } });
+
+      await disableOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({
+        other: { ...other, enabled: false },
+      });
+    });
+
+    test("removing a plugin deletes only that entry from disk", async () => {
+      const { paseoHome, store, persisted } = createReloadableStore({
+        initialPersisted: { version: 1, plugins: { other } },
+      });
+      writeConfig(paseoHome, { ...persisted, plugins: { other, local } });
+
+      await removeOther(store);
+
+      expect(loadPersistedConfig(paseoHome).plugins).toEqual({ local });
+      expect(store.get().plugins).toEqual({});
     });
   });
 
@@ -1300,8 +1748,7 @@ describe("DaemonConfigStore reload", () => {
     const { paseoHome, store, persisted } = createReloadableStore();
     const changes: unknown[] = [];
     store.onFieldChange("idleRuntimeCleanup", (value) => changes.push(value));
-    // FULCRA: idle runtime cleanup defaults off (FU-657 row 12), so the first change turns it on.
-    for (const enabled of [true, false]) {
+    for (const enabled of [false, true]) {
       writeConfig(paseoHome, { ...persisted, agents: { idleRuntimeCleanup: enabled } });
       expect(await store.reload()).toEqual({
         appliedPaths: ["agents.idleRuntimeCleanup"],
@@ -1310,7 +1757,7 @@ describe("DaemonConfigStore reload", () => {
       });
       expect(store.get().idleRuntimeCleanup).toBe(enabled);
     }
-    expect(changes).toEqual([true, false]);
+    expect(changes).toEqual([false, true]);
     await store.patch({ idleRuntimeCleanup: false });
     expect(await store.reload()).toEqual({
       appliedPaths: [],
@@ -1462,6 +1909,35 @@ describe("DaemonConfigStore reload", () => {
     expect(store.get().agentProfiles).toBeUndefined();
   });
 
+  test("reload folds a profile file written with featureValues into options, and saving it persists options", async () => {
+    const { paseoHome, store, persisted } = createReloadableStore();
+    writeConfig(paseoHome, {
+      ...persisted,
+      daemon: {
+        ...persisted.daemon,
+        agentProfiles: [
+          {
+            id: "legacy",
+            name: "Legacy",
+            provider: "codex",
+            featureValues: { service_tier: "fast" },
+          },
+        ],
+      },
+    });
+
+    await store.reload();
+
+    expect(store.get().agentProfiles).toEqual([
+      { id: "legacy", name: "Legacy", provider: "codex", options: { service_tier: "fast" } },
+    ]);
+    // The app reads the profile and writes the list back on its next edit.
+    await store.patch({ agentProfiles: store.get().agentProfiles });
+    expect(loadPersistedConfig(paseoHome).daemon?.agentProfiles).toEqual([
+      { id: "legacy", name: "Legacy", provider: "codex", options: { service_tier: "fast" } },
+    ]);
+  });
+
   test("reports a launch-controlled edit without changing live state", async () => {
     const { paseoHome, store, persisted } = createReloadableStore({
       overrideControlledPaths: ["daemon.relay.enabled"],
@@ -1530,184 +2006,6 @@ describe("DaemonConfigStore reload", () => {
   });
 });
 
-test("idleLeadNudge persists and reloads without changing other notice switches", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "nudge-config-"));
-  const mutable = reloadableConfig({ daemon: { reportUpOnTurnEnd: true } });
-  const store = new DaemonConfigStore(root, mutable, undefined, {
-    reloadSource: {
-      resolve: (persisted) => ({
-        mutable: reloadableConfig(persisted),
-        overrideControlledPaths: [],
-      }),
-    },
-  });
-  try {
-    const disabled = await store.patch({ idleLeadNudge: false });
-    expect(disabled.idleLeadNudge).toBe(false);
-    expect(store.get().reportUpOnTurnEnd).toBe(true);
-    expect(loadPersistedConfig(root).daemon?.idleLeadNudge).toBe(false);
-    writeFileSync(
-      path.join(root, "config.json"),
-      JSON.stringify({ daemon: { reportUpOnTurnEnd: true, idleLeadNudge: true } }),
-    );
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.idleLeadNudge"]);
-    expect(store.get().idleLeadNudge).toBe(true);
-    expect(store.get().reportUpOnTurnEnd).toBe(true);
-    writeFileSync(
-      path.join(root, "config.json"),
-      JSON.stringify({ daemon: { reportUpOnTurnEnd: true } }),
-    );
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.idleLeadNudge"]);
-    expect(store.get().idleLeadNudge).toBeUndefined();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("native finish notices stay off by default and follow the saved switch", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "native-finish-config-"));
-  const store = new DaemonConfigStore(root, reloadableConfig({ daemon: {} }), undefined, {
-    reloadSource: {
-      resolve: (persisted) => ({
-        mutable: reloadableConfig(persisted),
-        overrideControlledPaths: [],
-      }),
-    },
-  });
-  try {
-    expect(store.get().nativeFinishNotices).toBe(false);
-    expect((await store.patch({ nativeFinishNotices: true })).nativeFinishNotices).toBe(true);
-    expect(loadPersistedConfig(root).daemon?.nativeFinishNotices).toBe(true);
-    writeFileSync(path.join(root, "config.json"), JSON.stringify({ daemon: {} }));
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.nativeFinishNotices"]);
-    expect(store.get().nativeFinishNotices).toBe(false);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("nudge owner exclusions persist, reload, and clear without changing the nudge switch", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "nudge-owner-config-"));
-  const store = new DaemonConfigStore(
-    root,
-    reloadableConfig({ daemon: { idleLeadNudge: true } }),
-    undefined,
-    {
-      reloadSource: {
-        resolve: (persisted) => ({
-          mutable: reloadableConfig(persisted),
-          overrideControlledPaths: [],
-        }),
-      },
-    },
-  );
-  try {
-    expect(store.get().idleLeadNudgeSkipOwners).toEqual([]);
-    await store.patch({ idleLeadNudgeSkipOwners: ["Owner A"] });
-    expect(loadPersistedConfig(root).daemon?.idleLeadNudgeSkipOwners).toEqual(["Owner A"]);
-    expect(store.get().idleLeadNudge).toBe(true);
-    writeFileSync(
-      path.join(root, "config.json"),
-      JSON.stringify({ daemon: { idleLeadNudge: true, idleLeadNudgeSkipOwners: ["Owner B"] } }),
-    );
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.idleLeadNudgeSkipOwners"]);
-    expect(store.get().idleLeadNudgeSkipOwners).toEqual(["Owner B"]);
-    writeFileSync(
-      path.join(root, "config.json"),
-      JSON.stringify({ daemon: { idleLeadNudge: true } }),
-    );
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.idleLeadNudgeSkipOwners"]);
-    expect(store.get().idleLeadNudgeSkipOwners).toEqual([]);
-    await store.patch({ idleLeadNudgeSkipOwners: ["Owner A"] });
-    await store.patch({ idleLeadNudgeSkipOwners: [] });
-    expect(loadPersistedConfig(root).daemon?.idleLeadNudgeSkipOwners).toEqual([]);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("the nudge interval validates, persists, reloads, and returns to the default", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "nudge-interval-config-"));
-  try {
-    const store = new DaemonConfigStore(root, reloadableConfig({}), undefined, {
-      reloadSource: {
-        resolve: (persisted) => ({
-          mutable: reloadableConfig(persisted),
-          overrideControlledPaths: [],
-        }),
-      },
-    });
-    expect(store.get().idleLeadNudgeMinIntervalMinutes).toBe(60);
-    expect(
-      (await store.patch({ idleLeadNudgeMinIntervalMinutes: 5 })).idleLeadNudgeMinIntervalMinutes,
-    ).toBe(5);
-    expect(loadPersistedConfig(root).daemon?.idleLeadNudgeMinIntervalMinutes).toBe(5);
-    for (const value of [0, -1, 1.5])
-      await expect(store.patch({ idleLeadNudgeMinIntervalMinutes: value })).rejects.toThrow();
-    writeFileSync(
-      path.join(root, "config.json"),
-      JSON.stringify({ daemon: { idleLeadNudgeMinIntervalMinutes: 30 } }),
-    );
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.idleLeadNudgeMinIntervalMinutes"]);
-    expect(store.get().idleLeadNudgeMinIntervalMinutes).toBe(30);
-    writeFileSync(path.join(root, "config.json"), JSON.stringify({}));
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.idleLeadNudgeMinIntervalMinutes"]);
-    expect(store.get().idleLeadNudgeMinIntervalMinutes).toBe(60);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("MCP injection label maps replace, persist, clear, and reload independently", async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "mcp-inject-labels-"));
-  try {
-    const store = new DaemonConfigStore(root, reloadableConfig({}), undefined, {
-      reloadSource: {
-        resolve: (persisted) => ({
-          mutable: reloadableConfig(persisted),
-          overrideControlledPaths: [],
-        }),
-      },
-    });
-    const changes: unknown[] = [];
-    store.onFieldChange("mcp.injectLabels", (value) => {
-      changes.push(value);
-    });
-    await store.patch({ mcp: { injectLabels: { "fulcra.mcp": "on", role: "lead" } } });
-    expect(loadPersistedConfig(root).daemon?.mcp?.injectLabels).toEqual({
-      "fulcra.mcp": "on",
-      role: "lead",
-    });
-    await store.patch({ mcp: { injectLabels: { "fulcra.mcp": "on" } } });
-    expect(store.get().mcp.injectLabels).toEqual({ "fulcra.mcp": "on" });
-    await store.patch({ mcp: { injectLabels: {} } });
-    expect(store.get().mcp.injectLabels).toEqual({});
-    expect(loadPersistedConfig(root).daemon?.mcp?.injectLabels).toEqual({});
-    writeFileSync(
-      path.join(root, "config.json"),
-      JSON.stringify({ daemon: { mcp: { injectLabels: { role: "lead" } } } }),
-    );
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.mcp.injectLabels"]);
-    expect(store.get().mcp.injectLabels).toEqual({ role: "lead" });
-    writeFileSync(path.join(root, "config.json"), JSON.stringify({}));
-    expect((await store.reload()).appliedPaths).toEqual(["daemon.mcp.injectLabels"]);
-    expect(store.get().mcp.injectLabels).toBeUndefined();
-    expect(store.get().mcp.injectIntoAgents).toBe(false);
-    expect(changes).toEqual([
-      { "fulcra.mcp": "on", role: "lead" },
-      { "fulcra.mcp": "on" },
-      {},
-      { role: "lead" },
-      undefined,
-    ]);
-    await expect(
-      store.patch({ mcp: { injectLabels: { role: 1 } as unknown as Record<string, string> } }),
-    ).rejects.toThrow();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 describe("DaemonConfigStore speech settings", () => {
   const tempDirs: string[] = [];
 
@@ -1738,6 +2036,23 @@ describe("DaemonConfigStore speech settings", () => {
     });
     return { paseoHome, store, applied, persisted };
   }
+
+  test("persists rejected dictation pairs only on this host without reconfiguring speech", async () => {
+    const { store, paseoHome, applied } = createSpeechStore();
+    const reject = (original: string) =>
+      store.patch({ features: { dictation: { rejectName: { original, name: "NovaForge" } } } });
+    await Promise.all([reject("Nova Forge"), reject("nova forge"), reject("Novaforg")]);
+    expect(store.rejectedDictationNames()).toHaveLength(2);
+    const saved = loadPersistedConfig(paseoHome);
+    expect(saved.features?.dictation?.rejectedNamePairs).toEqual(store.rejectedDictationNames());
+    expect(JSON.stringify(saved)).not.toContain("Nova");
+    expect(createSpeechStore(saved).store.rejectedDictationNames()).toEqual(
+      store.rejectedDictationNames(),
+    );
+    expect(createSpeechStore().store.rejectedDictationNames()).toEqual([]);
+    expect(applied).toEqual([]);
+    await expect(reject("../file")).rejects.toThrow();
+  });
 
   test("reads, patches, and clears local STT language without losing it on other saves", async () => {
     const { paseoHome, store } = createSpeechStore({
@@ -1967,6 +2282,57 @@ test("usage policy persists across restart and live reload", async () => {
     );
     await store.reload();
     expect(store.get().usage).toEqual({ enabled: true });
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("rejects disabling plugins while an enabled required plugin is configured", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "required-plugin-config-"));
+  try {
+    const initial = reloadableConfig({
+      pluginsEnabled: true,
+      plugins: {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+      },
+    });
+    const store = new DaemonConfigStore(paseoHome, initial, undefined, {
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: reloadableConfig(persisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+
+    await expect(store.patch({ pluginsEnabled: false })).rejects.toThrow(
+      /Cannot disable plugins while required plugins are enabled: guard/,
+    );
+    expect(store.get().pluginsEnabled).toBe(true);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        pluginsEnabled: false,
+        plugins: {
+          guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+        },
+      }),
+    );
+    await expect(store.reload()).rejects.toThrow(
+      /Cannot disable plugins while required plugins are enabled: guard/,
+    );
+    expect(store.get().pluginsEnabled).toBe(true);
+
+    await store.patch({
+      plugins: {
+        guard: { source: "directory", path: "/plugins/guard", enabled: true },
+      },
+    });
+    await expect(store.patch({ pluginsEnabled: false })).resolves.toMatchObject({
+      pluginsEnabled: false,
+    });
   } finally {
     rmSync(paseoHome, { recursive: true, force: true });
   }

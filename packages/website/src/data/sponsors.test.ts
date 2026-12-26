@@ -1,33 +1,35 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { SPONSORS, sponsorHref } from "./sponsors";
+import { SPONSORS, SPONSOR_CONTACT_HREF, sponsorHref } from "./sponsors";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const WEBSITE_PUBLIC = fileURLToPath(new URL("../../public", import.meta.url));
 // Each README invites sponsors to the sponsor page in its own language, where the website has one.
-// FULCRA(FU-657): Fulcra replaces the English README.md with its own, which has no Paseo sponsor
-// table. The upstream translated READMEs keep theirs and are still checked.
 const READMES = [
+  { readme: "README.md", sponsorPage: "https://paseo.sh/sponsor" },
   { readme: "README.zh-CN.md", sponsorPage: "https://paseo.sh/zh-CN/sponsor" },
   { readme: "README.ja.md", sponsorPage: "https://paseo.sh/sponsor" },
   { readme: "README.ko.md", sponsorPage: "https://paseo.sh/sponsor" },
 ];
 const README_SPONSOR_CELLS = 3;
 
-describe("sponsorHref", () => {
-  it("tags the link with the placement it is shown in", () => {
-    const sponsor = {
-      name: "Acme",
-      url: "https://acme.dev",
-      logo: { onDark: "", onLight: "" },
-      description: "",
-    };
+const ACME = {
+  name: "Acme",
+  url: "https://acme.dev",
+  logo: { onDark: "", onLight: "" },
+  description: "",
+};
 
-    expect(sponsorHref(sponsor, "website")).toBe(
-      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor",
+describe("sponsorHref", () => {
+  it("tags a website link with the surface it is shown on", () => {
+    expect(sponsorHref(ACME, "website", "docs-footer")).toBe(
+      "https://acme.dev/?utm_source=paseo&utm_medium=website&utm_campaign=sponsor&utm_content=docs-footer",
     );
-    expect(sponsorHref(sponsor, "x")).toBe(
+  });
+
+  it("tags a link outside the website with its channel only", () => {
+    expect(sponsorHref(ACME, "x")).toBe(
       "https://acme.dev/?utm_source=paseo&utm_medium=x&utm_campaign=sponsor",
     );
   });
@@ -70,4 +72,10 @@ describe("SPONSORS", () => {
       ]);
     },
   );
+});
+
+describe("SPONSOR_CONTACT_HREF", () => {
+  it("opens an email to Mo about sponsorship", () => {
+    expect(SPONSOR_CONTACT_HREF).toBe("mailto:mo@paseo.sh?subject=Paseo%20sponsorship");
+  });
 });

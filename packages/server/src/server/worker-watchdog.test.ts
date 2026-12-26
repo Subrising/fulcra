@@ -54,15 +54,25 @@ async function runWithWatchdog(options: string, body: string) {
 // The main thread is blocked forever, as on 11 Oct: no timer or signal handler on it can run.
 const BLOCK_MAIN_THREAD = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);";
 
+function expectForcedExit(result: Awaited<ReturnType<typeof runWithWatchdog>>) {
+  // Windows returns the termination status instead of a POSIX signal.
+  if (process.platform === "win32") {
+    expect(result.signal).toBeNull();
+    expect(result.code, result.output).toBe(1);
+  } else {
+    expect(result.signal, result.output).toBe("SIGKILL");
+  }
+  expect(result.ms).toBeLessThan(10_000);
+}
+
 describe("worker watchdog thread", () => {
   test("a stop that never finishes is killed at the deadline, although the main thread is blocked", async () => {
     const result = await runWithWatchdog(
       "{ stopDeadlineMs: 500, checkMs: 50 }",
       `watchdog.stopStarted(); ${BLOCK_MAIN_THREAD}`,
     );
-    expect(result.signal, result.output).toBe("SIGKILL");
+    expectForcedExit(result);
     expect(result.output).toContain("stop-deadline");
-    expect(result.ms).toBeLessThan(10_000);
   }, 20_000);
 
   test("an orphaned worker with a blocked main thread is killed", async () => {
@@ -71,7 +81,7 @@ describe("worker watchdog thread", () => {
       "{ supervisorPid: 999999, orphanSilenceMs: 500, checkMs: 50 }",
       BLOCK_MAIN_THREAD,
     );
-    expect(result.signal, result.output).toBe("SIGKILL");
+    expectForcedExit(result);
     expect(result.output).toContain("orphan");
   }, 20_000);
 

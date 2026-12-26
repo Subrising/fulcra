@@ -1,7 +1,8 @@
-import { parseConnectionOfferFromUrl, type ConnectionOffer } from "./connection-offer.js";
+import { parseConnectionOfferFromUrl, type ConnectionOffer } from "./connection-offer-wire.js";
 import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
+  isLocalWebSocketUrl,
   normalizeHostPort,
   parseConnectionUri,
   parseRelayConnectionUri,
@@ -20,8 +21,18 @@ export type HostTarget =
       description: string;
     };
 
+/**
+ * How a Node client reaches a daemon: a host connection string it dials, or a
+ * host routed through the daemon that `via` dials. `originPassword` authenticates
+ * the client session to that origin daemon.
+ */
+export type HostTransportSpec =
+  | string
+  | { via: string; serverId: string; originServerId?: string; originPassword?: string };
+
 /** The shared saved-host and CLI grammar. Errors never echo credential-bearing input. */
 export function parseHostTarget(input: string): HostTarget {
+  refuseExposedPassword(input.trim());
   try {
     return parse(input.trim());
   } catch {
@@ -33,6 +44,55 @@ export function parseHostTarget(input: string): HostTarget {
     );
   }
 }
+/**
+ * FULCRA(pairing): a pairing link may carry the daemon password, only as
+ * `fulcra://pair?password=...#offer=...`. A web address would send it to a web server, so it is
+ * refused here, before anything dials.
+ */
+function refuseExposedPassword(input: string): void {
+  const web = /^https?:/i.test(input);
+  const exposed = web
+    ? webLinkMayHoldPassword(input)
+    : linkPassword(input) !== undefined && !input.startsWith("fulcra://pair?");
+  if (!exposed) return;
+  throw Object.assign(
+    new Error(
+      "A password is accepted only in a fulcra://pair link. Do not put it in a web address or another link.",
+    ),
+    { code: "invalid_connection" },
+  );
+}
+
+/** A link that cannot be decoded cannot be checked, so it counts as one that holds a password. */
+function webLinkMayHoldPassword(input: string): boolean {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(input);
+  } catch {
+    return true;
+  }
+  if (/^https?:\/\/[^/?#]*:[^/?#]*@/i.test(decoded)) return true;
+  // URLSearchParams decodes a name a second time, as the reader of a #connect= link does.
+  const names = [...new URLSearchParams(decoded.replace(/[?#]/g, "&")).keys()];
+  return names.some((name) => name.toLowerCase() === "password");
+}
+
+/** The `password` of the part before `#offer=`. */
+function linkPassword(input: string): string | undefined {
+  const fragment = input.indexOf("#offer=");
+  const query = input.indexOf("?");
+  if (fragment < 0 || query < 0 || query > fragment) return undefined;
+  return new URLSearchParams(input.slice(query + 1, fragment)).get("password") || undefined;
+}
+
+/**
+ * True when the connection's bytes never leave this machine. An SSH target dials a
+ * loopback tunnel, and a relay forwards elsewhere, so neither is local.
+ */
+export function isLocalHostTarget(target: HostTarget): boolean {
+  return target.kind === "socket" && !target.offer && isLocalWebSocketUrl(target.url);
+}
+
 function parse(input: string): HostTarget {
   if (!input) throw new Error("empty");
   if (input.startsWith("ssh://")) {
@@ -44,7 +104,7 @@ function parse(input: string): HostTarget {
     return relayTarget(relay.offer, relay.password);
   }
   const offer = parseConnectionOfferFromUrl(input);
-  if (offer) return relayTarget(offer);
+  if (offer) return relayTarget(offer, linkPassword(input));
   if (
     input.startsWith("unix://") ||
     input.startsWith("pipe://") ||
@@ -78,6 +138,7 @@ function relayTarget(offer: ConnectionOffer, password?: string): HostTarget {
     url: buildRelayWebSocketUrl({
       endpoint,
       serverId: offer.serverId,
+      ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
       role: "client",
       useTls: offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(offer.relay.endpoint),
     }),

@@ -33,8 +33,8 @@ export interface UseChatOutlineInput {
   enabled: boolean;
   viewportRef: RefObject<StreamViewportHandle | null>;
   onJumpError: () => void;
-  // Message ids of the history the viewport has mounted. Live head messages are always mounted.
-  mountedHistoryMessageIds?: ReadonlySet<string>;
+  // Mounted messages exclude folded updates, including those in the live head.
+  mountedHistoryMessageIds?: Pick<ReadonlySet<string>, "has">;
   revealLoadedMessage?: (messageId: string) => boolean;
 }
 
@@ -48,7 +48,13 @@ export interface ChatOutline {
 function latestPromptSeqIn(items: StreamItem[], timelineEpoch: string | null): number {
   let latest = -1;
   for (const item of items) {
-    if (item.kind === "user_message" && item.timelineCursor?.epoch === timelineEpoch) {
+    if (
+      (item.kind === "user_message" ||
+        (item.kind === "tool_call" &&
+          item.payload.source === "agent" &&
+          item.payload.data.agentMessage?.event === "message")) &&
+      item.timelineCursor?.epoch === timelineEpoch
+    ) {
       latest = Math.max(latest, item.timelineCursor.seq);
     }
   }
@@ -163,9 +169,7 @@ export function useChatOutline({
     if (target) {
       if (pendingJump.hasScrolled) return;
       const isMounted =
-        mountedHistoryMessageIds === undefined ||
-        mountedHistoryMessageIds.has(target.id) ||
-        loadedHead.includes(target);
+        mountedHistoryMessageIds === undefined || mountedHistoryMessageIds.has(target.id);
       if (!isMounted) {
         revealLoadedMessage?.(target.id);
         return;

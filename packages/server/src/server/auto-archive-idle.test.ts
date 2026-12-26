@@ -3,6 +3,8 @@ import { describe, expect, test, vi } from "vitest";
 import type { StoredAgentRecord } from "./agent/agent-storage.js";
 import {
   DONE_IDLE_MS,
+  archiveHours,
+  confirmedWorker,
   openLedgerTextOf,
   pickAutoArchive,
   runAutoArchivePass,
@@ -44,6 +46,50 @@ function input(
     ...extra,
   };
 }
+
+test("archive needs explicit opt-in and never shortens the 24 hour guard", () => {
+  expect(archiveHours()).toBe(0);
+  expect(archiveHours({ autoArchiveClosedAfterHours: 48 })).toBe(0);
+  expect(archiveHours({ autoArchiveFinishedWorkers: true, autoArchiveClosedAfterHours: 1 })).toBe(
+    24,
+  );
+  expect(archiveHours({ autoArchiveFinishedWorkers: true, autoArchiveClosedAfterHours: 0 })).toBe(
+    0,
+  );
+});
+
+test("only a delivered current turn to the worker's lead counts", () => {
+  const worker = record("worker", {
+    lastSettledTurnId: "current",
+    labels: { "fulcra.reports-to": "parent" },
+    finishNotice: {
+      messageId: "m",
+      owner: "native",
+      turnId: "current",
+      status: "delivered",
+      reason: "finished",
+      endedAt: NOW - 2 * HOUR,
+      parentId: "parent",
+    },
+  });
+  expect(confirmedWorker(worker)).toBe(true);
+  for (const change of [
+    { lastSettledTurnId: "new" },
+    { resumeOnStartup: true },
+    { internal: true },
+    { lastUserMessageAt: new Date(NOW).toISOString() },
+    { owner: {} },
+    { labels: { "fulcra.reports-to": "other" } },
+    { previousFinishNotices: [{ status: "pending" }] },
+    { finishNotice: { ...worker.finishNotice, status: "pending" } },
+    ...["prime", "planning", "owner", "lead", "orchestration"].map((role) => ({
+      labels: { ...worker.labels, "fulcra.role": role },
+    })),
+    { labels: { ...worker.labels, "fulcra.seat": "main-assistant" } },
+  ]) {
+    expect(confirmedWorker({ ...worker, ...change } as StoredAgentRecord)).toBe(false);
+  }
+});
 
 describe("pickAutoArchive closed sessions", () => {
   test("a closed session idle for 24 h is due", () => {

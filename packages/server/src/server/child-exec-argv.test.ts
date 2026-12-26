@@ -1,135 +1,89 @@
-import { fork } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import type { fork } from "node:child_process";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { daemonChildExecArgv } from "./child-exec-argv.js";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { describe, expect, test, vi } from "vitest";
+import { inspectOutOfProcess } from "./directory-access.js";
+import { PluginCompiler } from "./plugins/compiler.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
+import { launchTerminalWorker } from "../terminal/terminal-worker-launch.js";
 import { resolveWorkerExecArgv as pluginHostExecArgv } from "./plugins/runtime.js";
 import { resolveWorkerExecArgv as speechWorkerExecArgv } from "./speech/providers/local/worker-client.js";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { buildSelfNodeCommand } from "./paseo-env.js";
 
-const packagedUrl = "file:///app/dist/server/server/module.js";
-const sourceUrl = "file:///repo/packages/server/src/server/module.ts";
+// FULCRA(security): no child of the daemon opens a Node inspector on SIGUSR1 (FU-466 of 0.2.48).
 
-describe("daemon child execArgv (FU-466)", () => {
-  afterEach(() => {
-    vi.doUnmock("./inspector-flavour.js");
-    vi.resetModules();
-  });
+const launched = vi.hoisted(() => ({ args: [] as string[] }));
+vi.mock("./paseo-env.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  buildSelfNodeCommand: (args: string[]) => {
+    launched.args = args;
+    return { command: process.execPath, args: ["-e", "process.exit(1)"], env: process.env };
+  },
+}));
 
-  it("daemonChildExecArgv: a packaged child starts with --disable-sigusr1", () => {
-    expect(daemonChildExecArgv(packagedUrl, new URL("file:///app/loader.mjs"))).toEqual([
+const packagedUrl = pathToFileURL("/app/dist/server/server/module.js").href;
+const sourceUrl = pathToFileURL("/repo/packages/server/src/server/plugins/module.ts").href;
+
+describe("daemon children start without a SIGUSR1 inspector", () => {
+  test.each([
+    ["plugin host", pluginHostExecArgv],
+    ["speech worker", speechWorkerExecArgv],
+  ])("%s", (_name, execArgv) => {
+    expect(execArgv(packagedUrl)).toEqual(["--disable-sigusr1"]);
+    expect(execArgv(sourceUrl).slice(0, 2)).toEqual([
       "--disable-sigusr1",
+      "--experimental-strip-types",
     ]);
   });
 
-  it("daemonChildExecArgv: a source child keeps the loader flags after the inspector flags", () => {
-    const argv = daemonChildExecArgv(sourceUrl, new URL("file:///repo/loader.mjs"));
-    expect(argv[0]).toBe("--disable-sigusr1");
-    expect(argv.slice(1, 3)).toEqual(["--experimental-strip-types", "--import"]);
+  test("plugin compiler", async () => {
+    let execArgv: string[] = [];
+    const compiler = new PluginCompiler(((_url: URL, _args: string[], options: object) => {
+      execArgv = (options as { execArgv: string[] }).execArgv;
+      throw new Error("made-up fork");
+    }) as unknown as typeof fork);
+    await expect(compiler.run({ kind: "prepare" } as never)).rejects.toThrow("made-up fork");
+    expect(execArgv[0]).toBe("--disable-sigusr1");
   });
 
-  it("daemonChildExecArgv: drops empty flags and keeps no stray empty string", async () => {
-    vi.resetModules();
-    vi.doMock("./inspector-flavour.js", () => ({ packagedInspectorFlags: () => ["", "--x"] }));
-    const mocked = await import("./child-exec-argv.js");
-    expect(mocked.daemonChildExecArgv(packagedUrl, new URL("file:///l.mjs"))).toEqual(["--x"]);
+  test.skipIf(process.platform === "win32")("folder check child", async () => {
+    const dir = createTempDirSync("child-argv-check-");
+    const record = path.join(dir, "args");
+    const fake = path.join(dir, "fake-node");
+    writeFileSync(fake, `#!/bin/sh\nprintf '%s' "$1" > "${record}"\n`);
+    chmodSync(fake, 0o700);
+    await inspectOutOfProcess([dir], { timeoutMs: 5000, execPath: fake });
+    expect(readFileSync(record, "utf8")).toBe("--disable-sigusr1");
   });
 
-  it("daemonChildExecArgv: the gate flavour (no flags) gives an empty list for a packaged child", async () => {
-    vi.resetModules();
-    vi.doMock("./inspector-flavour.js", () => ({ packagedInspectorFlags: () => [] }));
-    const mocked = await import("./child-exec-argv.js");
-    const argv = mocked.daemonChildExecArgv(packagedUrl, new URL("file:///l.mjs"));
-    expect(argv).toEqual([]);
-    expect(argv).not.toContain("");
+  // Ways to start the daemon that do not go through the command line or the desktop app.
+  test.each([
+    ["npm start", "packages/server/package.json", /"start": "node --disable-sigusr1 dist/],
+    [
+      "Nix wrapper",
+      "nix/package.nix",
+      /--add-flags "--disable-sigusr1 \$out[^"]*supervisor-entrypoint/,
+    ],
+    [
+      "Docker entrypoint",
+      "docker/base/rootfs/usr/local/bin/paseo-docker-entrypoint",
+      /exec gosu paseo node --disable-sigusr1 "\$entry"[\s\S]*exec node --disable-sigusr1 "\$entry"/,
+    ],
+  ])("%s", (_name, file, expected) => {
+    const root = fileURLToPath(new URL("../../../../", import.meta.url));
+    expect(readFileSync(path.join(root, file), "utf8")).toMatch(expected);
   });
 
-  it("plugin host: resolveWorkerExecArgv gives a packaged child --disable-sigusr1", () => {
-    expect(pluginHostExecArgv(packagedUrl)).toEqual(["--disable-sigusr1"]);
-    expect(pluginHostExecArgv(sourceUrl)[0]).toBe("--disable-sigusr1");
+  // The launcher starts the worker with its own Node flags, so the worker gets the flag too.
+  test("terminal worker launcher", async () => {
+    const home = createTempDirSync("child-argv-");
+    await expect(
+      launchTerminalWorker({
+        paseoHome: home,
+        paseoVersion: "0.0.0",
+        entry: { scriptPath: "worker.mjs", execArgv: [] },
+      }),
+    ).rejects.toThrow("Terminal worker failed to start");
+    expect(launched.args.slice(0, 2)).toEqual(["--disable-sigusr1", "worker.mjs"]);
   });
-
-  // FULCRA(FU-657): upstream v0.15 starts the terminal worker through a detached launcher
-  // (terminal-worker-launch.ts -> buildSelfNodeCommand), and the launcher spawns the worker with its
-  // own process.execArgv. resolveWorkerExecArgv is gone, so check both links of that chain.
-  it("terminal worker: the launcher command starts with --disable-sigusr1 and the worker inherits it", () => {
-    expect(buildSelfNodeCommand(["worker.mjs", "--launch"]).args).toEqual([
-      "--disable-sigusr1",
-      "worker.mjs",
-      "--launch",
-    ]);
-    const launcher = readFileSync(
-      fileURLToPath(new URL("../terminal/terminal-worker-process.ts", import.meta.url)),
-      "utf8",
-    );
-    expect(launcher).toMatch(/spawn\(\s*process\.execPath,\s*\[\s*\.\.\.process\.execArgv,/);
-  });
-
-  it("speech worker: resolveWorkerExecArgv gives a packaged child --disable-sigusr1", () => {
-    expect(speechWorkerExecArgv(packagedUrl)).toEqual(["--disable-sigusr1"]);
-    expect(speechWorkerExecArgv(sourceUrl)[0]).toBe("--disable-sigusr1");
-  });
-
-  // The child reports node:inspector.url() after SIGUSR1. --inspect-port=0 picks a free port, so the result
-  // does not depend on port 9229 being free.
-  async function inspectorUrlAfterSigusr1(execArgv: string[]): Promise<string | undefined> {
-    const dir = mkdtempSync(path.join(tmpdir(), "child-exec-argv-"));
-    const script = path.join(dir, "child.mjs");
-    writeFileSync(
-      script,
-      [
-        'import inspector from "node:inspector";',
-        'process.on("message", () => {',
-        "  setTimeout(() => {",
-        "    const url = inspector.url();",
-        "    if (url) inspector.close();",
-        "    process.send({ url });",
-        "  }, 300);",
-        "});",
-        "setInterval(() => {}, 1000);",
-        'process.send("up");',
-        "",
-      ].join("\n"),
-    );
-    const child = fork(script, [], {
-      execArgv: [...execArgv, "--inspect-port=0"],
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-    });
-    try {
-      await new Promise((resolve, reject) => {
-        child.once("message", resolve);
-        child.once("error", reject);
-        child.once("exit", () => reject(new Error("child exited before it was ready")));
-      });
-      const report = new Promise<{ url?: string }>((resolve, reject) => {
-        child.on("message", (message) => resolve(message as { url?: string }));
-        child.once("exit", () => reject(new Error("child exited after SIGUSR1")));
-      });
-      child.kill("SIGUSR1");
-      setTimeout(() => child.send("report"), 100);
-      return (await report).url;
-    } finally {
-      child.kill("SIGKILL");
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  it.skipIf(process.platform === "win32")(
-    "a forked child ignores SIGUSR1 and opens no inspector",
-    async () => {
-      // FULCRA(FU-657): the terminal worker gets its flags from buildSelfNodeCommand now.
-      const flags = buildSelfNodeCommand([]).args;
-      expect(await inspectorUrlAfterSigusr1(flags)).toBeUndefined();
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "control: the same child without the flag opens an inspector on SIGUSR1",
-    async () => {
-      expect(await inspectorUrlAfterSigusr1([])).toMatch(/^ws:\/\//);
-    },
-  );
 });

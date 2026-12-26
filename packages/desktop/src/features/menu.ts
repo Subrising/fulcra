@@ -1,6 +1,5 @@
 import { app, Menu, BrowserWindow, ipcMain } from "electron";
 import { getActivePaseoBrowserWebContentsForHostWindow } from "./browser-webviews/index.js";
-import { APP_DISPLAY_NAME } from "../app-display-name.js";
 
 interface ShowContextMenuInput {
   kind?: "terminal";
@@ -65,28 +64,34 @@ export function reloadActiveBrowserOrWindow({
   win.webContents.reload();
 }
 
-function buildApplicationMenuTemplate(
+export function buildApplicationMenuTemplate(
   options: ApplicationMenuOptions,
   capturing: boolean,
 ): Electron.MenuItemConstructorOptions[] {
   const isMac = process.platform === "darwin";
   const zoomEnabled = !capturing;
+  const closeWindowItem: Electron.MenuItemConstructorOptions = { role: "close" };
+  if (!isMac) {
+    // Electron's Close role defaults to Ctrl+W, which Paseo uses to close tabs.
+    closeWindowItem.accelerator = "";
+    closeWindowItem.registerAccelerator = false;
+  }
 
   return [
     ...(isMac
       ? [
           {
-            label: APP_DISPLAY_NAME,
+            label: app.name,
             submenu: [
-              { role: "about" as const, label: `About ${APP_DISPLAY_NAME}` },
+              { role: "about" as const },
               { type: "separator" as const },
               { role: "services" as const },
               { type: "separator" as const },
-              { role: "hide" as const, label: `Hide ${APP_DISPLAY_NAME}` },
+              { role: "hide" as const },
               { role: "hideOthers" as const },
               { role: "unhide" as const },
               { type: "separator" as const },
-              { role: "quit" as const, label: `Quit ${APP_DISPLAY_NAME}` },
+              { role: "quit" as const },
             ],
           },
         ]
@@ -176,7 +181,7 @@ function buildApplicationMenuTemplate(
         { role: "zoom" },
         ...(isMac
           ? [{ type: "separator" as const }, { role: "front" as const }]
-          : [{ role: "close" as const }]),
+          : [closeWindowItem]),
       ],
     },
   ];

@@ -8,6 +8,7 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { MarkedDraft } from "../input/name-marks";
 import type { ComposerInputMode } from "@/composer/input-mode";
 
 export interface ComposerSelection {
@@ -18,6 +19,7 @@ export interface ComposerSelection {
 /** What an unmounting editor leaves for the next mount of the same session. */
 export interface ComposerRetainedEditor {
   selection: ComposerSelection;
+  marked?: MarkedDraft | null;
   /** The editor was focused, or meant to regain focus once its pane became active. */
   focused: boolean;
 }
@@ -30,6 +32,14 @@ export interface ComposerRetainedEditor {
  */
 export class ComposerEditingSession {
   private fullscreen = false;
+  private trayOccupied = false;
+  setAttachmentTrayOccupied(occupied: boolean) {
+    this.trayOccupied = occupied;
+  }
+  hasAttachments() {
+    return this.trayOccupied;
+  }
+
   private editor: {
     getText(): string;
     replaceText(text: string, selection: ComposerSelection): void;
@@ -44,6 +54,9 @@ export class ComposerEditingSession {
     return () => {
       if (this.editor === editor) this.editor = null;
     };
+  }
+  focus() {
+    this.editor?.focus();
   }
   insertCommand(command: string) {
     const editor = this.editor;
@@ -181,6 +194,13 @@ export function ComposerEditingScope({
 }) {
   const scope = useMemo(() => ({ tabId, targetKey }), [tabId, targetKey]);
   return <ScopeContext.Provider value={scope}>{children}</ScopeContext.Provider>;
+}
+/**
+ * Composers inside edit in sessions of their own, apart from the workspace tab around them: a
+ * plugin's `AgentChat` in a panel must not share the panel's fullscreen, caret or command target.
+ */
+export function LocalComposerEditingScope({ children }: { children: ReactNode }) {
+  return <ScopeContext.Provider value={null}>{children}</ScopeContext.Provider>;
 }
 export function useComposerEditingSession(
   purpose: ComposerInputMode,

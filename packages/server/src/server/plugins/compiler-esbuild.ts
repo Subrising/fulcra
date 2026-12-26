@@ -3,7 +3,13 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { PLUGIN_SDK_SPECIFIERS } from "./plugin-sdk-specifiers.js";
 const nodeRequire = createRequire(import.meta.url);
-export const SERVER_HOST_MODULES = [...PLUGIN_SDK_SPECIFIERS, "zod"];
+// Desktop plugin sources live outside the archive. Resolve the small read-only
+// projection from the host package, without copying the pool into the bundle.
+export const SERVER_HOST_MODULES = [
+  ...PLUGIN_SDK_SPECIFIERS,
+  "zod",
+  "@getpaseo/server/fulcra-pool-summary",
+];
 const ESBUILD_BINARY_PATH = "ESBUILD_BINARY_PATH";
 
 // esbuild resolves its own platform binary via require.resolve() the first time its

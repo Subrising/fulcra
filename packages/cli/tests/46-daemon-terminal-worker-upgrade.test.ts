@@ -10,8 +10,8 @@
  *    `stop --keep-terminals` and moving A's node-pty, worker bundle and shell integration away,
  *    a daemon from B adopts the same worker and opens a new, working terminal in it with B's
  *    environment and CLI, while the first terminal keeps A's.
- * 2. Worker protocol versions (PASEO_TERMINAL_WORKER_PROTOCOL_OVERRIDE): protocols 0–4
- *    are obsolete unreleased wires, so their programs/workers/copies are closed and a current
+ * 2. Worker protocol versions (PASEO_TERMINAL_WORKER_PROTOCOL_OVERRIDE): protocols 0–6
+ *    are obsolete wires, so their programs/workers/copies are closed and a current
  *    worker serves new terminals. A truly newer protocol is left running, reported as
  *    terminal_worker_incompatible, and closed by `daemon stop`.
  *
@@ -49,7 +49,7 @@ const paseoHome = join(root, "home");
 const cliHome = join(root, "os-home");
 const workDir = join(root, "work");
 for (const dir of [paseoHome, cliHome, workDir]) mkdirSync(dir, { recursive: true });
-const currentProtocolVersion = 5;
+const currentProtocolVersion = 8;
 const zsh = ["/bin/zsh", "/usr/bin/zsh"].find((candidate) => existsSync(candidate)) ?? null;
 
 interface Installation {
@@ -104,6 +104,10 @@ function createInstallation(name: string, version: string): Installation {
     cpSync(join(repoRoot, "packages/server/dist", part), join(serverDir, "dist", part), {
       recursive: true,
     });
+  }
+  // The published package also ships these source modules; the built server imports them.
+  for (const folder of ["fulcra-recovery", "fulcra-accounts"]) {
+    cpSync(join(repoRoot, "packages/server", folder), join(serverDir, folder), { recursive: true });
   }
   const cliDir = join(modules, "@getpaseo", "cli");
   mkdirSync(cliDir, { recursive: true });
@@ -382,7 +386,8 @@ const b = createInstallation("B", "0.99.0");
 let restoreA: (() => void) | null = null;
 let passed = false;
 let lastListen = "";
-const competingListener = createServer();
+// A probe of the reused port must not leave an unread socket blocking server.close().
+const competingListener = createServer((socket) => socket.destroy());
 
 try {
   for (const [field, value] of [
@@ -414,7 +419,13 @@ try {
   console.log("Test 2: B adopts the worker after A's runtime files are gone");
   await stopDaemon(a, true);
   restoreA = moveRuntimeAway(a);
-  await startDaemon(b, zsh ? { SHELL: zsh } : {});
+  const binding = join(b.dir, "node_modules", "node-pty");
+  renameSync(binding, binding + ".away");
+  try {
+    await startDaemon(b, zsh ? { SHELL: zsh } : {});
+  } finally {
+    renameSync(binding + ".away", binding);
+  }
   assert.deepEqual(
     workerRecords().map((record) => record.pid),
     [firstWorker.pid],
@@ -456,9 +467,9 @@ try {
   });
   console.log(`Competing listener owns released port ${releasedPort}`);
 
-  // There is no supported previous wire at protocol 5. Future previous-version classification
-  // is covered by terminal-worker-protocol.test.ts; do not simulate an unreleased drain adapter.
-  for (const protocolVersion of [0, 1, 2, 3, 4]) {
+  // Protocols 0–6 have no draining adapter. Protocol 7 is the supported previous wire;
+  // its classification is covered by terminal-worker-protocol.test.ts.
+  for (const protocolVersion of [0, 1, 2, 3, 4, 5, 6]) {
     console.log(`Test 4: obsolete protocol ${protocolVersion} is closed before serving terminals`);
     const obsolete = await leaveWorkerWithProtocol(
       a,

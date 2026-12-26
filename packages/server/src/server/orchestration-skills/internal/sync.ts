@@ -11,8 +11,7 @@ import {
 
 export interface SkillSyncOptions {
   sourceDir: string;
-  agentsDir: string;
-  claudeDir: string;
+  installDirs: readonly string[];
   codexDir: string;
   skillNames: readonly string[];
   onSkillError?: (skillName: string, error: unknown) => void;
@@ -235,6 +234,36 @@ async function assertManagedPathsStayInsideSkill(rootDir: string, rels: readonly
   }
 }
 
+function hasLink(dir: string): boolean {
+  try {
+    assertInstructionPath(dir);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+async function realOrSame(p: string): Promise<string> {
+  const real = await fs.realpath(p).catch(() => null);
+  if (real !== null) return real;
+  const parent = path.dirname(p);
+  return parent === p ? p : path.join(await realOrSame(parent), path.basename(p));
+}
+
+/**
+ * Where Fulcra may write for `dir`, or null when a link leads out of our own skill roots.
+ * A linked folder belongs to the user. A link from one of our roots into another is our own copy.
+ */
+export async function ownSkillDir(dir: string, roots: readonly string[]): Promise<string | null> {
+  if (!hasLink(dir)) return dir;
+  const real = await realOrSame(dir);
+  for (const root of roots) {
+    if (hasLink(root)) continue;
+    if (real.startsWith((await realOrSame(root)) + path.sep)) return real;
+  }
+  return null;
+}
+
 async function syncDirectoryFiles(
   srcDir: string,
   dstDir: string,
@@ -284,22 +313,29 @@ async function syncDirectoryFiles(
 }
 
 export interface RemoveSkillTargets {
-  agentsDir: string;
-  claudeDir: string;
+  installDirs: readonly string[];
   codexDir: string;
 }
 
 export async function removeSkill(skillName: string, targets: RemoveSkillTargets): Promise<void> {
-  const paths = [
-    path.join(targets.agentsDir, skillName),
-    path.join(targets.claudeDir, skillName),
-    ...((await isLegacyCodexCopy(skillName, targets))
-      ? [path.join(targets.codexDir, skillName)]
-      : []),
-  ];
+  const paths = [...targets.installDirs, targets.codexDir].map((root) =>
+    path.join(root, skillName),
+  );
+  let hasError = false;
+  let firstError: unknown = null;
   for (const p of paths) {
-    await fs.rm(p, { recursive: true, force: true });
+    try {
+      await fs.rm(p, { recursive: true, force: true });
+    } catch (error) {
+      // If an ancestor is a regular file, no skill directory can exist below it.
+      if ((error as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+      if (!hasError) {
+        hasError = true;
+        firstError = error;
+      }
+    }
   }
+  if (hasError) throw firstError;
 }
 
 async function isSameDirectory(a: string, b: string): Promise<boolean> {
@@ -323,7 +359,7 @@ export async function isLegacyCodexCopy(
     const info = await fs.lstat(candidate).catch(() => null);
     if (info?.isSymbolicLink()) return false;
   }
-  for (const root of [targets.agentsDir, targets.claudeDir]) {
+  for (const root of targets.installDirs) {
     if (await isSameDirectory(codexSkillDir, path.join(root, skillName))) return false;
   }
   return true;
@@ -366,6 +402,7 @@ export async function syncSkills(options: SkillSyncOptions): Promise<SkillSyncRe
   const shippedHashes = await readShippedSkillHashes(options.sourceDir);
   let changedFiles = 0;
   let processedSkills = 0;
+  let firstFailure: { error: unknown } | null = null;
 
   for (const skillName of options.skillNames) {
     const bundleSkillDir = path.join(options.sourceDir, skillName);
@@ -373,21 +410,24 @@ export async function syncSkills(options: SkillSyncOptions): Promise<SkillSyncRe
     const bundleStat = await fs.stat(bundleSkillDir).catch(() => null);
     if (!bundleStat?.isDirectory()) continue;
 
+    // Attempt every install root for every skill before throwing so one
+    // unwritable target does not stop updates from reaching healthy targets.
+    let failure: { error: unknown } | null = null;
+    for (const installDir of options.installDirs) {
+      try {
+        const dstDir = await ownSkillDir(path.join(installDir, skillName), [
+          ...options.installDirs,
+          options.codexDir,
+        ]);
+        if (dstDir === null) continue;
+        changedFiles += await syncDirectoryFiles(bundleSkillDir, dstDir, shippedHashes, skillName);
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+
     try {
-      changedFiles += await syncDirectoryFiles(
-        bundleSkillDir,
-        path.join(options.agentsDir, skillName),
-        shippedHashes,
-        skillName,
-      );
-
-      changedFiles += await syncDirectoryFiles(
-        bundleSkillDir,
-        path.join(options.claudeDir, skillName),
-        shippedHashes,
-        skillName,
-      );
-
+      if (failure) throw failure.error;
       // Retain user edits to the old dedicated Codex copy.
       if (await isLegacyCodexCopy(skillName, options)) {
         changedFiles += await retireManagedSkill(path.join(options.codexDir, skillName));
@@ -395,10 +435,11 @@ export async function syncSkills(options: SkillSyncOptions): Promise<SkillSyncRe
 
       processedSkills++;
     } catch (error) {
-      if (!options.onSkillError) throw error;
-      options.onSkillError(skillName, error);
+      if (options.onSkillError) options.onSkillError(skillName, error);
+      else firstFailure ??= { error };
     }
   }
 
+  if (firstFailure) throw firstFailure.error;
   return { changedFiles, processedSkills };
 }

@@ -44,6 +44,8 @@ export interface LineInput {
   mainAssistantId?: string | null;
   /** FU-691: the one chat on this computer that holds the Mac ops lead seat now, if any. */
   macOpsLeadId?: string | null;
+  /** The target made the sender on the sender's computer, by this computer's record. */
+  createdByTarget?: boolean;
 }
 
 export type LineDecision = { allowed: true; why: string } | { allowed: false; reason: string };
@@ -86,6 +88,8 @@ export function findRoleHolder(agents: readonly LineAgent[], role: string): Role
 }
 
 export interface LineStore {
+  createdRemote?(parentId: string, serverId: string, childId: string): Promise<boolean>;
+  pairedServers?(): Promise<string[]>;
   get(id: string): Promise<LineAgent | null>;
   /** The chats on this computer, without internal helpers. */
   list(): Promise<readonly LineAgent[]>;
@@ -121,6 +125,9 @@ export async function decideSend(
   const holder = findRoleHolder(agents, MAIN_ASSISTANT_ROLE);
   const mainAssistantId = holder && "id" in holder ? holder.id : null;
   const macOpsLeadId = soleHolder(agents, MAC_OPS_LEAD_ROLE);
+  const createdByTarget = remote
+    ? await createdFromHere(store, target.id, sender.serverId!, sender.agentId)
+    : false;
   const parentRef = resolveLineRef(reportsTo(senderAgent), mainAssistantId);
   const senderParent =
     parentRef && parentRef !== REPORTS_TO_OWNER
@@ -134,7 +141,20 @@ export async function decideSend(
     localServerId,
     mainAssistantId,
     macOpsLeadId,
+    createdByTarget,
   });
+}
+
+/** True only for a computer that is still paired here. A removed or unknown computer gets nothing. */
+async function createdFromHere(
+  store: LineStore,
+  parentId: string,
+  serverId: string,
+  childId: string,
+): Promise<boolean> {
+  const paired = (await store.pairedServers?.()) ?? [];
+  if (!paired.includes(serverId)) return false;
+  return (await store.createdRemote?.(parentId, serverId, childId)) ?? false;
 }
 
 /** The one live chat that holds a seat; null when none or two do (two are never guessed between). */
@@ -263,6 +283,8 @@ function restrictedRemoteDecision(input: LineInput): LineDecision {
     sender.outboundServerOnly === localServerId
   )
     return { allowed: true, why: "parent" };
+  // The target made this chat on that computer (this computer's own record), so it can report back.
+  if (input.createdByTarget) return { allowed: true, why: "parent" };
   return remoteDecision(input);
 }
 
@@ -396,13 +418,18 @@ export function lineStoreOf(deps: {
   agentManager: { getAgent(id: string): LineAgent | null | undefined };
   agentStorage: {
     get(id: string): Promise<LineAgent | null>;
-    list(): Promise<readonly LineRecord[]>;
+    listActive(): Promise<readonly LineRecord[]>;
+    hasRemoteChild?(parentId: string, serverId: string, childId: string): Promise<boolean>;
   };
+  pairedServers?: () => Promise<string[]>;
 }): LineStore {
   return {
+    createdRemote: async (parentId, serverId, childId) =>
+      (await deps.agentStorage.hasRemoteChild?.(parentId, serverId, childId)) ?? false,
+    pairedServers: deps.pairedServers,
     get: async (id) =>
       (await deps.agentStorage.get(id).catch(() => null)) ?? deps.agentManager.getAgent(id) ?? null,
-    list: async () => (await deps.agentStorage.list()).filter((record) => !record.internal),
+    list: async () => (await deps.agentStorage.listActive()).filter((record) => !record.internal),
   };
 }
 

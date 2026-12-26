@@ -10,10 +10,12 @@ function client(views: unknown[]) {
   let polled = 0;
   return {
     calls,
-    invokePluginRpc: async (_plugin: string, method: string, body: unknown) => {
-      calls.push({ method, input: body });
-      if (method === "organization.ask.start")
-        return { id: "11111111-1111-4111-8111-111111111111" };
+    askStart: async (body: unknown) => {
+      calls.push({ method: "start", input: body });
+      return { id: "11111111-1111-4111-8111-111111111111" };
+    },
+    askResult: async (id: string) => {
+      calls.push({ method: "result", input: id });
       return views[Math.min(polled++, views.length - 1)];
     },
   };
@@ -29,7 +31,7 @@ describe("fulcra ask", () => {
     );
     expect(result).toEqual(answer);
     expect(c.calls[0]).toEqual({
-      method: "organization.ask.start",
+      method: "start",
       input: {
         prompt: "Say hi",
         model: "claude-haiku-5-5",
@@ -38,11 +40,7 @@ describe("fulcra ask", () => {
         timeoutMs: 5000,
       },
     });
-    expect(c.calls.map((call) => call.method)).toEqual([
-      "organization.ask.start",
-      "organization.ask.result",
-      "organization.ask.result",
-    ]);
+    expect(c.calls.map((call) => call.method)).toEqual(["start", "result", "result"]);
   });
 
   it("fails with the host's code and message when the call failed", async () => {
@@ -90,31 +88,30 @@ describe("fulcra ask", () => {
 });
 
 describe("fulcra run --account", () => {
-  const accounts = (list: unknown[]) => ({
-    invokePluginRpc: async () => ({ accounts: list }),
-    fetchAgent: async () => null,
+  const host = (reply: {
+    name: string | null;
+    error: { code: string; message: string } | null;
+  }) => ({
+    asked: [] as string[][],
+    async checkRunAccount(provider: string, account: string) {
+      this.asked.push([provider, account]);
+      return reply;
+    },
   });
-  const work = { id: "a1", name: "Work", provider: "claude", status: { state: "ok" } };
 
-  it("returns the account's name for a usable account, by name or ID, in any case", async () => {
+  it("asks the host and returns the account's name", async () => {
     const { resolveRunAccount } = await import("./account.js");
-    expect(await resolveRunAccount(accounts([work]), "work", "claude")).toBe("Work");
-    expect(await resolveRunAccount(accounts([work]), "A1", "claude")).toBe("Work");
+    const asking = host({ name: "Ultra", error: null });
+    expect(await resolveRunAccount(asking, "ultra", "claude")).toBe("Ultra");
+    expect(asking.asked).toEqual([["claude", "ultra"]]);
   });
 
-  it("fails plainly for an unknown account, a limited one, or one of another provider", async () => {
+  it("fails with the host's code and message", async () => {
     const { resolveRunAccount } = await import("./account.js");
-    const limited = { ...work, status: { state: "limited", until: "2026-10-13T08:00:00.000Z" } };
-    await expect(resolveRunAccount(accounts([work]), "Nobody", "claude")).rejects.toMatchObject({
-      code: "ACCOUNT_NOT_FOUND",
-    });
-    await expect(resolveRunAccount(accounts([limited]), "Work", "claude")).rejects.toMatchObject({
-      code: "ACCOUNT_LIMITED",
-      message: 'Account "Work" cannot be used now (limited until 2026-10-13T08:00:00.000Z)',
-    });
-    await expect(resolveRunAccount(accounts([work]), "Work", "codex")).rejects.toMatchObject({
-      code: "ACCOUNT_NOT_FOUND",
-    });
+    const error = { code: "ACCOUNT_NOT_FOUND", message: 'No claude account is named "Nobody"' };
+    await expect(
+      resolveRunAccount(host({ name: null, error }), "Nobody", "claude"),
+    ).rejects.toEqual(error);
   });
 });
 
@@ -129,11 +126,11 @@ describe("fulcra ask on Windows", () => {
     let time = 0;
     let polls = 0;
     const c = {
-      invokePluginRpc: async (_plugin: string, method: string) => {
-        if (method === "organization.ask.start") {
-          time += 20_000; // a slow start
-          return { id: "11111111-1111-4111-8111-111111111111" };
-        }
+      askStart: async () => {
+        time += 20_000; // a slow start
+        return { id: "11111111-1111-4111-8111-111111111111" };
+      },
+      askResult: async () => {
         polls += 1;
         return { state: "running" };
       },

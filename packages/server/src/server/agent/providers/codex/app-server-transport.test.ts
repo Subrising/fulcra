@@ -1,4 +1,5 @@
-import { createFinalInputCheck } from "../../final-input-check.js";
+import { spawn } from "node:child_process";
+import { errorMonitor, once } from "node:events";
 import { describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
@@ -6,9 +7,103 @@ import {
   createCodexAppServerChildProcess,
   createFakeCodexAppServer,
 } from "./test-utils/fake-app-server.js";
-import { CodexAppServerClient } from "./app-server-transport.js";
+import { CodexAppServerClient, CodexAppServerExitError } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test.skipIf(process.platform === "win32")(
+    "keeps the provider exit diagnostic when initialization hits a closed stdin",
+    async () => {
+      const child = spawn(
+        process.execPath,
+        [
+          "-e",
+          [
+            'process.on("message", () => process.exit(86));',
+            'require("node:fs").closeSync(0);',
+            'process.stdout.write("ready");',
+          ].join("\n"),
+        ],
+        { stdio: ["pipe", "pipe", "pipe", "ipc"] },
+      );
+      const client = new CodexAppServerClient(child, createTestLogger());
+      try {
+        await once(child.stdout, "data");
+        // errorMonitor observes EPIPE without handling it on the transport's behalf.
+        child.stdin.once(errorMonitor, () => child.send("exit"));
+        await expect(client.request("initialize", {}, 2_000)).rejects.toMatchObject({
+          name: "CodexAppServerExitError",
+          exitCode: 86,
+        });
+      } finally {
+        await client.dispose();
+      }
+    },
+  );
+
+  test("closes an active transport once when stdin fails before the child exits", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const terminated = vi.fn();
+    client.setUnexpectedTerminationHandler(terminated);
+    const failure = new Error("write EPIPE");
+    const first = expect(client.request("thread/read", {})).rejects.toBe(failure);
+    const second = expect(client.request("thread/loaded/list", {})).rejects.toBe(failure);
+    child.stdin.emit("error", failure);
+    child.stdin.emit("error", failure);
+    await Promise.all([first, second]);
+    expect(client.hasPendingRequests()).toBe(false);
+    expect(terminated).toHaveBeenCalledExactlyOnceWith(failure);
+    await expect(client.request("thread/read", {})).rejects.toThrow("client is closed");
+  });
+
+  test("classifies startup diagnostics delivered after the child exits", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const request = client.request("initialize", {});
+    const result = expect(request).rejects.toMatchObject({
+      name: "CodexAppServerExitError",
+      reason: "sqlite_state_initialization",
+      stderr: "failed to initialize sqlite state runtime",
+    });
+    child.exitCode = 1;
+    child.emit("exit", 1, null);
+    child.stderr.write("failed to initialize sqlite state runtime");
+    child.emit("close", 1, null);
+    try {
+      await result;
+    } finally {
+      child.stdout.end();
+      child.stderr.end();
+      child.stdin.end();
+    }
+  });
+
+  test.each([
+    {
+      stderr: "Error: failed to initialize sqlite state runtime under /isolated/.codex",
+      reason: "sqlite_state_initialization",
+    },
+    { stderr: "database is locked while loading configuration", reason: "other" },
+  ] as const)("classifies a failed startup from child stderr as $reason", async (entry) => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const request = client.request("initialize", {});
+    child.stderr.write(entry.stderr);
+    child.exitCode = 1;
+    child.emit("exit", 1, null);
+
+    await expect(request).rejects.toMatchObject({
+      name: "CodexAppServerExitError",
+      reason: entry.reason,
+      exitCode: 1,
+      exitSignal: null,
+      stderr: entry.stderr,
+    } satisfies Partial<CodexAppServerExitError>);
+    child.stdout.end();
+    child.stderr.end();
+    child.stdin.end();
+  });
+
   test("ignores non-JSON stdout lines without dropping pending requests", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());
@@ -69,21 +164,6 @@ describe("Codex app-server transport", () => {
     await client.dispose();
 
     await expect(request).rejects.toThrow("Codex app-server client is closed");
-  });
-
-  test("failed child discovery leaves the transport available for a close retry", async () => {
-    const child = createCodexAppServerChildProcess();
-    Object.defineProperty(child, "pid", { value: 2_147_483_647, configurable: true });
-    const client = new CodexAppServerClient(child, createTestLogger());
-    const request = client.request("initialize", {});
-    await expect(client.dispose()).rejects.toThrow(
-      "Cannot capture the owned process tree before close",
-    );
-    expect(child.stdin.writable).toBe(true);
-    child.stdout.write('{"id":1,"result":{"ready":true}}\n');
-    await expect(request).resolves.toEqual({ ready: true });
-    Object.defineProperty(child, "pid", { value: undefined });
-    await client.dispose();
   });
 
   test("dispose rejects until the child has actually exited", async () => {
@@ -198,212 +278,6 @@ describe("Codex app-server transport", () => {
     codex.child.stderr.end();
     codex.child.stdin.end();
   });
-});
-
-// Real JSON-RPC transport over fake process streams: no provider process or credentials.
-describe("native queued transport boundary", () => {
-  async function fixture() {
-    const { createNativeQueuedDispatch, nativeQueuedAcceptance, isNativeQueuedRefusal } =
-      await import("../../native-queued-dispatch.js");
-    const child = createCodexAppServerChildProcess();
-    const client = new CodexAppServerClient(child, createTestLogger());
-    const writes: Array<{ id: number; method: string; params: unknown }> = [];
-    child.stdin.on("data", (chunk) => writes.push(JSON.parse(String(chunk))));
-    return {
-      child,
-      client,
-      writes,
-      createNativeQueuedDispatch,
-      nativeQueuedAcceptance,
-      isNativeQueuedRefusal,
-      cleanup() {
-        child.stdout.end();
-        child.stderr.end();
-        child.stdin.end();
-      },
-    };
-  }
-  test("fresh authority is adjacent to the synchronous captured write and response ID", async () => {
-    const f = await fixture();
-    const order: string[] = [];
-    f.child.stdin.on("data", () => {
-      order.push("write");
-      f.child.stdout.write(
-        JSON.stringify({
-          id: 1,
-          result: { turn: { id: "native-turn", status: "inProgress", error: null } },
-        }) + "\n",
-      );
-    });
-    const capability = f.createNativeQueuedDispatch(() => order.push("authority"));
-    try {
-      const pending = f.client.requestNativeQueuedTurn(
-        { threadId: "captured-thread", input: [{ type: "text", text: "throwaway" }] },
-        capability,
-        () => order.push("prepared"),
-      );
-      expect(order).toEqual(["authority", "prepared", "write"]);
-      await expect(pending).resolves.toEqual({
-        requestId: 1,
-        threadId: "captured-thread",
-        turnId: "native-turn",
-      });
-      expect(f.writes).toHaveLength(1);
-    } finally {
-      f.cleanup();
-    }
-  });
-  test.each(["revoked", "prepared-replaced", "spoof"])(
-    "%s refuses before a single byte is written",
-    async (mode) => {
-      const f = await fixture();
-      const capability =
-        mode === "spoof"
-          ? () => {}
-          : f.createNativeQueuedDispatch(() => {
-              if (mode === "revoked") throw new Error("revoked");
-            });
-      try {
-        await expect(
-          f.client.requestNativeQueuedTurn({ threadId: "thread" }, capability, () => {
-            if (mode === "prepared-replaced") throw new Error("prepared replacement");
-          }),
-        ).rejects.toThrow();
-        expect(f.writes).toHaveLength(0);
-      } finally {
-        f.cleanup();
-      }
-    },
-  );
-  test.each(["authority", "prepared"])(
-    "asynchronous %s callback cannot cross the synchronous effect boundary",
-    async (mode) => {
-      const f = await fixture();
-      const capability = f.createNativeQueuedDispatch(
-        mode === "authority" ? async () => {} : () => {},
-      );
-      try {
-        await expect(
-          f.client.requestNativeQueuedTurn(
-            { threadId: "thread" },
-            capability,
-            mode === "prepared" ? async () => {} : () => {},
-          ),
-        ).rejects.toThrow("synchronous");
-        expect(f.writes).toHaveLength(0);
-      } finally {
-        f.cleanup();
-      }
-    },
-  );
-  test.each([
-    {},
-    { turn: { id: "native", status: "failed", error: null } },
-    { turn: { id: "native", status: "inProgress", error: { message: "failure" } } },
-    { threadId: "other", turn: { id: "native", status: "inProgress", error: null } },
-    { turn: { id: "", status: "inProgress", error: null } },
-  ])("malformed or negative response %j cannot claim native acceptance", async (result) => {
-    const f = await fixture();
-    const capability = f.createNativeQueuedDispatch(() => {});
-    try {
-      const pending = f.client.requestNativeQueuedTurn(
-        { threadId: "thread" },
-        capability,
-        () => {},
-      );
-      f.child.stdout.write(JSON.stringify({ id: 1, result }) + "\n");
-      await expect(pending).rejects.toThrow("acknowledgement invalid");
-      expect(f.writes).toHaveLength(1);
-      expect(f.nativeQueuedAcceptance(capability)).toBeUndefined();
-    } finally {
-      f.cleanup();
-    }
-  });
-  test("an unrelated response cannot satisfy this attempted request; timeout cannot replay", async () => {
-    const f = await fixture();
-    const capability = f.createNativeQueuedDispatch(() => {});
-    try {
-      const pending = f.client.requestNativeQueuedTurn(
-        { threadId: "thread" },
-        capability,
-        () => {},
-        10,
-      );
-      f.child.stdout.write(
-        JSON.stringify({
-          id: 99,
-          result: { turn: { id: "wrong", status: "inProgress", error: null } },
-        }) + "\n",
-      );
-      await expect(pending).rejects.toThrow("timed out");
-      await expect(
-        f.client.requestNativeQueuedTurn({ threadId: "thread" }, capability, () => {}),
-      ).rejects.toThrow("already attempted");
-      expect(f.writes).toHaveLength(1);
-    } finally {
-      f.cleanup();
-    }
-  });
-  test("transport loss after submission remains uncertain; a late callback cannot submit again", async () => {
-    const f = await fixture();
-    const capability = f.createNativeQueuedDispatch(() => {});
-    try {
-      const pending = f.client.requestNativeQueuedTurn(
-        { threadId: "thread" },
-        capability,
-        () => {},
-      );
-      f.child.emit("exit", 1, null);
-      await expect(pending).rejects.toThrow("exited");
-      expect(f.nativeQueuedAcceptance(capability)).toBeUndefined();
-      expect(f.writes).toHaveLength(1);
-    } finally {
-      f.cleanup();
-    }
-  });
-});
-
-describe("private final notice transport", () => {
-  test.each(["spoof", "async", "serialization-revoke", "prepared-async"])(
-    "%s refuses before any write",
-    async (mode) => {
-      const server = createFakeCodexAppServer();
-      const client = new CodexAppServerClient(server.child, createTestLogger());
-      let allowed = true;
-      const handle =
-        mode === "spoof"
-          ? {}
-          : createFinalInputCheck(
-              mode === "async"
-                ? async () => {}
-                : () => {
-                    if (!allowed) throw new Error("superseded");
-                  },
-            );
-      const params =
-        mode === "serialization-revoke"
-          ? {
-              toJSON() {
-                allowed = false;
-                return {};
-              },
-            }
-          : {};
-      try {
-        await expect(
-          client.requestWithFinalInputCheck(
-            "turn/steer",
-            params,
-            handle,
-            mode === "prepared-async" ? async () => {} : () => {},
-          ),
-        ).rejects.toThrow();
-        expect(server.requests()).toHaveLength(0);
-      } finally {
-        await client.dispose();
-      }
-    },
-  );
 });
 
 describe("Codex stdout byte admission", () => {

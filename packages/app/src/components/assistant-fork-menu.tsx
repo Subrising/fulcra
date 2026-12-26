@@ -1,9 +1,9 @@
 import { memo, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import { Text, View } from "react-native";
-import { Split } from "lucide-react-native";
+import Split from "lucide-react-native/icons/split";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,14 +56,9 @@ export const AssistantForkMenu = memo(function AssistantForkMenu({
     [isLocked, onFork],
   );
 
-  const touch = useTouchTargets();
   const triggerStyle = useCallback(
-    () => [
-      styles.trigger,
-      isLocked ? styles.triggerDisabled : null,
-      touch && touchTargetStyles.iconButton,
-    ],
-    [isLocked, touch],
+    () => [styles.trigger, isLocked ? styles.triggerDisabled : null],
+    [isLocked],
   );
 
   const tooltipContent = useMemo(
@@ -129,9 +124,14 @@ export const AssistantForkMenu = memo(function AssistantForkMenu({
   );
 });
 
+// Fulcra: touch-sized, one touch target.
+const TRIGGER_MIN = bySizing({ touch: TOUCH_TARGET, pointer: 0 });
+
 const styles = StyleSheet.create((theme) => ({
   trigger: {
     padding: theme.spacing[1],
+    minWidth: TRIGGER_MIN,
+    minHeight: TRIGGER_MIN,
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "transparent",

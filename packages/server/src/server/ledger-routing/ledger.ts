@@ -2,6 +2,7 @@ import { limitChildOutput } from "../../utils/child-output-limit.js";
 import { createHash } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { sep } from "node:path";
 import { z } from "zod";
 
 export interface DispatchRow {
@@ -58,12 +59,21 @@ const Result = z.object({
   sessionId: z.string().nullable().optional(),
   generation: z.string().nullable().optional(),
 });
+export function ledgerHelperPath(moduleUrl = import.meta.url) {
+  // Python runs outside Electron and cannot open a script through the ASAR filesystem.
+  const script = fileURLToPath(new URL("../../../scripts/ledger-dispatch.py", moduleUrl));
+  return script.replace(
+    `${sep}app.asar${sep}node_modules${sep}`,
+    `${sep}app.asar.unpacked${sep}node_modules${sep}`,
+  );
+}
+
 export async function ledgerTransaction(
   input: Record<string, unknown>,
 ): Promise<z.infer<typeof Result>> {
-  const script = fileURLToPath(new URL("../../../scripts/ledger-dispatch.py", import.meta.url));
+  const script = ledgerHelperPath();
   return new Promise((resolve, reject) => {
-    const child = execFile("python3", [script], { maxBuffer: 64 * 1024 }, (error, stdout) => {
+    const child = execFile("python3", ["-I", script], { maxBuffer: 64 * 1024 }, (error, stdout) => {
       try {
         const result = Result.parse(JSON.parse(stdout));
         if (error && result.ok) reject(error);
@@ -82,8 +92,9 @@ export interface LedgerLease {
   close(): Promise<void>;
 }
 export function ledgerLease(root: string): LedgerLease {
-  const script = fileURLToPath(new URL("../../../scripts/ledger-dispatch.py", import.meta.url));
-  const child: ChildProcessWithoutNullStreams = spawn("python3", [script], {
+  const script = ledgerHelperPath();
+  const child: ChildProcessWithoutNullStreams = spawn("python3", ["-I", script], {
+    windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
   limitChildOutput(child);

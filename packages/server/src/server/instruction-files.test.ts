@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -11,10 +10,11 @@ import {
   INSTRUCTION_BACKUP_PREFIX,
   replaceInstructionFile,
 } from "./instruction-files.js";
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 const roots: string[] = [];
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 function setup() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "instruction-preserve-"));
+  const root = createTempDirSync("instruction-preserve-", { cleanup: "manual" });
   roots.push(root);
   const file = path.join(root, "CLAUDE.md");
   fs.writeFileSync(file, "installed");
@@ -23,7 +23,7 @@ function setup() {
 afterEach(() => {
   vi.restoreAllMocks();
   syncBuiltinESMExports();
-  for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) removeTempDirSync(root);
 });
 describe("checked instruction replacement", () => {
   it("updates an unchanged file and retains its displaced original", () => {
@@ -60,7 +60,7 @@ describe("checked instruction replacement", () => {
   });
   it.skipIf(process.platform === "win32")("rejects dangling and parent symbolic links", () => {
     const { root } = setup();
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), "instruction-outside-"));
+    const outside = createTempDirSync("instruction-outside-", { cleanup: "manual" });
     roots.push(outside);
     const parent = path.join(root, "linked");
     fs.symlinkSync(outside, parent, "dir");

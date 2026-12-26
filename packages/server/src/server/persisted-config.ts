@@ -1,11 +1,24 @@
-import { ProjectDispatchMapSchema } from "@getpaseo/protocol/project-dispatch";
-import { readNotificationSetting, writeNotificationSetting } from "./notification-settings.js";
+import { dirname } from "node:path";
 import { readFile } from "node:fs/promises";
+import { ProjectDispatchMapSchema } from "./ledger-routing/project-dispatch.js";
+import {
+  backUpConfigOnce,
+  dropIgnoredKeys,
+  isConfigRecord,
+  keepDiskKeys,
+  readOldLimitResume,
+  MOVED_DAEMON_KEYS,
+} from "./persisted-config-compat.js";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
 import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { z } from "zod";
+import {
+  DEFAULT_DAEMON_LISTEN,
+  getDaemonConfigPath,
+  parseConfigText,
+} from "./daemon-config-layout.js";
 
+import { BUNDLED_FORMER_ACP_PROVIDERS } from "./agent/former-acp-providers.js";
 import {
   AgentProviderRuntimeSettingsMapSchema,
   migrateProviderSettings,
@@ -18,13 +31,22 @@ import {
   writePrivateFileAtomic,
   writePrivateFileAtomicSync,
 } from "./private-files.js";
-import { readLimitResumeSetting, writeLimitResumeSetting } from "./limit-resume-settings.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
-import { PluginIdSchema, PluginSourceSchema } from "@getpaseo/protocol/plugin-config";
+import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
+import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
 
-import { ReceiptRetentionMsSchema } from "./message-receipts/retention.js";
+// config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
+// protocol are wire schemas there, which ignore unknown keys, so tighten them here.
+const ConfigServicePortAllocationSchema = PaseoServicePortAllocationSchema.strict();
+const ConfigPluginSourceSchema = z.discriminatedUnion("source", [
+  DirectoryPluginSourceSchema.strict(),
+]);
+const ConfigAgentSkillSelectionSchema = z.discriminatedUnion("mode", [
+  AgentSkillSelectionSchema.options[0].strict(),
+  AgentSkillSelectionSchema.options[1].strict(),
+]);
 
 export const LogLevelSchema = z.enum(["trace", "debug", "info", "warn", "error", "fatal"]);
 export const LogFormatSchema = z.enum(["pretty", "json"]);
@@ -75,7 +97,7 @@ const ProvidersSchema = z
 const WorktreesConfigSchema = z
   .object({
     root: z.string().min(1).optional(),
-    servicePorts: PaseoServicePortAllocationSchema.optional(),
+    servicePorts: ConfigServicePortAllocationSchema.optional(),
   })
   .strict();
 
@@ -141,6 +163,7 @@ export const SpeechTtsConfigSchema = z.discriminatedUnion("provider", [
 
 const FeatureDictationSchema = z
   .object({
+    rejectedNamePairs: z.array(z.string().regex(/^[a-f0-9]{64}$/)).optional(),
     enabled: z.boolean().optional(),
     stt: SpeechSttConfigSchema.optional(),
   })
@@ -160,8 +183,6 @@ const FeatureVoiceModeSchema = z
     turnDetection: z
       .object({
         provider: SpeechProviderIdSchema.optional(),
-        // FULCRA(core-fixes): silence that ends a spoken turn, in ms. Default 4000 (VOICE_TURN_PAUSE_MS).
-        pauseMs: z.number().int().min(500).max(15000).optional(),
       })
       .strict()
       .optional(),
@@ -187,6 +208,7 @@ const StructuredGenerationProviderConfigSchema = z
 const AgentMetadataGenerationSchema = z
   .object({
     providers: z.array(StructuredGenerationProviderConfigSchema).optional(),
+    instructions: z.string().optional(),
   })
   .strict();
 
@@ -206,16 +228,28 @@ function isLegacyProviderEntry(value: unknown): boolean {
 }
 
 function normalizeAgentProviders(value: unknown): unknown {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return value;
+  if (!isConfigRecord(value)) return value;
+
+  const rawProviders: Record<string, unknown> = { ...value };
+  for (const { id: providerId, defaultCommand } of BUNDLED_FORMER_ACP_PROVIDERS) {
+    const entry = configRecord(rawProviders[providerId]);
+    if (entry?.extends !== "acp") continue;
+    const { extends: _base, description: _description, command, ...overrides } = entry;
+    const usesDefaultCommand =
+      Array.isArray(command) &&
+      command.length === defaultCommand.length &&
+      command.every((arg, index) => arg === defaultCommand[index]);
+    rawProviders[providerId] = {
+      ...overrides,
+      ...(command !== undefined && !usesDefaultCommand ? { command } : {}),
+    };
   }
 
-  const rawProviders = value as Record<string, unknown>;
   const hasLegacyEntries = Object.values(rawProviders).some((entry) =>
     isLegacyProviderEntry(entry),
   );
   if (!hasLegacyEntries) {
-    return value;
+    return rawProviders;
   }
 
   const legacyEntries: Record<string, unknown> = {};
@@ -231,7 +265,7 @@ function normalizeAgentProviders(value: unknown): unknown {
 
   const parsedLegacyEntries = AgentProviderRuntimeSettingsMapSchema.safeParse(legacyEntries);
   if (!parsedLegacyEntries.success) {
-    return value;
+    return rawProviders;
   }
 
   return {
@@ -240,9 +274,107 @@ function normalizeAgentProviders(value: unknown): unknown {
   };
 }
 
+export const DaemonMcpServerAuthConfigSchema = z
+  .object({
+    bearerTokens: z
+      .boolean()
+      .optional()
+      .describe(
+        "Accept Bearer tokens created in Paseo. Defaults to true. When this and oauth are both false, /mcp accepts requests without a token and grants them defaultPermissions.",
+      ),
+    oauth: z
+      .boolean()
+      .optional()
+      .describe(
+        "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
+      ),
+    defaultPermissions: z
+      .array(DaemonPermissionSchema)
+      .optional()
+      .describe(
+        "Permissions granted to every request while bearerTokens and oauth are both false.",
+      ),
+  })
+  .strict();
+
+export const DaemonMcpServerConfigSchema = z
+  .object({
+    enabled: z
+      .boolean()
+      .optional()
+      .describe("Serve Paseo tools to outside MCP clients at /mcp. Defaults to false."),
+    tunnelProviderId: z
+      .string()
+      .min(1)
+      .nullable()
+      .optional()
+      .describe(
+        "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens or auth.oauth to stay true. null means none.",
+      ),
+    publicUrl: z
+      .url()
+      .nullable()
+      .optional()
+      .describe(
+        "Your own URL for a reverse proxy or domain in front of the daemon. null means none.",
+      ),
+    auth: DaemonMcpServerAuthConfigSchema.optional().describe(
+      "Authentication settings for the MCP Server.",
+    ),
+  })
+  .strict();
+
+export type DaemonMcpServerAuthConfig = z.infer<typeof DaemonMcpServerAuthConfigSchema>;
+export type DaemonMcpServerConfig = z.infer<typeof DaemonMcpServerConfigSchema>;
+
+const FulcraConfigSchema = z
+  .object({
+    memoryGuard: z
+      .object({
+        enabled: z.boolean().optional(),
+        swapUsedPercent: z.number().min(1).max(100).optional(),
+        freeMemoryPercent: z.number().min(1).max(100).optional(),
+        swapDiskFreeGB: z.number().min(0).max(1000).optional(),
+        warnAllowAvailableGB: z.number().min(0).max(1000).optional(),
+      })
+      .strict()
+      .optional(),
+    idleLeadNudgeMinIntervalMinutes: z.number().int().positive().optional(),
+    idleLeadNudge: z.boolean().optional(),
+    idleLeadNudgeSkipOwners: z.array(z.string()).optional(),
+    ledgerDispatchEnabled: z.boolean().optional(),
+    projectDispatch: ProjectDispatchMapSchema.optional(),
+    autoResumeOnLimit: z.boolean().optional(),
+    recoverIdleTurns: z.boolean().optional(),
+    autoArchiveClosedAfterHours: z.number().min(0).max(8760).optional(),
+    autoArchiveFinishedWorkers: z.boolean().default(false).optional(),
+    existingDevices: z.boolean().optional(),
+  })
+  .strict();
+
+// Only move known fields, and only in memory. Keep invalid input for the strict parser to reject.
+function migrateFulcraConfig(value: unknown): void {
+  if (!isConfigRecord(value)) return;
+  if (isConfigRecord(value.app) && value.app.baseUrl === null) delete value.app.baseUrl;
+  if (!isConfigRecord(value.daemon)) return;
+  if (value.fulcra !== undefined && !isConfigRecord(value.fulcra)) return;
+  const section: Record<string, unknown> = value.fulcra ?? {};
+  for (const key of MOVED_DAEMON_KEYS) {
+    const old = value.daemon[key];
+    if (old === undefined) continue;
+    if (!FulcraConfigSchema.shape[key].safeParse(old).success) continue;
+    if (isConfigRecord(old) && isConfigRecord(section[key]))
+      section[key] = { ...old, ...section[key] };
+    else if (section[key] === undefined) section[key] = old;
+    delete value.daemon[key];
+    value.fulcra = section;
+  }
+}
+
 export const PersistedConfigSchema = z
   .object({
     $schema: z.string().optional(),
+    fulcra: FulcraConfigSchema.optional(),
 
     // v1 schema marker
     version: z.literal(1).optional(),
@@ -259,15 +391,32 @@ export const PersistedConfigSchema = z
           .describe(
             'Express trusted proxy setting for X-Forwarded-* headers. Defaults to ["loopback"]. Use true only when the final trusted proxy overwrites client-supplied forwarded headers.',
           ),
+        // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         mcp: z
           .object({
             enabled: z.boolean().optional(),
             injectIntoAgents: z.boolean().optional(),
-            injectLabels: z.record(z.string(), z.string()).optional(),
+            injectLabels: z.record(z.string().min(1), z.string().min(1)).optional(),
           })
           .passthrough()
           .optional(),
+        tools: z
+          .object({
+            enabled: z.boolean().optional(),
+            groups: z
+              .object({
+                orchestration: z.boolean().optional(),
+                schedules: z.boolean().optional(),
+                changeRequests: z.boolean().optional(),
+                browser: z.boolean().optional(),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .optional(),
         usage: z.object({ enabled: z.boolean().optional() }).optional(),
+        // COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
         browserTools: z
           .object({
             enabled: z.boolean().optional(),
@@ -278,49 +427,13 @@ export const PersistedConfigSchema = z
           .object({
             maxProcessesPerSecond: z.number().int().positive().optional(),
             maxProcessConcurrency: z.number().int().positive().optional(),
-            // FU-590: per-host background fetch. Read at daemon start. An older daemon rejects these keys,
-            // so a host that may roll back sets PASEO_GIT_BACKGROUND_FETCH in its profile instead.
-            backgroundFetch: z.boolean().optional(),
-            backgroundFetchIntervalMs: z.number().int().positive().optional(),
-          })
-          .strict()
-          .optional(),
-        // FU-362: refuse a new agent start while this host is under memory pressure. Never written by default:
-        // an older reader rejects an unknown daemon key, so a host writes this only when its owner sets it.
-        memoryGuard: z
-          .object({
-            enabled: z.boolean().optional(),
-            swapUsedPercent: z.number().min(1).max(100).optional(),
-            freeMemoryPercent: z.number().min(1).max(100).optional(),
-            swapDiskFreeGB: z.number().min(0).max(1000).optional(),
-            // FU-609: a warn reading allows a start when this much memory is available. An older daemon rejects
-            // this key, so a host that may roll back sets PASEO_MEMORY_WARN_ALLOW_AVAILABLE_GB instead.
-            warnAllowAvailableGB: z.number().min(0).max(1000).optional(),
           })
           .strict()
           .optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
-        explainDailyLimit: z.number().int().min(0).max(1000).optional(),
-        notificationMode: z.enum(["all", "primes", "off"]).optional(),
-        enableTerminalAgentHooks: z.boolean().optional(),
-        reportUpOnTurnEnd: z.boolean().optional(),
-        nativeFinishNotices: z.boolean().optional(),
-        receiptRetentionMs: ReceiptRetentionMsSchema.optional(),
-        eventDispatcherEnabled: z.boolean().optional(),
-        ledgerDispatchEnabled: z.boolean().optional(),
-        projectDispatch: ProjectDispatchMapSchema.optional(),
-        idleLeadNudge: z.boolean().optional(),
-        idleLeadNudgeSkipOwners: z.array(z.string()).optional(),
-        idleLeadNudgeMinIntervalMinutes: z.number().int().positive().optional(),
+        // FULCRA 0.2.48 key. `false` keeps restart recovery off; `agents.resumeOnStartup` wins.
         reviveOnRestart: z.boolean().optional(),
-        // FU-362: minutes an idle session waits before its provider process stops; 0 turns it off. Read-only default 20.
-        idleSleepMinutes: z.number().int().min(0).max(10_080).optional(),
-        // FU-362: providers whose idle sessions may sleep. Read-only default ["claude"]; Codex is off (background terminals).
-        idleSleepProviders: z.array(z.string()).optional(),
-        // FU-462: hours a closed session (no lead, no hold, no open ledger row) waits before the daemon archives it; 0 turns it off. Default 24.
-        autoArchiveClosedAfterHours: z.number().min(0).max(8_760).optional(),
-        // Transitional input only: migrate this introduced key to a sidecar before saving.
-        autoResumeOnLimit: z.boolean().optional(),
+        enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),
         agentProfiles: z.array(AgentProfileSchema).optional(),
@@ -333,12 +446,11 @@ export const PersistedConfigSchema = z
         relay: z
           .object({
             enabled: z.boolean().optional(),
-            pairingOfferTtlSeconds: z.number().int().optional(),
             requireProtectedSecurity: z
               .boolean()
               .optional()
               .describe(
-                "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to false; older clients still connect while it is off.",
+                "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               ),
             endpoint: z.string().optional(),
             publicEndpoint: z.string().optional(),
@@ -347,6 +459,8 @@ export const PersistedConfigSchema = z
           })
           .strict()
           .optional(),
+        // COMPAT(serviceProxyRemoved): added in v0.19.0, remove after 2027-06-01.
+        // Parsed and ignored so existing config.json files do not fail strict validation on boot.
         directRoutes: z
           .object({
             advertise: z
@@ -364,29 +478,28 @@ export const PersistedConfigSchema = z
           .optional(),
         serviceProxy: z
           .object({
-            // COMPAT(serviceProxyEnabled): added 2026-06-02, remove after 2026-12-02.
-            // Parsed only to suppress optional public/listen layers for old configs;
-            // localhost service proxying remains always enabled.
             enabled: z
               .boolean()
               .optional()
-              .describe(
-                "Compatibility shim. false suppresses optional service proxy listen/public layers only; localhost proxying remains enabled.",
-              ),
+              .describe("Deprecated and ignored. Removed in favor of tunnel providers."),
             listen: z
               .string()
               .optional()
-              .describe(
-                "Optional service-only listener address. Presence enables the standalone service proxy listener.",
-              ),
+              .describe("Deprecated and ignored. Removed in favor of tunnel providers."),
             publicBaseUrl: z
               .url()
               .optional()
-              .describe("Optional public base URL for service host aliases."),
+              .describe("Deprecated and ignored. Removed in favor of tunnel providers."),
           })
           .strict()
-          .optional(),
+          .optional()
+          .describe(
+            "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
+          ),
         auth: DaemonAuthSchema.optional(),
+        mcpServer: DaemonMcpServerConfigSchema.optional().describe(
+          "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
+        ),
       })
       .strict()
       .transform(({ allowedHosts, ...daemon }) => {
@@ -397,7 +510,7 @@ export const PersistedConfigSchema = z
 
     app: z
       .object({
-        baseUrl: z.string().nullable().optional(),
+        baseUrl: z.string().optional(),
       })
       .strict()
       .optional(),
@@ -405,17 +518,7 @@ export const PersistedConfigSchema = z
     providers: ProvidersSchema.optional(),
     pluginRegistries: PluginRegistriesSchema.optional(),
     pluginsEnabled: z.boolean().optional(),
-    plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
-    // Shared credential store sign-in. OAuth client ids are public identifiers, never secrets; a
-    // connector without one offers token sign-in only (docs/integrations-auth.md).
-    integrations: z
-      .object({
-        oauthClientIds: z
-          .record(z.string().regex(/^[a-z][a-z0-9-]{1,31}$/), z.string().trim().min(1).max(200))
-          .optional(),
-      })
-      .strict()
-      .optional(),
+    plugins: z.record(PluginIdSchema, ConfigPluginSourceSchema).optional(),
     worktrees: WorktreesConfigSchema.optional(),
     agents: z
       .object({
@@ -425,10 +528,8 @@ export const PersistedConfigSchema = z
         resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
-        skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
-        // What deleting an agent does to its timeline history. Read at startup.
-        history: z
-          .object({ retention: z.enum(["keep", "purge"]).optional() })
+        skills: z
+          .object({ selection: ConfigAgentSkillSelectionSchema.optional() })
           .strict()
           .optional(),
       })
@@ -455,12 +556,12 @@ export type PersistedConfig = Omit<PersistedConfigSchemaOutput, "agents"> & {
   };
 };
 
-const CONFIG_FILENAME = "config.json";
 const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
   version: 1,
   daemon: {
-    listen: "127.0.0.1:6767",
+    listen: DEFAULT_DAEMON_LISTEN,
     cors: {
+      // FULCRA(pairing): as in 0.2.48, no web page is allowed by default.
       allowedOrigins: [],
     },
     relay: {
@@ -468,7 +569,7 @@ const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
     },
   },
   app: {
-    baseUrl: null,
+    baseUrl: "https://app.paseo.sh",
   },
 }) as PersistedConfig;
 
@@ -479,15 +580,11 @@ interface LoggerLike {
 }
 
 function getConfigPath(paseoHome: string): string {
-  return path.join(paseoHome, CONFIG_FILENAME);
+  return getDaemonConfigPath(paseoHome);
 }
 
 function getLogger(logger: LoggerLike | undefined): LoggerLike | undefined {
   return logger?.child({ module: "config" });
-}
-
-function isConfigRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function configRecord(value: unknown): Record<string, unknown> | undefined {
@@ -604,14 +701,46 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
-  const config = applyPreferenceSidecars(
-    paseoHome,
-    configPath,
-    raw,
-    parseConfigFile(configPath, raw, log),
-  );
+  backUpConfigAtStart(configPath, log);
+  const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
+}
+
+// A start must not stop because the copy cannot be made. A save still makes the copy first.
+function backUpConfigAtStart(configPath: string, log: LoggerLike | undefined): void {
+  try {
+    backUpConfigOnce(configPath);
+  } catch (error) {
+    log?.info(
+      `Cannot copy ${configPath} before the first write: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+const OLD_DEFAULT_ORIGIN = "https://app.paseo.sh";
+
+/**
+ * FULCRA(pairing): earlier builds wrote this web origin into a new config.json. A list that is still
+ * exactly that default was not a choice of a person, so the daemon empties it at the start. A list
+ * that was changed stays. Returns true when it wrote the file.
+ */
+export function removeOldDefaultOrigin(paseoHome: string): boolean {
+  const configPath = getConfigPath(paseoHome);
+  let config: { daemon?: { cors?: { allowedOrigins?: unknown } } };
+  try {
+    config = parseConfigText(readFileSync(configPath, "utf8")) as typeof config;
+  } catch {
+    return false; // No file yet, or a fault that the loader reports.
+  }
+  const cors = config?.daemon?.cors;
+  const origins = cors?.allowedOrigins;
+  if (!cors || !Array.isArray(origins)) return false;
+  if (origins.length !== 1 || origins[0] !== OLD_DEFAULT_ORIGIN) return false;
+  cors.allowedOrigins = [];
+  backUpConfigOnce(configPath);
+  writePrivateFileAtomicSync(configPath, JSON.stringify(config, null, 2) + "\n");
+  return true;
 }
 
 /** Runtime config IO. Startup and offline CLI consumers retain their synchronous entry points. */
@@ -643,12 +772,8 @@ export async function loadPersistedConfigAsync(
       );
     }
   }
-  const config = applyPreferenceSidecars(
-    paseoHome,
-    configPath,
-    raw,
-    parseConfigFile(configPath, raw, log),
-  );
+  backUpConfigAtStart(configPath, log);
+  const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -667,16 +792,38 @@ export function readPersistedConfig(
       return options.defaultsIfMissing ? structuredClone(DEFAULT_PERSISTED_CONFIG) : {};
     throw error;
   }
-  const config = parseConfigFile(configPath, raw);
-  const notification = readNotificationSetting(paseoHome);
-  if (notification !== undefined)
-    config.daemon = { ...config.daemon, notificationMode: notification };
-  const preference = readLimitResumeSetting(paseoHome);
-  if (preference !== undefined) config.daemon = { ...config.daemon, autoResumeOnLimit: preference };
-  return config;
+  return parsePersistedConfigFile(configPath, raw);
 }
 
-function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): PersistedConfig {
+const ignoredByConfig = new Map<string, string>();
+
+/** The line for the settings that the last read left out. The daemon logs it when it has a logger. */
+export function ignoredSettingsNotice(paseoHome: string): string | undefined {
+  const names = ignoredByConfig.get(getConfigPath(paseoHome));
+  return names && `Settings in config.json with no effect in this version: ${names}`;
+}
+
+/** The text to write: the caller's settings, plus what this build read differently than the file. */
+function withDiskKeys(configPath: string, data: PersistedConfig): string {
+  let disk: unknown;
+  try {
+    disk = parseConfigText(readFileSync(configPath, "utf8"));
+  } catch {
+    return JSON.stringify(data, null, 2) + "\n"; // No file yet, or one that cannot be read.
+  }
+  const probe = structuredClone(disk);
+  readOldLimitResume(probe, dirname(configPath));
+  migrateFulcraConfig(probe);
+  const ignored = dropIgnoredKeys(probe, (value) => PersistedConfigSchema.safeParse(value));
+  const loaded = PersistedConfigSchema.safeParse(probe).data;
+  return JSON.stringify(keepDiskKeys(data, disk, { loaded, ignored }), null, 2) + "\n";
+}
+
+export function parsePersistedConfigFile(
+  configPath: string,
+  raw: string,
+  logger?: LoggerLike,
+): PersistedConfig {
   let parsed: unknown;
   try {
     parsed = parseConfigText(raw);
@@ -687,7 +834,12 @@ function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): 
     });
   }
 
-  const result = PersistedConfigSchema.safeParse(normalizeSpeechProviderConfig(parsed, logger));
+  readOldLimitResume(parsed, dirname(configPath));
+  migrateFulcraConfig(parsed);
+  const input = normalizeSpeechProviderConfig(parsed, logger);
+  const ignored = dropIgnoredKeys(input, (value) => PersistedConfigSchema.safeParse(value));
+  const result = PersistedConfigSchema.safeParse(input);
+  ignoredByConfig.set(configPath, ignored.map((path) => path.join(".")).join(", "));
   if (!result.success) {
     const issues = result.error.issues
       .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
@@ -695,11 +847,6 @@ function parseConfigFile(configPath: string, raw: string, logger?: LoggerLike): 
     throw new Error(`[Config] Invalid config in ${configPath}:\n${issues}`);
   }
   return result.data as PersistedConfig;
-}
-
-/** Editors such as Windows Notepad save UTF-8 with a byte order mark, which JSON.parse rejects. */
-function parseConfigText(raw: string): unknown {
-  return JSON.parse(raw.replace(/^\uFEFF/, ""));
 }
 
 function configPathParts(field: string): string[] {
@@ -739,36 +886,6 @@ export function getPersistedConfigValue(config: PersistedConfig, field: string):
   );
 }
 
-function isExplicitPreference(
-  field: string,
-  edit: { value: unknown } | { unset: true },
-  key: string,
-): boolean {
-  return (
-    field === `daemon.${key}` ||
-    (field === "daemon" &&
-      "value" in edit &&
-      edit.value !== null &&
-      typeof edit.value === "object" &&
-      Object.hasOwn(edit.value, key))
-  );
-}
-
-function writeExplicitPreferences(
-  paseoHome: string,
-  field: string,
-  edit: { value: unknown } | { unset: true },
-  config: PersistedConfig,
-): void {
-  const notification = isExplicitPreference(field, edit, "notificationMode");
-  const resume = isExplicitPreference(field, edit, "autoResumeOnLimit");
-  if (!notification && !resume) return;
-  PersistedConfigSchema.parse(config);
-  if (notification)
-    writeNotificationSetting(paseoHome, config.daemon?.notificationMode ?? "primes");
-  if (resume) writeLimitResumeSetting(paseoHome, config.daemon?.autoResumeOnLimit ?? true);
-}
-
 export function editPersistedConfig(
   paseoHome: string,
   field: string,
@@ -796,16 +913,6 @@ export function editPersistedConfig(
   }
   if ("unset" in edit) delete object[key];
   else object[key] = edit.value;
-  if (process.env.PASEO_AGENT_ID || process.env.FULCRA_AGENT_ID) {
-    const previous = readPersistedConfig(paseoHome, { defaultsIfMissing: true });
-    if (
-      JSON.stringify(previous.daemon?.projectDispatch) !==
-        JSON.stringify(config.daemon?.projectDispatch) ||
-      previous.daemon?.ledgerDispatchEnabled !== config.daemon?.ledgerDispatchEnabled
-    )
-      throw new Error("Only the owner can edit ledger dispatch settings");
-  }
-  writeExplicitPreferences(paseoHome, field, edit, config);
   savePersistedConfig(paseoHome, config);
   return config;
 }
@@ -818,10 +925,11 @@ export function savePersistedConfig(
   const log = getLogger(logger);
   const configPath = getConfigPath(paseoHome);
 
-  const data = serializePersistedConfig(paseoHome, config);
+  const validated = validatePersistedConfig(config);
 
   try {
-    writePrivateFileAtomicSync(configPath, data);
+    backUpConfigOnce(configPath);
+    writePrivateFileAtomicSync(configPath, withDiskKeys(configPath, validated));
     log?.info(`Saved to ${configPath}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -831,7 +939,7 @@ export function savePersistedConfig(
   }
 }
 
-function serializePersistedConfig(paseoHome: string, config: PersistedConfig): string {
+function validatePersistedConfig(config: PersistedConfig): PersistedConfig {
   const result = PersistedConfigSchema.safeParse(config);
   if (!result.success) {
     const issues = result.error.issues
@@ -840,65 +948,7 @@ function serializePersistedConfig(paseoHome: string, config: PersistedConfig): s
     throw new Error(`[Config] Invalid config to save:\n${issues}`);
   }
 
-  return (
-    JSON.stringify(movePreferencesToSidecars(paseoHome, result.data as PersistedConfig), null, 2) +
-    "\n"
-  );
-}
-
-/**
- * FULCRA: notificationMode and autoResumeOnLimit live in their own files. A legacy main-file key moves there once and
- * leaves config.json. The sidecar values show in the loaded config.
- */
-function applyPreferenceSidecars(
-  paseoHome: string,
-  configPath: string,
-  raw: string,
-  config: PersistedConfig,
-): PersistedConfig {
-  const legacyNotification = config.daemon?.notificationMode;
-  let notification = readNotificationSetting(paseoHome);
-  if (legacyNotification !== undefined && notification === undefined) {
-    writeNotificationSetting(paseoHome, legacyNotification);
-    notification = legacyNotification;
-  }
-  const legacy = config.daemon?.autoResumeOnLimit;
-  let preference = readLimitResumeSetting(paseoHome);
-  if (legacy !== undefined) {
-    // A sidecar is newer than this legacy main-file key. Never overwrite that preference.
-    if (preference === undefined) {
-      writeLimitResumeSetting(paseoHome, legacy);
-      preference = legacy;
-    }
-  }
-  if (legacy !== undefined || legacyNotification !== undefined) {
-    const original = parseConfigText(raw) as Record<string, unknown>;
-    const daemon = { ...(original.daemon as Record<string, unknown>) };
-    delete daemon.autoResumeOnLimit;
-    delete daemon.notificationMode;
-    writePrivateFileAtomicSync(configPath, `${JSON.stringify({ ...original, daemon }, null, 2)}\n`);
-  }
-  if (preference !== undefined) config.daemon = { ...config.daemon, autoResumeOnLimit: preference };
-  if (notification !== undefined)
-    config.daemon = { ...config.daemon, notificationMode: notification };
-  return config;
-}
-
-function movePreferencesToSidecars(paseoHome: string, main: PersistedConfig): PersistedConfig {
-  const notification = main.daemon?.notificationMode;
-  if (notification !== undefined) {
-    // Generic saves must not replace a newer sidecar with a stale virtual value.
-    if (readNotificationSetting(paseoHome) === undefined)
-      writeNotificationSetting(paseoHome, notification);
-    delete main.daemon!.notificationMode;
-  }
-  const legacy = main.daemon?.autoResumeOnLimit;
-  if (legacy !== undefined) {
-    // Generic saves may carry a stale virtual preference; only explicit setting writes replace it.
-    if (readLimitResumeSetting(paseoHome) === undefined) writeLimitResumeSetting(paseoHome, legacy);
-    delete main.daemon!.autoResumeOnLimit;
-  }
-  return main;
+  return result.data as PersistedConfig;
 }
 
 export async function savePersistedConfigAsync(
@@ -907,9 +957,10 @@ export async function savePersistedConfigAsync(
   logger?: LoggerLike,
 ): Promise<void> {
   const configPath = getConfigPath(paseoHome);
-  const data = serializePersistedConfig(paseoHome, config);
+  const validated = validatePersistedConfig(config);
   try {
-    await writePrivateFileAtomic(configPath, data);
+    backUpConfigOnce(configPath);
+    await writePrivateFileAtomic(configPath, withDiskKeys(configPath, validated));
     getLogger(logger)?.info(`Saved to ${configPath}`);
   } catch (error) {
     throw new Error(

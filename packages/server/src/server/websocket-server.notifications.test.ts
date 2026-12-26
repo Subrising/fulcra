@@ -1,6 +1,14 @@
+import type { AgentAttentionEvent } from "./agent/agent-manager.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  DEFAULT_NOTIFICATION_PREFERENCES,
+  type NotificationKind,
+} from "@getpaseo/protocol/notification-preferences";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Server as HTTPServer } from "http";
 import type pino from "pino";
 import type { AgentManager } from "./agent/agent-manager.js";
@@ -11,7 +19,13 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
-import type { PushNotificationSender, PushPayload } from "./push/index.js";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import type { NotificationMode } from "@getpaseo/protocol/notification-policy";
+import {
+  createPushNotifications,
+  type PushNotificationSender,
+  type PushPayload,
+} from "./push/index.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 
 const WORKSPACE_ID = "workspace-1";
@@ -43,21 +57,12 @@ vi.mock("./session.js", () => ({
   },
 }));
 
+import { createTestProjectConfigResources } from "./test-utils/session-stubs.js";
 import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 
 interface WebSocketServerInternals {
   sessions: Map<unknown, unknown>;
-  buildServerInfoStatusPayload(
-    session: { getPermissions(): unknown },
-    capable?: boolean,
-  ): { features?: { notificationPolicy?: boolean; pooledAccountUsageObservation?: boolean } };
-  broadcastAgentAttention(params: {
-    agentId: string;
-    reason: string;
-    preview?: string;
-    providerId?: string;
-    timestamp?: string;
-  }): Promise<void>;
+  broadcastAgentAttention(params: AgentAttentionEvent): Promise<void>;
 }
 
 function createLogger() {
@@ -81,28 +86,29 @@ function createWorkspaceAutoNameStub(): WorkspaceAutoName {
 
 class RecordingPushNotificationSender implements PushNotificationSender {
   readonly sent: PushPayload[] = [];
+  readonly sentWithKind: Array<{ payload: PushPayload; kind?: NotificationKind }> = [];
 
-  async send(payload: PushPayload): Promise<void> {
+  async send(payload: PushPayload, kind?: NotificationKind): Promise<void> {
     this.sent.push(payload);
+    this.sentWithKind.push({ payload, kind });
   }
 }
 
 function createServer(
   agentManagerOverrides?: Record<string, unknown>,
-  notificationMode: "all" | "primes" | "off" = "all",
+  customPushSender?: PushNotificationSender,
 ) {
   const pushNotifications = new RecordingPushNotificationSender();
+  const sender = customPushSender ?? pushNotifications;
   const agentManager = {
     subscribe: vi.fn(() => () => {}),
+    onStop: () => () => {},
+    setQueuedFollowUpHook: vi.fn(),
+    releasePendingTurnClaim: vi.fn(),
     setAgentAttentionCallback: vi.fn(),
-    setNativeMessageReceipts: vi.fn(),
-    getAgent: vi.fn(() => ({
-      config: { title: null },
-      workspaceId: WORKSPACE_ID,
-      pendingPermissions: new Map(),
-    })),
-    listAgents: vi.fn(() => []),
+    getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),
+    listAgents: vi.fn((): unknown[] => []),
     getMetricsSnapshot: vi.fn(() => ({
       total: 0,
       byLifecycle: {},
@@ -117,7 +123,7 @@ function createServer(
   const daemonConfigStore = {
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
-    get: vi.fn(() => ({ notificationMode })),
+    get: vi.fn((): { notificationMode: NotificationMode } => ({ notificationMode: "all" })),
   };
 
   const server = new VoiceAssistantWebSocketServer(
@@ -125,12 +131,12 @@ function createServer(
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set() },
+    { allowedOrigins: new Set(), ...createTestProjectConfigResources() },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,
@@ -160,12 +166,11 @@ function createServer(
     undefined,
     undefined,
     undefined,
-    undefined,
-    pushNotifications,
+    sender,
     createProviderSnapshotManagerStub().manager,
   );
 
-  return { server, agentManager, pushNotifications };
+  return { server, agentManager, pushNotifications, daemonConfigStore };
 }
 
 function createOpenSocket() {
@@ -187,11 +192,13 @@ function createSessionWithActivity(
     appVisibilityChangedAt?: Date;
   } | null,
   subscribed = true,
+  supportsAgentWorkspace = true,
 ) {
   return {
     getClientActivity: vi.fn(() => activity),
     supports: () => false,
     supportsForSource: () => false,
+    supportsAgentWorkspaceForSource: vi.fn(async () => supportsAgentWorkspace),
     subscribesToAgent: vi.fn(async () => subscribed),
   };
 }
@@ -205,7 +212,7 @@ function connectClient(
     appVisible: boolean;
     appVisibilityChangedAt?: Date;
   } | null,
-  options: { subscribed?: boolean } = {},
+  options: { subscribed?: boolean; supportsAgentWorkspace?: boolean } = {},
 ) {
   const ws = createOpenSocket();
   const delivery = new SessionDelivery(() => {});
@@ -213,7 +220,11 @@ function connectClient(
   asInternals<WebSocketServerInternals>(server).sessions.set(ws, {
     kind: "trusted",
     session: {
-      ...createSessionWithActivity(activity, options.subscribed ?? true),
+      ...createSessionWithActivity(
+        activity,
+        options.subscribed ?? true,
+        options.supportsAgentWorkspace ?? true,
+      ),
       delivery,
       wantsSourceNotification: () => true,
     },
@@ -238,6 +249,14 @@ function readAttentionRequiredMessage(ws: ReturnType<typeof createOpenSocket>) {
 }
 
 describe("VoiceAssistantWebSocketServer notification payloads", () => {
+  // The upstream push tests cover the push path, which is off by default in this build.
+  beforeEach(() => {
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = true;
+  });
+  afterAll(() => {
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = false;
+  });
+
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -260,13 +279,37 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       agentId: "agent-1",
       provider: "claude",
       reason: "finished",
+      attentionTimestamp: new Date(),
     });
 
     expect(unsubscribed.send).not.toHaveBeenCalled();
-    expect(pushNotifications.sent).toHaveLength(0);
+    expect(pushNotifications.sent).toHaveLength(1);
   });
 
-  it("uses assistant preview text for desktop attention with markdown removed", async () => {
+  it("does not emit agent_attention_required when session suppresses the agent workspace", async () => {
+    const { server } = createServer();
+    const unsupported = connectClient(
+      server,
+      {
+        deviceType: "web",
+        appVisible: true,
+        focusedAgentId: "agent-1",
+        lastActivityAt: new Date(),
+      },
+      { supportsAgentWorkspace: false },
+    );
+
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-1",
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: new Date(),
+    });
+
+    expect(unsupported.send).not.toHaveBeenCalled();
+  });
+
+  it("uses assistant preview text for push notifications with markdown removed", async () => {
     const getLastAssistantMessage = vi.fn(
       async () => "**Done**. Updated `README.md` and [link](https://example.com).",
     );
@@ -280,157 +323,30 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       getLastAssistantMessage,
     });
 
-    const ws = connectClient(server, {
-      deviceType: "web",
-      appVisible: false,
-      focusedAgentId: null,
-      lastActivityAt: new Date(),
-    });
     await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
       agentId: "agent-1",
       provider: "claude",
       reason: "finished",
+      finishedTurnId: "turn-1",
+      attentionTimestamp: new Date(),
     });
 
-    expect(readAttentionRequiredMessage(ws).notification).toEqual({
-      title: "Agent finished",
-      body: "Done. Updated README.md and link.",
-      data: {
-        serverId: "srv-test",
-        workspaceId: WORKSPACE_ID,
-        agentId: "agent-1",
-        reason: "finished",
-      },
-    });
-    expect(pushNotifications.sent).toEqual([]);
-    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-1");
-  });
-
-  it("notifies a prime reply under the session title and suppresses a worker reply", async () => {
-    const agentFor = (labels: Record<string, string>) =>
-      vi.fn(() => ({
-        config: { title: "Release prime" },
-        cwd: "/tmp/worktree",
-        workspaceId: WORKSPACE_ID,
-        labels,
-        pendingPermissions: new Map(),
-      }));
-    const getLastAssistantMessage = vi.fn(async () => "Shipped v0.2.1 candidate.");
-    const prime = createServer(
-      { getAgent: agentFor({ "fulcra.role": "orchestration" }), getLastAssistantMessage },
-      "primes",
-    );
-    const worker = createServer(
-      { getAgent: agentFor({ "fulcra.role": "implementation" }), getLastAssistantMessage },
-      "primes",
-    );
-
-    const sockets = [prime, worker].map(({ server }) =>
-      connectClient(server, {
-        deviceType: "web",
-        appVisible: false,
-        focusedAgentId: null,
-        lastActivityAt: new Date(),
-      }),
-    );
-    for (const { server } of [prime, worker]) {
-      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
-        agentId: "agent-1",
-        provider: "claude",
-        reason: "finished",
-      });
-    }
-
-    expect(readAttentionRequiredMessage(sockets[0]).shouldNotify).toBe(true);
-    expect(readAttentionRequiredMessage(sockets[0]).notification).toEqual(
-      expect.objectContaining({ title: "Release prime", body: "Shipped v0.2.1 candidate." }),
-    );
-    expect(readAttentionRequiredMessage(sockets[1]).shouldNotify).toBe(false);
-    expect(prime.pushNotifications.sent).toHaveLength(0);
-    expect(worker.pushNotifications.sent).toHaveLength(0);
-  });
-
-  it("notifies a pinned worker in primes mode and not an unpinned one", async () => {
-    const getAgent = vi.fn(() => ({
-      config: { title: "Pinned" },
-      workspaceId: WORKSPACE_ID,
-      labels: { "fulcra.role": "implementation" },
-      pendingPermissions: new Map(),
-    }));
-    const pinned = createServer({ getAgent }, "primes");
-    const unpinned = createServer({ getAgent }, "primes");
-    Object.assign(pinned.server, {
-      workspaceRegistry: { get: async () => ({ pinnedAt: "2026-10-01T00:00:00.000Z" }) },
-    });
-
-    const sockets = [pinned, unpinned].map(({ server }) =>
-      connectClient(server, {
-        deviceType: "web",
-        appVisible: false,
-        focusedAgentId: null,
-        lastActivityAt: new Date(),
-      }),
-    );
-    for (const { server } of [pinned, unpinned]) {
-      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
-        agentId: "agent-1",
-        provider: "claude",
-        reason: "finished",
-      });
-    }
-
-    expect(readAttentionRequiredMessage(sockets[0]).shouldNotify).toBe(true);
-    expect(readAttentionRequiredMessage(sockets[1]).shouldNotify).toBe(false);
-    expect(pinned.pushNotifications.sent).toHaveLength(0);
-    expect(unpinned.pushNotifications.sent).toHaveLength(0);
-  });
-
-  it("notifies a worker that has children and honours the per-session off toggle", async () => {
-    const base = {
-      config: { title: "Lead" },
-      workspaceId: WORKSPACE_ID,
-      pendingPermissions: new Map(),
-    };
-    const parent = createServer(
+    expect(pushNotifications.sent).toEqual([
       {
-        getAgent: vi.fn(() => ({ ...base, labels: { "fulcra.role": "implementation" } })),
-        listAgents: vi.fn(() => [{ labels: { "paseo.parent-agent-id": "agent-1" } }]),
+        title: "Agent finished",
+        body: "Done. Updated README.md and link.",
+        data: {
+          serverId: "srv-test",
+          workspaceId: WORKSPACE_ID,
+          agentId: "agent-1",
+          reason: "finished",
+        },
       },
-      "primes",
-    );
-    const muted = createServer(
-      {
-        getAgent: vi.fn(() => ({
-          ...base,
-          labels: { "fulcra.role": "orchestration", "fulcra.notify": "off" },
-        })),
-      },
-      "primes",
-    );
-
-    const sockets = [parent, muted].map(({ server }) =>
-      connectClient(server, {
-        deviceType: "web",
-        appVisible: false,
-        focusedAgentId: null,
-        lastActivityAt: new Date(),
-      }),
-    );
-    for (const { server } of [parent, muted]) {
-      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
-        agentId: "agent-1",
-        provider: "claude",
-        reason: "finished",
-      });
-    }
-
-    expect(readAttentionRequiredMessage(sockets[0]).shouldNotify).toBe(true);
-    expect(readAttentionRequiredMessage(sockets[1]).shouldNotify).toBe(false);
-    expect(parent.pushNotifications.sent).toHaveLength(0);
-    expect(muted.pushNotifications.sent).toHaveLength(0);
+    ]);
+    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-1", "turn-1");
   });
 
-  it("never sends agent attention to mobile push regardless of UI label presence", async () => {
+  it("sends push notifications regardless of UI label presence", async () => {
     const getLastAssistantMessage = vi.fn(async () => "Done.");
     const { server, pushNotifications } = createServer({
       getAgent: vi.fn(() => ({
@@ -447,10 +363,12 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       agentId: "agent-2",
       provider: "claude",
       reason: "finished",
+      finishedTurnId: "turn-2",
+      attentionTimestamp: new Date(),
     });
 
-    expect(pushNotifications.sent).toHaveLength(0);
-    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-2");
+    expect(pushNotifications.sent).toHaveLength(1);
+    expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-2", "turn-2");
   });
 
   it("routes a hidden stale focused browser tab's notification to the present Electron web client", async () => {
@@ -473,6 +391,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       agentId: "agent-X",
       provider: "claude",
       reason: "finished",
+      attentionTimestamp: new Date(),
     });
 
     expect(readAttentionRequiredMessage(electronWs).shouldNotify).toBe(true);
@@ -480,7 +399,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     expect(pushNotifications.sent).toEqual([]);
   });
 
-  it("keeps non-error attention off mobile push even without a client heartbeat", async () => {
+  it("pushes non-error attention when the only connected client has never sent a heartbeat", async () => {
     const { server, pushNotifications } = createServer();
     const ws = connectClient(server, null);
 
@@ -488,39 +407,291 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       agentId: "agent-no-heartbeat",
       provider: "claude",
       reason: "finished",
+      attentionTimestamp: new Date(),
     });
 
     expect(readAttentionRequiredMessage(ws).shouldNotify).toBe(false);
-    expect(pushNotifications.sent).toHaveLength(0);
+    expect(pushNotifications.sent).toHaveLength(1);
   });
 
-  it.each(["finished", "permission", "error"])(
-    "does not push %s attention when the only connected client has never sent a heartbeat",
-    async (reason) => {
-      const { server, pushNotifications } = createServer();
-      const ws = connectClient(server, null);
+  it("pushes error attention with agent error NotificationKind when the only connected client has never sent a heartbeat", async () => {
+    const { server, pushNotifications } = createServer();
+    const ws = connectClient(server, null);
 
-      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
-        agentId: "agent-no-heartbeat",
-        provider: "claude",
-        reason,
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-no-heartbeat",
+      provider: "claude",
+      reason: "error",
+      attentionTimestamp: new Date(),
+    });
+
+    expect(readAttentionRequiredMessage(ws).shouldNotify).toBe(false);
+    expect(pushNotifications.sentWithKind).toEqual([
+      {
+        payload: {
+          title: "Agent needs attention",
+          body: "Encountered an error.",
+          data: {
+            serverId: "srv-test",
+            workspaceId: WORKSPACE_ID,
+            agentId: "agent-no-heartbeat",
+            reason: "error",
+          },
+        },
+        kind: { kind: "agent", reason: "error" },
+      },
+    ]);
+  });
+
+  it("filters agent finished, permission, and error pushes per token preferences", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-ws-agent-prefs-"));
+    try {
+      const deliveries: Array<{ tokens: string[]; payload: PushPayload }> = [];
+      const realPush = createPushNotifications({
+        logger: createStub<pino.Logger>(createLogger()),
+        filePath: path.join(home, "push-tokens.json"),
+        deliver: async (tokens, payload) => {
+          deliveries.push({ tokens, payload });
+        },
+      });
+      // Phone A: explicit default preferences (permission: true, error: true, finished: false)
+      realPush.renew("ExponentPushToken[phone-default]", DEFAULT_NOTIFICATION_PREFERENCES);
+      // Phone B: finished enabled, error disabled
+      realPush.renew("ExponentPushToken[phone-finished-only]", {
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        events: {
+          ...DEFAULT_NOTIFICATION_PREFERENCES.events,
+          agentPermission: false,
+          agentError: false,
+          agentFinished: true,
+        },
       });
 
-      expect(readAttentionRequiredMessage(ws).shouldNotify).toBe(false);
-      expect(pushNotifications.sent).toEqual([]);
-    },
-  );
-});
+      const { server } = createServer(undefined, realPush);
 
-it.each(["all", "primes", "off"] as const)(
-  "advertises host AND session policy independently of %s mode",
-  (mode) => {
-    const { server } = createServer(undefined, mode);
-    const payload = asInternals<WebSocketServerInternals>(server).buildServerInfoStatusPayload({
-      getPermissions: () => [],
-      getHostSourceId: () => "fixture-source",
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: new Date(1_000),
+      });
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason: "permission",
+        attentionTimestamp: new Date(2_000),
+      });
+      await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason: "error",
+        attentionTimestamp: new Date(3_000),
+      });
+
+      expect(deliveries.map((d) => ({ tokens: d.tokens, reason: d.payload.data.reason }))).toEqual([
+        { tokens: ["ExponentPushToken[phone-finished-only]"], reason: "finished" },
+        { tokens: ["ExponentPushToken[phone-default]"], reason: "permission" },
+        { tokens: ["ExponentPushToken[phone-default]"], reason: "error" },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+  it("notifies once while an agent's finish stays unread", async () => {
+    const { server, pushNotifications } = createServer();
+    const broadcast = (attentionTimestamp: Date) =>
+      asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp,
+      });
+    const firstUnreadFinish = new Date(1_000);
+
+    await broadcast(firstUnreadFinish);
+    await broadcast(firstUnreadFinish);
+    await broadcast(firstUnreadFinish);
+    expect(pushNotifications.sent).toHaveLength(1);
+
+    // After the user reads the agent (or marks it unread), its next unread finish is new.
+    await broadcast(new Date(2_000));
+    expect(pushNotifications.sent).toHaveLength(2);
+  });
+
+  it("notifies a repeated finish when the user had the agent on screen for the first one", async () => {
+    const { server, pushNotifications } = createServer();
+    const activity = {
+      deviceType: "web" as const,
+      appVisible: true,
+      focusedAgentId: "agent-1" as string | null,
+      lastActivityAt: new Date(),
+    };
+    connectClient(server, activity);
+    const unreadFinish = new Date(1_000);
+    const broadcast = () =>
+      asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: unreadFinish,
+      });
+
+    await broadcast();
+    expect(pushNotifications.sent).toEqual([]);
+
+    // The user leaves; the agent keeps finishing turns it starts on its own.
+    activity.appVisible = false;
+    activity.focusedAgentId = null;
+    activity.lastActivityAt = new Date(Date.now() - 600_000);
+    await broadcast();
+    await broadcast();
+    expect(pushNotifications.sent).toHaveLength(1);
+  });
+
+  it("bounds notifiedUnreadFinishAt and clears entries when an agent is evicted", async () => {
+    const { server, pushNotifications } = createServer();
+    const internals = asInternals<
+      WebSocketServerInternals & {
+        notifiedUnreadFinishAt: { size: number };
+      }
+    >(server);
+    const serverWithEvict = server as unknown as {
+      evictAgentNotificationState?: (agentId: string) => void;
+    };
+
+    const unreadFinish = new Date(1_000);
+    const CAP = 2048;
+    for (let i = 0; i < CAP + 5; i++) {
+      await internals.broadcastAgentAttention({
+        agentId: `agent-${i}`,
+        provider: "claude",
+        reason: "finished",
+        attentionTimestamp: unreadFinish,
+      });
+    }
+    expect(internals.notifiedUnreadFinishAt.size).toBe(CAP);
+    expect(pushNotifications.sent).toHaveLength(CAP + 5);
+
+    // Most recent agent is still deduplicated.
+    await internals.broadcastAgentAttention({
+      agentId: `agent-${CAP + 4}`,
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: unreadFinish,
     });
-    expect(payload.features?.notificationPolicy).toBe(true);
-    expect(payload.features?.pooledAccountUsageObservation).toBe(true);
-  },
-);
+    expect(pushNotifications.sent).toHaveLength(CAP + 5);
+
+    // Oldest agent was evicted by the cap, so re-broadcasting notifies again.
+    await internals.broadcastAgentAttention({
+      agentId: "agent-0",
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: unreadFinish,
+    });
+    expect(pushNotifications.sent).toHaveLength(CAP + 6);
+
+    // Explicit lifecycle eviction removes the agent immediately.
+    serverWithEvict.evictAgentNotificationState?.(`agent-${CAP + 4}`);
+    expect(internals.notifiedUnreadFinishAt.size).toBe(CAP - 1);
+    await internals.broadcastAgentAttention({
+      agentId: `agent-${CAP + 4}`,
+      provider: "claude",
+      reason: "finished",
+      attentionTimestamp: unreadFinish,
+    });
+    expect(pushNotifications.sent).toHaveLength(CAP + 7);
+  });
+
+  // The default of this build (and of 0.2.48): an alert for leads, none for workers, no phone push.
+  it.each([
+    { name: "a worker", mode: "primes", labels: {}, children: false, pinned: false, alert: false },
+    {
+      name: "a lead by role",
+      mode: "primes",
+      labels: { "fulcra.role": "lead" },
+      children: false,
+      pinned: false,
+      alert: true,
+    },
+    {
+      name: "a session with children",
+      mode: "primes",
+      labels: {},
+      children: true,
+      pinned: false,
+      alert: true,
+    },
+    {
+      name: "a pinned worker",
+      mode: "primes",
+      labels: {},
+      children: false,
+      pinned: true,
+      alert: true,
+    },
+    {
+      name: "a worker with notify on",
+      mode: "primes",
+      labels: { "fulcra.notify": "on" },
+      children: false,
+      pinned: false,
+      alert: true,
+    },
+    {
+      name: "a lead with notify off",
+      mode: "all",
+      labels: { "fulcra.notify": "off" },
+      children: true,
+      pinned: true,
+      alert: false,
+    },
+    {
+      name: "a lead with the mode off",
+      mode: "off",
+      labels: { "fulcra.role": "lead" },
+      children: true,
+      pinned: true,
+      alert: false,
+    },
+  ] as const)("alerts and never pushes for $name", async (row) => {
+    const { server, pushNotifications, daemonConfigStore } = createServer({
+      getAgent: vi.fn(() => ({
+        workspaceId: WORKSPACE_ID,
+        labels: row.labels,
+        pendingPermissions: new Map(),
+      })),
+      listAgents: vi.fn(() =>
+        row.children ? [{ labels: { [PARENT_AGENT_ID_LABEL]: "agent-1" } }] : [],
+      ),
+    });
+    daemonConfigStore.get.mockReturnValue({ notificationMode: row.mode });
+    const internals = asInternals<
+      WebSocketServerInternals & {
+        workspaceRegistry: { get(id: string): Promise<{ pinnedAt: string | null }> };
+      }
+    >(server);
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = false;
+    internals.workspaceRegistry = {
+      get: async () => ({ pinnedAt: row.pinned ? "2026-01-01T00:00:00.000Z" : null }),
+    };
+    const ws = connectClient(server, {
+      deviceType: "web",
+      appVisible: true,
+      focusedAgentId: null,
+      lastActivityAt: new Date(),
+    });
+    for (const reason of ["finished", "permission", "error"] as const) {
+      ws.send.mockClear();
+      await internals.broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason,
+        attentionTimestamp: new Date(reason.length),
+      });
+      expect(ws.send.mock.calls.map(([frame]) => String(frame)).join()).toContain(
+        `"shouldNotify":${row.alert}`,
+      );
+    }
+    expect(pushNotifications.sent).toEqual([]);
+  });
+});

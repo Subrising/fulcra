@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
+import { resolveSender, assertSenderDaemon } from "../../utils/send-sender.js";
+import { readSendRoute, sshSend, readRemoteSendHost } from "../../utils/send-route.js";
 import { type Command, Option } from "commander";
-import type { PaseoAgentSendOptions } from "@getpaseo/client";
-import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
-import { readPromptFile } from "../../utils/prompt-file.js";
+import type { AgentActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import { collectMultiple } from "../../utils/command-options.js";
 import { connectToDaemon } from "../../utils/client.js";
+import type { AgentMessageReceipt } from "@getpaseo/client/internal/daemon-client";
 import type {
   CommandOptions,
   SingleResult,
@@ -12,31 +13,23 @@ import type {
   CommandError,
 } from "../../output/index.js";
 import { readFile } from "node:fs/promises";
-import { extname } from "node:path";
-import { listAccounts, switchAccountSession } from "../account.js";
-import { resolveSender, assertSenderDaemon } from "../../utils/send-sender.js";
-import { readSendRoute, sshSend, readRemoteSendHost } from "../../utils/send-route.js";
+import { extname, resolve } from "node:path";
 
 /** Result type for agent send command */
 export interface AgentSendResult {
   agentId: string;
   status:
+    | "queued"
     | "sent"
-    | "held"
-    | "allowed"
     | "completed"
     | "timeout"
     | "permission"
     | "error"
-    | "queued"
-    | "dispatching"
-    | "delivered"
-    | "refused"
-    | "cancelled"
-    | "uncertain";
-  messageId?: string;
-  pendingCount?: number;
-  providerTurnId?: string;
+    | "held"
+    | "allowed"
+    | "refused";
+  /** What the host applied to an agent's message with a running turn. */
+  activeTurnBehavior?: AgentActiveTurnBehavior;
   message: string;
 }
 
@@ -54,13 +47,6 @@ export interface AgentSendOptions extends CommandOptions {
   notifyOnFinish?: boolean;
   steer?: boolean;
   queue?: boolean;
-  behavior?: ActiveTurnBehavior | "queue";
-  wait?: boolean;
-  nativeQueue?: boolean;
-  messageId?: string;
-  image?: string[];
-  prompt?: string;
-  promptFile?: string;
   from?: string;
   inboundOnly?: boolean;
   outboundMainOnly?: boolean;
@@ -68,6 +54,11 @@ export interface AgentSendOptions extends CommandOptions {
   outboundParent?: string;
   outboundRefusal?: string;
   checkOnly?: boolean;
+  behavior?: AgentActiveTurnBehavior;
+  wait?: boolean;
+  image?: string[];
+  prompt?: string;
+  promptFile?: string;
 }
 
 export function addSendOptions(cmd: Command): Command {
@@ -78,23 +69,15 @@ export function addSendOptions(cmd: Command): Command {
     .option("--prompt <text>", "Provide the message inline as a flag")
     .option("--prompt-file <path>", "Read the message from a UTF-8 text file")
     .option("--image <path>", "Attach image(s) to the message", collectMultiple, [])
-    .option("--no-notify-on-finish", "Do not request a finish notice for this message")
     .addOption(
       new Option(
         "--behavior <behavior>",
-        "Active-turn behavior (agent default: steer; otherwise: interrupt; queue waits for the turn end)",
-      ).choices(["interrupt", "steer", "queue"]),
+        "From an agent (PASEO_AGENT_ID set): steer (default) joins the running turn or waits until it ends if the provider cannot steer, queue waits for the running turn to end, interrupt replaces it. From a person: interrupt (default), steer, or queue",
+      ).choices(["queue", "steer", "interrupt"]),
     )
-    .option("--steer", "Inject into the running turn; queue if native steering is unavailable")
-    .option("--queue", "Queue agent messages for one combined delivery after the current turn")
-    .option(
-      "--native-queue",
-      "Request native queue; requires an authenticated delegated operation, grants no authority",
-    )
-    .option(
-      "--message-id <id>",
-      "Stable ID required by --native-queue; retain it on uncertainty. Retry within 24 hours (daemon.receiptRetentionMs can change this window)",
-    )
+    .option("--no-notify-on-finish", "Do not request a finish notice")
+    .option("--steer", "Join the running turn")
+    .option("--queue", "Wait for the current turn to end")
     .option(
       "--from <chat>",
       "The chat this message comes from, as <chat id> or <chat id>@<server id>, for a send relayed from another computer",
@@ -198,7 +181,18 @@ async function resolvePromptInput(options: {
     throw error;
   }
 
-  return await readPromptFile(promptFilePath);
+  try {
+    return await readFile(resolve(promptFilePath), "utf8");
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    const error: CommandError = {
+      code: "PROMPT_FILE_READ_ERROR",
+      message: `Failed to read prompt file: ${promptFilePath}`,
+      details: message,
+    };
+    throw error;
+  }
 }
 
 type SendWaitState = Awaited<
@@ -223,135 +217,36 @@ function buildSendResult(agentIdArg: string, state: SendWaitState): AgentSendRes
   return { agentId, status: "completed", message: "Agent completed processing the message" };
 }
 
-function validateNativeQueueOptions(
-  options: AgentSendOptions,
-  nativeQueue: boolean,
-): string | undefined {
-  const messageId = options.messageId;
-  if (nativeQueue && (!messageId || messageId.length > 256 || messageId.trim() !== messageId)) {
-    throw {
-      code: "NATIVE_QUEUE_INVALID",
-      message: "--native-queue requires a stable nonblank --message-id",
-    } satisfies CommandError;
-  }
-  if (!nativeQueue && messageId !== undefined) {
-    throw {
-      code: "NATIVE_QUEUE_INVALID",
-      message: "--message-id requires --native-queue",
-    } satisfies CommandError;
-  }
-  if (nativeQueue && options.image?.length) {
-    throw {
-      code: "NATIVE_QUEUE_INVALID",
-      message: "Native queue does not accept images",
-    } satisfies CommandError;
-  }
-  return messageId;
-}
-
-function buildNativeSendResult(
-  agentId: string,
-  receipt: Awaited<
-    ReturnType<Awaited<ReturnType<typeof connectToDaemon>>["sendNativeQueuedMessage"]>
-  >,
-): AgentSendResult {
-  let message = `Native delivery receipt: ${receipt.state}; not task completion`;
-  if (receipt.state === "queued")
-    message = "Message queued; not yet delivered or provider accepted";
-  if (receipt.state === "uncertain")
-    message =
-      "Delivery uncertain; retain the draft and this message ID, do not automatically resend";
+export function buildNoWaitResult(agentId: string, receipt: AgentMessageReceipt): AgentSendResult {
   return {
     agentId,
-    status: receipt.state,
-    messageId: receipt.messageId,
-    pendingCount: receipt.pendingCount,
-    ...(receipt.providerTurnId ? { providerTurnId: receipt.providerTurnId } : {}),
-    message,
+    status: receipt.deliveryStatus ?? "sent",
+    ...(receipt.activeTurnBehavior ? { activeTurnBehavior: receipt.activeTurnBehavior } : {}),
+    message: sendReceiptMessage(receipt),
   };
 }
 
-// The Claude provider lists no "compact" command, but the daemon accepts it as a root command.
-export async function isNativeCompact(
-  client: Awaited<ReturnType<typeof connectToDaemon>>,
-  agentId: string,
-  name: string,
-): Promise<boolean> {
-  if (name !== "compact") return false;
-  const fetched = await client.fetchAgent(agentId);
-  return fetched?.agent?.provider === "claude";
-}
-
-async function runSlashCommand(
-  client: Awaited<ReturnType<typeof connectToDaemon>>,
-  agentIdArg: string,
-  prompt: string,
-  hasImages: boolean,
-): Promise<AgentSendResult | null> {
-  const slash = /^\/([^/\s]+)(?:\s+([\s\S]*))?$/.exec(prompt.trim());
-  if (slash) {
-    if (hasImages) throw new Error("Slash commands do not accept images.");
-    if (slash[1] === "account") {
-      const args = (slash[2] ?? "").trim();
-      const message =
-        !args || args.toLowerCase() === "list"
-          ? (await listAccounts(client, agentIdArg))
-              .map((row) => `${row.name}: ${row.status.state}`)
-              .join("\n") || "No pooled accounts for this session."
-          : await switchAccountSession(client, agentIdArg, args);
-      return { agentId: agentIdArg, status: "completed", message };
-    }
-    const { commands } = await client.listCommands({ agentId: agentIdArg });
-    if (
-      !commands.some((command) => command.name === slash[1]) &&
-      !(await isNativeCompact(client, agentIdArg, slash[1]))
-    )
-      throw new Error(`Unknown slash command: /${slash[1]}`);
-  }
-
-  return null;
+function sendReceiptMessage(receipt: AgentMessageReceipt): string {
+  if (receipt.deliveryStatus !== "queued") return "Message sent, not waiting for completion";
+  // COMPAT(agentActiveTurnBehaviors): added in v0.17.2, remove after 2027-05-22 once daemon
+  // floor >= v0.17.2. Older hosts return no guidance.
+  return receipt.guidance ?? "Message queued for delivery after the current turn ends";
 }
 
 function validateSendMode(options: AgentSendOptions): void {
-  const modes = [options.steer, options.queue, options.nativeQueue].filter(Boolean);
+  const modes = [options.steer, options.queue].filter(Boolean);
   if (modes.length > 1)
     throw {
       code: "CONFLICTING_SEND_MODE",
-      message: "Choose one of --steer, --queue, or --native-queue",
+      message: "Choose one of --steer or --queue",
     } satisfies CommandError;
-  if (options.behavior && (options.steer || options.queue || options.nativeQueue))
+  if (options.behavior && (options.steer || options.queue))
     throw {
       code: "CONFLICTING_SEND_MODE",
-      message: "--behavior cannot be combined with --steer, --queue, or --native-queue",
+      message: "--behavior cannot be combined with --steer or --queue",
     } satisfies CommandError;
 }
 
-function sendOptions(
-  options: AgentSendOptions,
-  sender: ReturnType<typeof resolveSender>,
-  images: Awaited<ReturnType<typeof readImageFiles>> | undefined,
-  onDelivery: (note: string, state?: "held") => void,
-  sourceAgentId: string | undefined,
-): PaseoAgentSendOptions {
-  const requested = options.steer ? "steer" : options.behavior;
-  const queue = options.queue === true || requested === "queue";
-  // FU-657 row 6 (owner decision, 5 Nov): an agent sender steers a busy receiver's turn by default, as upstream Paseo.
-  // Queue only on --queue or --behavior queue; interrupt only on --behavior interrupt.
-  const behavior: ActiveTurnBehavior | undefined = queue
-    ? undefined
-    : ((requested as ActiveTurnBehavior | undefined) ?? (sender ? "steer" : undefined));
-  return {
-    images,
-    ...(options.notifyOnFinish === false ? { notifyOnFinish: false } : {}),
-    ...(sender ? { sender } : {}),
-    ...(queue ? { queue: true } : {}),
-    ...(behavior ? { activeTurnBehavior: behavior } : {}),
-    ...(sourceAgentId ? { sourceAgentId } : {}),
-    onDelivery,
-  };
-}
-
-/** How long the same agent send keeps one message ID, so a retry is delivered once. */
 const SAME_SEND_WINDOW_MS = 10 * 60_000;
 
 /**
@@ -378,22 +273,18 @@ function sameSendMessageId(input: {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-8${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
-function completionPolicy(
-  options: AgentSendOptions,
-  sender: ReturnType<typeof resolveSender>,
-  agentId: string,
-  prompt: string,
+async function checkDestination(
+  selected: NonNullable<Awaited<ReturnType<typeof readSendRoute>>>,
+  info: { serverId?: string },
+  check: Parameters<typeof withSourceCheck>[1] | null,
 ) {
-  const remote = Boolean(sender && /^[a-f0-9-]{36}@[a-z0-9_-]+$/i.test(agentId));
-  const background = options.wait === false && !remote;
-  let messageId: string | undefined = randomUUID();
-  if (background)
-    messageId = sender
-      ? sameSendMessageId({ senderId: sender.agentId, agentId, prompt, images: options.image })
-      : undefined;
-  // Only a background agent send has an ID that the same command reproduces on a retry.
-  const retryId = background && sender ? messageId : undefined;
-  return { background: options.wait === false || remote, remote, messageId, retryId };
+  const destination = await readRemoteSendHost(selected.route);
+  if (!destination.serverId || destination.serverId === info.serverId)
+    throw new Error("Invalid destination host.");
+  if (check?.outboundServerOnly && check.outboundServerOnly !== destination.serverId)
+    throw new Error("Wrong destination host.");
+  if (check?.outboundMainOnly && destination.mainAssistantId !== selected.agentId)
+    throw new Error("This message must go to Main.");
 }
 
 async function routeMissingSend(
@@ -423,7 +314,7 @@ async function routeMissingSend(
         targetId: selected.agentId,
       })
     : null;
-  await readRemoteSendHost(selected.route);
+  await checkDestination(selected, info, check);
   const relayedSender = sender && check ? withSourceCheck(sender, check) : sender;
   return sshSend({
     ...selected,
@@ -456,17 +347,6 @@ function withSourceCheck(
     ...(check.outboundParent ? { outboundParent: check.outboundParent } : {}),
     ...(check.refusal ? { refusal: check.refusal } : {}),
   };
-}
-
-function throwSendFailure(error: unknown, sameSendId?: string): never {
-  if (error && typeof error === "object" && "code" in error) throw error;
-  let message = error instanceof Error ? error.message : String(error);
-  if (sameSendId && message.includes("Delivery is unknown"))
-    message += ` Running the same command again within 10 minutes reuses message ID ${sameSendId}, so the receiver gets it once.`;
-  throw {
-    code: "SEND_FAILED",
-    message: `Failed to send message: ${message}`,
-  } satisfies CommandError;
 }
 
 function restrictedSender(options: AgentSendOptions): ReturnType<typeof resolveSender> {
@@ -534,6 +414,34 @@ async function checkSendAdmission(input: {
   return undefined;
 }
 
+function stampedOptions(
+  agentIdArg: string,
+  promptInput: string,
+  options: AgentSendOptions,
+  sender: ReturnType<typeof resolveSender>,
+) {
+  let behavior = options.behavior;
+  if (options.queue) behavior = "queue";
+  if (options.steer) behavior = "steer";
+  return {
+    sender: sender ?? undefined,
+    sourceAgentId: sender?.agentId,
+    sourceAgentServerId: sender?.serverId,
+    notifyOnFinish: options.notifyOnFinish,
+    activeTurnBehavior: behavior ?? (sender ? "steer" : undefined),
+    ...(sender && options.wait === false
+      ? {
+          messageId: sameSendMessageId({
+            senderId: sender.agentId + "@" + (sender.serverId ?? ""),
+            agentId: agentIdArg,
+            prompt: promptInput,
+            images: options.image,
+          }),
+        }
+      : {}),
+  };
+}
+
 export async function runSendCommand(
   agentIdArg: string,
   prompt: string | undefined,
@@ -550,122 +458,68 @@ export async function runSendCommand(
     throw error;
   }
 
-  const nativeQueue = options.nativeQueue === true;
   validateSendMode(options);
-  const messageId = validateNativeQueueOptions(options, nativeQueue);
+  const sender = restrictedSender(options);
   const promptInput = await resolvePromptInput({
     promptArgument: prompt,
     promptOption: options.prompt,
     promptFile: options.promptFile,
   });
 
-  if (nativeQueue && promptInput.trimStart().startsWith("/")) {
-    throw {
-      code: "NATIVE_QUEUE_INVALID",
-      message: "Native queue does not accept slash commands",
-    } satisfies CommandError;
-  }
-  // FULCRA(orchestration): reporting lines. Stamp the sending chat; a send with no stamp is the owner.
-  const sender = restrictedSender(options);
   const client = await connectToDaemon({ target: options.daemonTarget });
+  let submitting = false;
 
   try {
-    await assertSenderDaemon({
-      sender,
-      serverId: client.getLastServerInfoMessage()?.serverId,
-      target: options.daemonTarget,
-    });
+    if (sender && !sender.serverId)
+      await assertSenderDaemon({
+        sender,
+        serverId: client.getLastServerInfoMessage()?.serverId,
+        target: options.daemonTarget,
+      });
     const admission = await checkSendAdmission({ client, sender, agentId: agentIdArg, options });
     if (admission) return admission;
-    if (nativeQueue) {
-      const receipt = await client.sendNativeQueuedMessage(agentIdArg, promptInput, {
-        messageId: messageId!,
-      });
-      return {
-        type: "single",
-        data: buildNativeSendResult(agentIdArg, receipt),
-        schema: agentSendSchema,
-      };
-    }
     // Read image files if provided
     const images =
       options.image && options.image.length > 0 ? await readImageFiles(options.image) : undefined;
 
-    const slashResult = await runSlashCommand(
-      client,
-      agentIdArg,
-      promptInput,
-      Boolean(images?.length),
-    );
-    if (slashResult) return { type: "single", data: slashResult, schema: agentSendSchema };
-
-    // The sending agent travels as provenance when the host can read it; older hosts keep the sender stamp.
-    const sourceAgentId =
-      client.getLastServerInfoMessage()?.features?.agentMessageProvenance === true
-        ? process.env.PASEO_AGENT_ID?.trim() || undefined
-        : undefined;
-    // Send the message
-    let deliveryNote: string | undefined;
-    let deliveryState: "held" | undefined;
-    const policy = completionPolicy(options, sender, agentIdArg, promptInput);
-    const completionMessageId = policy.messageId;
-    const receipt = await client.sendAgentMessage(agentIdArg, promptInput, {
-      ...sendOptions(
-        options,
-        sender,
-        images,
-        (note, state) => {
-          deliveryNote = note;
-          // COMPAT(sendDeliveryState): added in v0.2.26; remove after 2027-04-19 once daemon floor >= v0.2.26.
-          deliveryState =
-            state ??
-            (note === "Provider paused. Notice saved. No turn was started." ? "held" : undefined);
-        },
-        sourceAgentId,
-      ),
-      ...(completionMessageId ? { messageId: completionMessageId } : {}),
-      ...(policy.remote ? { issuedAt: Date.now() } : {}),
-    });
-
-    if (deliveryState === "held") {
-      return {
-        type: "single",
-        data: { agentId: agentIdArg, status: "held", message: deliveryNote! },
-        schema: agentSendSchema,
-      };
-    }
+    const stamped = stampedOptions(agentIdArg, promptInput, options, sender);
+    submitting = true;
+    const receipt = await client.sendAgentMessage(agentIdArg, promptInput, { images, ...stamped });
+    submitting = false;
 
     // If --no-wait, return immediately
-    if (policy.background) {
+    if (options.wait === false) {
       return {
         type: "single",
-        data: {
-          agentId: agentIdArg,
-          status: receipt?.deliveryStatus ?? "sent",
-          message:
-            deliveryNote ??
-            (receipt?.deliveryStatus === "queued"
-              ? "Message queued for delivery after two quiet seconds"
-              : "Message sent, not waiting for completion"),
-        },
+        data: buildNoWaitResult(agentIdArg, receipt),
         schema: agentSendSchema,
       };
     }
 
-    const state = await client.waitForFinish(agentIdArg, 600000, {
-      messageId: completionMessageId!,
-    }); // 10 minute timeout
+    const state = await client.waitForFinish(agentIdArg, 600000); // 10 minute timeout
 
-    const result = buildSendResult(agentIdArg, state);
     return {
       type: "single",
-      data: deliveryNote ? { ...result, message: `${deliveryNote} ${result.message}` } : result,
+      data: buildSendResult(agentIdArg, state),
       schema: agentSendSchema,
     };
   } catch (err) {
-    const routed = await routeMissingSend(err, client, agentIdArg, promptInput, sender, options);
-    if (routed) return { type: "single", data: routed, schema: agentSendSchema };
-    throwSendFailure(err, completionPolicy(options, sender, agentIdArg, promptInput).retryId);
+    const remote = submitting
+      ? await routeMissingSend(err, client, agentIdArg, promptInput, sender, options)
+      : null;
+    if (remote) return { type: "single", data: remote, schema: agentSendSchema };
+
+    // Re-throw CommandError as-is
+    if (err && typeof err === "object" && "code" in err) {
+      throw err;
+    }
+
+    const message = err instanceof Error ? err.message : String(err);
+    const error: CommandError = {
+      code: "SEND_FAILED",
+      message: `Failed to send message: ${message}`,
+    };
+    throw error;
   } finally {
     await client.close().catch(() => {});
   }

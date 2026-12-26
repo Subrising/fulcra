@@ -6,24 +6,24 @@ import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 
 export function createWorktreeCommand(): Command {
-  const worktree = new Command("worktree").description("Manage Fulcra-managed git worktrees");
+  const worktree = new Command("worktree").description("Manage Paseo-managed git worktrees");
 
   addJsonAndDaemonHostOptions(
     worktree
       .command("ls")
-      .description("List Fulcra-managed git worktrees")
+      .description("List Paseo-managed git worktrees")
       .option("--cwd <path>", "Repository directory (default: current)"),
   ).action(withOutput(runLsCommand));
 
   addJsonAndDaemonHostOptions(
     worktree
       .command("create")
-      .description("Create a Fulcra-managed git worktree")
+      .description("Create a Paseo-managed git worktree")
       .option("--mode <mode>", "Creation mode: branch-off, checkout-branch, or checkout-pr")
       .option("--new-branch <name>", "New branch name (--mode branch-off)")
       .option(
         "--base <ref>",
-        "Base ref for new branch (--mode branch-off, defaults to repo default)",
+        "Base ref for new branch (--mode branch-off, defaults to repo default). A bare branch resolves remote-first; use refs/heads/<name> for local commits",
       )
       .option("--branch <name>", "Existing branch to check out (--mode checkout-branch)")
       .option("--pr-number <n>", "Pull request number (--mode checkout-pr)")
@@ -33,8 +33,9 @@ export function createWorktreeCommand(): Command {
   addJsonAndDaemonHostOptions(
     worktree
       .command("archive")
-      .description("Archive a worktree (removes worktree and associated branch)")
-      .argument("<name>", "Worktree name or branch name")
+      .description("Archive a worktree, keeping the branch and blocking if checks report warnings")
+      .option("--force", "Archive anyway even if checks report warnings")
+      .argument("<name>", "Worktree name, branch name, or absolute path")
       .option("--cwd <path>", "Repository directory (default: current)"),
   ).action(withOutput(runArchiveCommand));
 

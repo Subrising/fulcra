@@ -1,18 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
 import { createDirectoryInspector, inspectOutOfProcess } from "./directory-access.js";
+import { createTempDir } from "../test-utils/temp-dir.js";
 
 let root: string;
 
 beforeEach(async () => {
-  root = await mkdtemp(path.join(tmpdir(), "directory-access-"));
-});
-afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  root = await createTempDir("directory-access-");
 });
 
 describe.skipIf(isPlatform("win32"))("directory access", () => {

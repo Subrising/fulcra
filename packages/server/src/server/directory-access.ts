@@ -1,3 +1,4 @@
+import { packagedInspectorFlags } from "./inspector-flavour.js";
 import { limitChildOutput } from "../utils/child-output-limit.js";
 import { spawn } from "node:child_process";
 import { stat } from "node:fs/promises";
@@ -91,7 +92,7 @@ export async function inspectOutOfProcess(
   const states = new Map<string, DirectoryState>();
   if (unique.length === 0) return states;
   // The paths go through stdin, not argv: thousands of workspaces exceed the OS argument limit (E2BIG).
-  const child = spawn(options.execPath, ["-e", CHECK_SCRIPT], {
+  const child = spawn(options.execPath, [...packagedInspectorFlags(), "-e", CHECK_SCRIPT], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     stdio: ["pipe", "pipe", "ignore"],
   });

@@ -6,6 +6,9 @@ import { OpenCodeV2AgentClient } from "./agent.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
+import { isolatePaseoHome } from "../../../../../test-utils/isolated-paseo-home.js";
+
+isolatePaseoHome();
 
 function collectAssistantText(session: {
   subscribe: (cb: (e: AgentStreamEvent) => void) => () => void;
@@ -248,9 +251,7 @@ test.each(["text", "reasoning"] as const)(
         return undefined;
       });
     await new Promise<void>((resolve) => setImmediate(resolve));
-    // FULCRA(FU-657): Fulcra materializes images synchronously (confined root), so the snapshot settles
-    // before the live suffix arrives; the ordering below is still checked.
-    expect(settled).toBe(true);
+    expect(settled).toBe(false);
     const delta = timeline.delta({ ...part, delta: "Hello world" });
     if (delta) emitted.push(delta);
     await snapshot;

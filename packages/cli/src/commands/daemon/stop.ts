@@ -1,8 +1,8 @@
 import { Command } from "commander";
 import {
   requireTerminalKeepCapability,
-  type DaemonClient,
-} from "@getpaseo/client/internal/daemon-client";
+  type DaemonClientCore as DaemonClient,
+} from "@getpaseo/client/internal/daemon-client-core";
 import {
   assertNotInsideOwnDaemonSession,
   stopDaemonInstance,
@@ -16,7 +16,7 @@ import { parseTimeoutMs } from "./local-daemon.js";
 
 export function daemonStopCommand(): Command {
   return addJsonAndDaemonHostOptions(new Command("stop").description("Stop the selected daemon"))
-    .option("--timeout <seconds>", "Graceful exit deadline (default: 40)")
+    .option("--timeout <seconds>", "Graceful exit deadline (default: 15)")
     .option("--force", "Permit forced local process cleanup")
     .option(
       "--keep-terminals",
@@ -25,8 +25,9 @@ export function daemonStopCommand(): Command {
     .option("--kill-timeout <seconds>", "Forced exit deadline (default: 3)")
     .option(
       "--override-session-guard",
-      "Stop even when this shell may run inside a session of that daemon (operators outside sessions only)",
+      "For an operator outside every session of this daemon: skip the own-session refusal",
     )
+    .allowExcessArguments(false)
     .action(withOutput(runStopCommand));
 }
 
@@ -48,12 +49,11 @@ export function createStopCommandRunner(deps: StopCommandDeps) {
 
 async function runStop(options: CommandOptions, deps: StopCommandDeps) {
   const target = options.daemonTarget;
-  // Above the supervisor's 30 s termination grace (FU-74).
-  const timeoutMs = parseTimeoutMs(options.timeout, 40_000);
+  const timeoutMs = parseTimeoutMs(options.timeout, 15_000);
   const deadline = Date.now() + timeoutMs;
   const remaining = () => Math.max(1, deadline - Date.now());
-  const override = options.overrideSessionGuard === true;
   const keepTerminals = options.keepTerminals === true;
+  const override = options.overrideSessionGuard === true;
   const requestShutdown = async (instance?: DaemonInstance) => {
     const client = await deps.connectToDaemon({ target, timeout: remaining(), instance });
     try {

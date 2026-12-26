@@ -2,64 +2,33 @@ const fs = require("node:fs");
 const path = require("node:path");
 const pkg = require("./package.json");
 const withAndroidAsyncStorageSize = require("./plugins/with-android-async-storage-size");
+const withAndroidDisableViewPreallocation = require("./plugins/with-android-disable-view-preallocation");
+const withAndroidIgnoreBoldText = require("./plugins/with-android-ignore-bold-text");
 const withAndroidOptionalCamera = require("./plugins/with-android-optional-camera");
 const withAndroidProfileable = require("./plugins/with-android-profileable");
+const withAndroidSplashWindowBackground = require("./plugins/with-android-splash-window-background");
+const withAndroidTransparentNavigationBar = require("./plugins/with-android-transparent-navigation-bar");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
-const withPasteInput = require("./plugins/with-paste-input");
 const withPersonalDeviceIos = require("./plugins/with-personal-device-ios");
+const withPasteInput = require("./plugins/with-paste-input");
 const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
-const { getNativeReleaseVersion } = require("./native-release-version");
-const appVariant = process.env.APP_VARIANT ?? "production";
-const isPrivatePreview = appVariant === "private-preview";
-const isPersonalDeviceIos = process.env.ORCA_IOS_PERSONAL_DEVICE === "1";
-const isFdroidBuild = isPrivatePreview || process.env.PASEO_FDROID_BUILD === "1";
-const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
-const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
+const withAndroidDisplayMetrics = require("./modules/paseo-display-metrics/app.plugin");
+const withAndroidSavedState = require("./modules/paseo-saved-state/app.plugin");
+const { getAppConfigVersion } = require("./native-release-version");
 
-const buildProfile = isFdroidBuild
-  ? {
-      androidPermissions: [
-        "RECORD_AUDIO",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-      ],
-      cameraPlugins: [],
-      fdroidPlugins: [withFdroidAutolinking],
-      notificationPlugins: [],
-    }
-  : {
-      androidPermissions: [
-        "RECORD_AUDIO",
-        "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS",
-        "CAMERA",
-        "android.permission.CAMERA",
-      ],
-      cameraPlugins: [
-        [
-          "expo-camera",
-          {
-            cameraPermission:
-              "Allow $(PRODUCT_NAME) to access your camera to scan pairing QR codes.",
-          },
-        ],
-      ],
-      fdroidPlugins: [],
-      notificationPlugins: [
-        [
-          "expo-notifications",
-          {
-            icon: "./assets/images/fulcra-v1/mark.png",
-            color: "#20744A",
-          },
-        ],
-      ],
-    };
+function readTrimmedEnv(key) {
+  const value = process.env[key];
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
 
 function resolveSecretFile(params) {
-  const fromEnv = process.env[params.envKey];
-  if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
-    return fromEnv.trim();
+  const fromEnv = readTrimmedEnv(params.envKey);
+  if (fromEnv) {
+    return fromEnv;
   }
 
   const fallbackAbsolutePath = path.resolve(__dirname, params.fallbackRelativePath);
@@ -70,74 +39,147 @@ function resolveSecretFile(params) {
   return undefined;
 }
 
-const variants = {
-  "private-preview": {
-    name: "Fulcra Preview",
-    packageId: "dev.orca.workspace.preview",
-  },
-  production: {
-    name: "Fulcra",
-    packageId: "dev.orca.workspace",
-    googleServicesFile: resolveSecretFile({
-      envKey: "ORCA_GOOGLE_SERVICES_FILE_PROD",
-      fallbackRelativePath: "./.secrets/orca-google-services.prod.json",
-    }),
-    googleServiceInfoPlist: resolveSecretFile({
-      envKey: "ORCA_GOOGLE_SERVICE_INFO_PLIST_PROD",
-      fallbackRelativePath: "./.secrets/Orca-GoogleService-Info.prod.plist",
-    }),
-  },
-  development: {
-    name: "Fulcra Debug",
-    packageId: "dev.orca.workspace.debug",
-    googleServicesFile: resolveSecretFile({
-      envKey: "ORCA_GOOGLE_SERVICES_FILE_DEBUG",
-      fallbackRelativePath: "./.secrets/orca-google-services.debug.json",
-    }),
-    googleServiceInfoPlist: resolveSecretFile({
-      envKey: "ORCA_GOOGLE_SERVICE_INFO_PLIST_DEBUG",
-      fallbackRelativePath: "./.secrets/Orca-GoogleService-Info.debug.plist",
-    }),
-  },
-};
+function resolveBuildProfile(isFdroidBuild) {
+  if (isFdroidBuild) {
+    return {
+      androidPermissions: [
+        "RECORD_AUDIO",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+      ],
+      cameraPlugins: [],
+      fdroidPlugins: [withFdroidAutolinking],
+      notificationPlugins: [],
+    };
+  }
 
-const variant = variants[appVariant] ?? variants.production;
-const nativeReleaseVersion = getNativeReleaseVersion(
-  pkg.version,
-  process.env.FULCRA_DISPLAY_VERSION,
-);
+  return {
+    androidPermissions: [
+      "RECORD_AUDIO",
+      "android.permission.RECORD_AUDIO",
+      "android.permission.MODIFY_AUDIO_SETTINGS",
+      "CAMERA",
+      "android.permission.CAMERA",
+    ],
+    cameraPlugins: [
+      [
+        "expo-camera",
+        {
+          cameraPermission: "Allow $(PRODUCT_NAME) to access your camera to scan pairing QR codes.",
+        },
+      ],
+    ],
+    fdroidPlugins: [],
+    notificationPlugins: [
+      [
+        "expo-notifications",
+        {
+          icon: "./assets/images/fulcra-v1/mark.png",
+          color: "#20744A",
+        },
+      ],
+    ],
+  };
+}
 
-export default {
-  expo: {
+function resolveVariant(appVariant, isAndroidNightly) {
+  if (isAndroidNightly) {
+    return {
+      name: "Fulcra Nightly",
+      packageId: "dev.orca.workspace.nightly",
+      googleServicesFile: resolveSecretFile({
+        envKey: "ORCA_GOOGLE_SERVICES_FILE_NIGHTLY",
+        fallbackRelativePath: "./.secrets/orca-google-services.nightly.json",
+      }),
+      googleServiceInfoPlist: undefined,
+    };
+  }
+
+  const variants = {
+    "private-preview": { name: "Fulcra Preview", packageId: "dev.orca.workspace.preview" },
+    production: {
+      name: "Fulcra",
+      packageId: "dev.orca.workspace",
+      googleServicesFile: resolveSecretFile({
+        envKey: "ORCA_GOOGLE_SERVICES_FILE_PROD",
+        fallbackRelativePath: "./.secrets/orca-google-services.prod.json",
+      }),
+      googleServiceInfoPlist: resolveSecretFile({
+        envKey: "ORCA_GOOGLE_SERVICE_INFO_PLIST_PROD",
+        fallbackRelativePath: "./.secrets/Orca-GoogleService-Info.prod.plist",
+      }),
+    },
+    development: {
+      name: "Fulcra Debug",
+      packageId: "dev.orca.workspace.debug",
+      googleServicesFile: resolveSecretFile({
+        envKey: "ORCA_GOOGLE_SERVICES_FILE_DEBUG",
+        fallbackRelativePath: "./.secrets/orca-google-services.debug.json",
+      }),
+      googleServiceInfoPlist: resolveSecretFile({
+        envKey: "ORCA_GOOGLE_SERVICE_INFO_PLIST_DEBUG",
+        fallbackRelativePath: "./.secrets/Orca-GoogleService-Info.debug.plist",
+      }),
+    },
+  };
+
+  return variants[appVariant] ?? variants.production;
+}
+
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
+module.exports = ({ config } = {}) => {
+  const appVariant = process.env.APP_VARIANT ?? "production";
+  const personalIos = process.env.ORCA_IOS_PERSONAL_DEVICE === "1";
+  const isFdroidBuild = appVariant === "private-preview" || process.env.PASEO_FDROID_BUILD === "1";
+  const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";
+  const isProfileBuild = process.env.PASEO_PROFILE_BUILD === "1";
+  const isIosNightly = process.env.PASEO_IOS_NIGHTLY === "1";
+  const isAndroidNightly = process.env.PASEO_ANDROID_NIGHTLY === "1";
+  const isMobileNightly = isIosNightly || isAndroidNightly;
+
+  const nightlyVersionInput = isMobileNightly
+    ? (readTrimmedEnv("PASEO_NIGHTLY_VERSION") ?? config?.version ?? pkg.version)
+    : (config?.version ?? pkg.version);
+  const nightlyCommit = readTrimmedEnv("PASEO_NIGHTLY_COMMIT");
+
+  const buildProfile = resolveBuildProfile(isFdroidBuild);
+  const variant = resolveVariant(appVariant, isAndroidNightly);
+  const appConfigVersion = getAppConfigVersion(nightlyVersionInput, {
+    iosNightly: isIosNightly,
+    androidNightly: isAndroidNightly,
+  });
+
+  return {
     name: variant.name,
     slug: "orca",
-    version: nativeReleaseVersion.appVersion,
+    version: appConfigVersion.version,
     orientation: "default",
     icon: "./assets/images/fulcra-v1/icon.png",
-    // `fulcra` carries sign-in return links (fulcra://oauth/<flowId>, CONTRACTS §7.2); `orca` stays for existing links.
-    scheme: ["orca", "fulcra"],
-    userInterfaceStyle: isPrivatePreview ? "dark" : "automatic",
+    scheme: ["orca", "fulcra", "paseo"],
+    userInterfaceStyle: "automatic",
     newArchEnabled: true,
     ios: {
+      icon: "./assets/images/fulcra-v1/icon.png",
       supportsTablet: true,
       infoPlist: {
         NSMicrophoneUsageDescription: "This app needs access to the microphone for voice commands.",
-        NSFaceIDUsageDescription:
-          "Fulcra uses Face ID to confirm that you are the one answering a decision on this device.",
         ITSAppUsesNonExemptEncryption: false,
       },
-      bundleIdentifier: isPersonalDeviceIos
+      bundleIdentifier: personalIos
         ? process.env.ORCA_IOS_BUNDLE_IDENTIFIER || variant.packageId
         : variant.packageId,
       ...(variant.googleServiceInfoPlist
         ? { googleServicesFile: variant.googleServiceInfoPlist }
         : {}),
-      buildNumber: nativeReleaseVersion.iosBuildNumber,
+      ...(appConfigVersion.native?.iosBuildNumber
+        ? { buildNumber: appConfigVersion.native.iosBuildNumber }
+        : {}),
     },
     android: {
       adaptiveIcon: {
+        backgroundColor: "#000000",
         foregroundImage: "./assets/images/fulcra-v1/adaptive-foreground.png",
-        backgroundColor: "#181B1A",
+        monochromeImage: "./assets/images/android-icon-monochrome.png",
       },
       edgeToEdgeEnabled: true,
       predictiveBackGestureEnabled: false,
@@ -145,45 +187,46 @@ export default {
       // Allow HTTP connections for local network hosts (required for release builds)
       usesCleartextTraffic: true,
       permissions: buildProfile.androidPermissions,
-      ...(isFdroidBuild ? { blockedPermissions: ["android.permission.CAMERA"] } : {}),
       package: variant.packageId,
-      versionCode: nativeReleaseVersion.androidVersionCode,
+      ...(appConfigVersion.native?.androidVersionCode != null
+        ? { versionCode: appConfigVersion.native.androidVersionCode }
+        : {}),
       ...(variant.googleServicesFile ? { googleServicesFile: variant.googleServicesFile } : {}),
     },
     web: {
       output: "single",
-      favicon: "./assets/images/fulcra-v1/icon.png",
+      favicon: "./assets/images/favicon.png",
     },
     autolinking: {
       searchPaths: ["../../node_modules", "./node_modules"],
     },
     plugins: [
+      "./modules/paseo-hardware-keyboard/app.plugin",
       "expo-router",
       withPasteInput,
       withAndroidScroll,
+      withAndroidDisplayMetrics,
+      withAndroidSavedState,
+      withAndroidDisableViewPreallocation,
+      withAndroidIgnoreBoldText,
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,
       withAndroidOptionalCamera,
-      [
-        "expo-image-picker",
-        {
-          photosPermission: "Allow $(PRODUCT_NAME) to attach photos to your chats.",
-          cameraPermission: "Allow $(PRODUCT_NAME) to take photos to attach to your chats.",
-        },
-      ],
       [
         "expo-splash-screen",
         {
           image: "./assets/images/fulcra-v1/icon.png",
           imageWidth: 200,
           resizeMode: "contain",
-          backgroundColor: "#181B1A",
+          backgroundColor: "#ffffff",
           dark: {
             backgroundColor: "#000000",
           },
         },
       ],
-      ...(isPersonalDeviceIos ? [] : buildProfile.notificationPlugins),
+      withAndroidSplashWindowBackground,
+      withAndroidTransparentNavigationBar,
+      ...(personalIos ? [withPersonalDeviceIos] : buildProfile.notificationPlugins),
       "expo-audio",
       [
         "expo-gradle-jvmargs",
@@ -199,6 +242,8 @@ export default {
           android: {
             minSdkVersion: 29,
             kotlinVersion: "2.1.20",
+            enableMinifyInReleaseBuilds: true,
+            enableShrinkResourcesInReleaseBuilds: true,
             // Allow HTTP connections for local network hosts in release builds
             usesCleartextTraffic: true,
           },
@@ -206,7 +251,6 @@ export default {
       ],
       ...buildProfile.fdroidPlugins,
       ...(isProfileBuild || isWatchdogBuild ? [withAndroidProfileable] : []),
-      ...(isPersonalDeviceIos ? [withPersonalDeviceIos] : []),
     ],
     experiments: {
       typedRoutes: true,
@@ -217,9 +261,17 @@ export default {
       fdroidBuild: isFdroidBuild,
       profileBuild: isProfileBuild,
       watchdogBuild: isWatchdogBuild,
+      ...(appConfigVersion.nightlyVersion
+        ? { nightlyVersion: appConfigVersion.nightlyVersion }
+        : {}),
+      ...(nightlyCommit ? { nightlyCommit } : {}),
       diagnosticRevision: process.env.PASEO_DIAGNOSTIC_REVISION,
       diagnosticBuildTime: process.env.PASEO_DIAGNOSTIC_BUILD_TIME,
       router: {},
+      eas: {
+        projectId: "0e7f65ce-0367-46c8-a238-2b65963d235a",
+      },
     },
-  },
+    owner: "getpaseo",
+  };
 };

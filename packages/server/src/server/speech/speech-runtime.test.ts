@@ -6,11 +6,7 @@ import type { LocalSpeechModelId } from "./providers/local/models.js";
 import type { InitializedLocalSpeech } from "./providers/local/runtime.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech-provider.js";
 import type { TurnDetectionProvider } from "./turn-detection-provider.js";
-import {
-  createSpeechService,
-  findMissingRequiredLocalModels,
-  LocalSpeechModelInUseError,
-} from "./speech-runtime.js";
+import { createSpeechService, LocalSpeechModelInUseError } from "./speech-runtime.js";
 
 const { ensureSherpaOnnxModelMock, initializeLocalSpeechServicesMock } = vi.hoisted(() => ({
   ensureSherpaOnnxModelMock: vi.fn(async (_options: { signal?: AbortSignal }) => ""),
@@ -39,10 +35,9 @@ vi.mock("./providers/openai/runtime.js", () => ({
   validateOpenAiCredentialRequirements: () => {},
 }));
 
-// FULCRA(speech-vad): keep the real install check. The VAD readiness test needs real files on disk.
-vi.mock("./providers/local/sherpa/model-downloader.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./providers/local/sherpa/model-downloader.js")>()),
+vi.mock("./providers/local/sherpa/model-downloader.js", () => ({
   ensureSherpaOnnxModel: ensureSherpaOnnxModelMock,
+  isSherpaOnnxModelInstalled: vi.fn(async () => false),
   deleteSherpaOnnxModel: vi.fn(async () => {}),
 }));
 
@@ -75,8 +70,6 @@ function createStubTurnDetection(id: string): TurnDetectionProvider {
 
 function rejectWhenAborted(signal?: AbortSignal): Promise<never> {
   return new Promise((_resolve, reject) => {
-    // Silero VAD is provisioned before the model download starts, so stop() can abort first.
-    if (signal?.aborted) return reject(signal.reason);
     signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
 }
@@ -211,42 +204,12 @@ describe("createSpeechService readiness", () => {
     });
     runtime.start();
     await runtime.ready;
-    // Silero VAD is provisioned first (Fulcra), so the model download starts a little after ready.
-    await vi.waitFor(() => expect(ensureSherpaOnnxModelMock).toHaveBeenCalledOnce());
+    expect(ensureSherpaOnnxModelMock).toHaveBeenCalledOnce();
 
     await runtime.stop();
 
     expect(downloadSignal?.aborted).toBe(true);
   });
-});
-
-it("detects VAD-only absence even when every selected STT component is complete", async () => {
-  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const path = await import("node:path");
-  const { listSherpaOnnxModels } = await import("./providers/local/sherpa/model-catalog.js");
-  const { recordModelCompletion } = await import("./providers/local/sherpa/model-integrity.js");
-  const { ensureSileroVadModel } = await import("./providers/local/sherpa/silero-vad-provider.js");
-  const root = await mkdtemp(path.join(tmpdir(), "fulcra-speech-readiness-"));
-  const modelId = "parakeet-tdt-0.6b-v2-int8";
-  const specs = listSherpaOnnxModels();
-  const spec = specs.find((model) => model.id === modelId)!;
-  const modelDir = path.join(root, spec.extractedDir);
-  try {
-    await mkdir(modelDir);
-    for (const file of spec.requiredFiles)
-      await writeFile(path.join(modelDir, file), "complete component fixture");
-    await recordModelCompletion(modelDir, spec.requiredFiles);
-    expect(
-      await findMissingRequiredLocalModels({ modelsDir: root, requiredModelIds: [modelId] }),
-    ).toEqual([modelId]);
-    await ensureSileroVadModel(root, pino({ level: "silent" }));
-    expect(
-      await findMissingRequiredLocalModels({ modelsDir: root, requiredModelIds: [modelId] }),
-    ).toEqual([]);
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
 });
 
 describe("createSpeechService settings changes", () => {

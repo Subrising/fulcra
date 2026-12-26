@@ -1,5 +1,7 @@
 # Fork patch ledger
 
+This branch is built on Paseo v0.22.2. The patch names and reasons come from the ledger of the earlier base.
+
 Fulcra is a deliberate fork of Paseo. Its core changes are grouped into a few named patches so each upstream merge conflicts in predictable places. The orchestration core (hierarchy, durable report-up, re-parent/promote, account pool and credentials, permission veto/admission, session launch) stays in core as named patches; it cannot be a plugin. Separable UI views, usage sources, and lifecycle observation policy move to bundled plugins. Nothing here is offered upstream.
 
 Every file that differs from the Paseo base is listed with its patch in [fork-patches.tsv](fork-patches.tsv). `node scripts/fork-ledger.mjs --check` fails when that list is stale; regenerate with `--write` and review the change. Mark owned seams in core with `// FULCRA(<patch>)`.
@@ -12,108 +14,49 @@ How attribution works: a file whose path names a patch belongs to it; tests foll
 2. Resolve conflicts patch by patch, in this order: `build-ci`, `branding`, `core-fixes` (drop fixes upstream now has), `durability`, `pairing`, `plugin-host`, `accounts`, `session-launch`, `admission`, `orchestration`, `features`. Resolve the shared seams last, hunk by hunk.
 3. Update the pinned upstream commit in `scripts/fork-ledger.mjs`. Regenerate the ledger and check each changed attribution.
 
-## Upstream watcher
-
-The daily watcher runs at 05:17 UTC. It opens one review PR for each new stable tag, including intermediate tags.
-Paseo uses the package version on `origin/main` as its baseline. Other upstreams use [the watch manifest](../.github/upstream-watch.json).
-
-For a manual intake PR, include a marker for each covered tag, such as `<!-- upstream-watch:paseo:v0.11.4 -->`.
-The watcher checks open and closed PRs before it writes. A failed PR lookup stops that upstream.
-A pushed `sync/*` branch without a PR can be retried. These branches belong to the watcher.
-
-Dispatch `upstream-watch.yml` with `dry_run=true` and `only=paseo` to check an intake branch.
-The dry run reads that branch with a read-only token. It fetches public tags but creates no commits, branches, or PRs.
-The write job always reads trusted `main`. It does not run upstream npm code with its write token.
-
-Repository Settings → Actions → General must permit Actions to create pull requests.
-Job-level `pull-requests: write` cannot override a disabled repository setting.
-GitHub combines PR creation and approval in this setting; an owner must enable it.
-If creation is refused, the job reports the pushed branch and the manual PR link.
-
 ## What stays in core and why
 
 Decided 7 Oct 2026 after the Paseo v0.11 merge: a piece moves into the bundled plugin only when that costs less than the shared-file lines it removes. Measured against v0.11.0-beta.5, the self-contained features are new files (no merge conflicts) whose hooks into Paseo files are small:
 
-| Feature | Hooks in Paseo files | Cost to move | Decision |
-| --- | --- | --- | --- |
-| Automations | ~150 lines, 14 files | 2 SDK seams (schedules, server-side API) + ~900-line UI rewrite | Stays: own patch `automations` |
-| Architecture map | ~167 lines, 20 files | ~8.4k-line UI rewrite + git/PR data in the plugin | Stays in `features` |
-| Insights | ~58 lines, 11 files | recorder as plugin events + UI rewrite | Stays in `features` |
-| Limit resume | guarded host handoff and private queue writer | native event observer in the bundled policy resource | Parsing and timers move; admission stays in `accounts` |
-| Report-up | private finish ownership, reporting lines, and held delivery | native lifecycle observer and notice policy | Observation moves; dispatch stays in `orchestration` |
-| Portable memory | none (already in `control/`) | n/a | Unchanged |
+| Feature          | Hooks in Paseo files                                         | Cost to move                                                    | Decision                                               |
+| ---------------- | ------------------------------------------------------------ | --------------------------------------------------------------- | ------------------------------------------------------ |
+| Automations      | ~150 lines, 14 files                                         | 2 SDK seams (schedules, server-side API) + ~900-line UI rewrite | Stays: own patch `automations`                         |
+| Architecture map | ~167 lines, 20 files                                         | ~8.4k-line UI rewrite + git/PR data in the plugin               | Stays in `features`                                    |
+| Insights         | ~58 lines, 11 files                                          | recorder as plugin events + UI rewrite                          | Stays in `features`                                    |
+| Limit resume     | guarded host handoff and private queue writer                | native event observer in the bundled policy resource            | Parsing and timers move; admission stays in `accounts` |
+| Report-up        | private finish ownership, reporting lines, and held delivery | native lifecycle observer and notice policy                     | Observation moves; dispatch stays in `orchestration`   |
+| Portable memory  | none (already in `control/`)                                 | n/a                                                             | Unchanged                                              |
 
 Organisation, hierarchy, account controls, and switching live in the Command Centre plugin. Native Usage owns quota presentation.
 
 ## Patches
 
-<!-- ledger:start (generated by node scripts/fork-ledger.mjs --write; base v0.11.4) -->
-| Patch | Owner | Upstream files changed | Lines in them | New files | New lines | Reason |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| `image-retention` | Fulcra prime (platform) | 4 | +624/−65 | 0 | +0 | Agent image files: confined private storage and a rolling retention window. At about 2,000 files or 1 GB the least recently written images are deleted to make room, and a deleted image reads as 'Image no longer kept'. Paseo refused every new image after 256 files or 64 MB per daemon run. |
-| `orchestration` | Fulcra prime (orchestration) | 163 | +57031/−9468 | 99 | +22525 | Primes/leads/workers hierarchy, durable report-up and receipts, re-parent/promote, controller channel and management route. Paseo has no hierarchy or durable delivery. |
-| `admission` | Fulcra prime (security) | 50 | +2415/−514 | 32 | +6839 | Permission veto and input admission (human seat vs delegated seat), per-agent grants, trusted host. Paseo has no before-hook on prompt/send/permission and its permissions are daemon-wide. |
-| `accounts` | Fulcra prime (accounts) | 67 | +2764/−513 | 140 | +21178 | Account pool, per-launch credentials, plugin secrets/credential store (including plugin-saved secrets, used by Deploy for a cluster sign-in), connectors, account usage, quota and limit resume. Paseo has no secret store or multi-account launch. |
-| `session-launch` | Fulcra prime (providers) | 252 | +33052/−9348 | 114 | +14776 | Session launch: create-agent intent, provider launch config, Claude/Codex/OpenCode/Pi provider changes, public baseline transport, model catalog. |
-| `plugin-host` | Fulcra prime (platform) | 151 | +10656/−2414 | 136 | +19704 | Bundled trusted plugin loading and the SDK adapters the bundled plugin needs (update/cancel, notifications, replayable events, panels, turn footers, and AgentQuestions in the UI kit, which reuses the core PermissionRequestCard exported from agent-stream/view.tsx). |
-| `pairing` | Fulcra prime (security) | 59 | +6725/−1398 | 102 | +13056 | Relay v3, signed invitations, device proof, immutable daemon-key pin, host repair, multi-Mac pairing bundles. Security transport below the plugin layer. |
-| `durability` | Fulcra prime (platform) | 70 | +10778/−2085 | 9 | +2810 | Durable timelines and state: file timeline store, atomic writes, pid lock, persisted config, workspace reconciliation fixes that prevent history loss. |
-| `desktop-runtime` | Fulcra prime (release) | 118 | +8349/−2334 | 57 | +6521 | Standalone desktop/daemon runtime: daemon manager, bootstrap, self-updater, packaged speech models, desktop settings. |
-| `automations` | Fulcra prime (product) | 1 | +13/−0 | 10 | +2717 | Automations ("when X, do Y") on top of Paseo schedules: service, protocol messages, client calls, screen and sidebar entry. Kept in core: moving it into the plugin needs two SDK seams and a ~900-line UI rewrite to save ~150 shared-file lines. |
-| `features` | Fulcra prime (product) | 636 | +22640/−25925 | 469 | +56346 | Fulcra product UI and helpers in the app: architecture map and plain-English PR review (the checkout.pull-request-review.explain RPC behind the pullRequestReviewExplain feature, cached in PASEO_HOME/review-explanations, capped daily by the optional daemon config field explainDailyLimit), insights, work map, attention, schedules, navigation, sidebar and other views. Kept in core because each would cost more to move into the plugin than the shared-file lines it saves. |
-| `branding` | Fulcra prime (release) | 263 | +15656/−8700 | 441 | +27515 | Fulcra name, assets, strings, docs and app identity. Distribution identity is what needs the fork. |
-| `build-ci` | Fulcra prime (release) | 114 | +14606/−9131 | 151 | +17607 | CI workflows, build/packaging/test-infra scripts, dependency pins and patches. |
-| `core-fixes` | Fulcra prime (platform) | 252 | +12602/−4859 | 455 | +80357 | General fixes in Paseo code found while running Fulcra. Re-check against each upstream release; drop each one upstream fixes. |
-| **total** | | 2200 | +197911/−76754 | 2215 | +291951 | |
+<!-- ledger:start (generated by node scripts/fork-ledger.mjs --write; base v0.22.2) -->
+
+| Patch             | Owner                        | Upstream files changed | Lines in them | New files | New lines | Reason                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------- | ---------------------------- | ---------------------: | ------------: | --------: | --------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image-retention` | Fulcra prime (platform)      |                      1 |        +18/−3 |         0 |        +0 | Agent image files: confined private storage and a rolling retention window. At about 2,000 files or 1 GB the least recently written images are deleted to make room, and a deleted image reads as 'Image no longer kept'. Paseo refused every new image after 256 files or 64 MB per daemon run.                                                                                                                                                                                       |
+| `orchestration`   | Fulcra prime (orchestration) |                     30 |    +2890/−175 |         1 |      +117 | Primes/leads/workers hierarchy, durable report-up and receipts, re-parent/promote, controller channel and management route. Paseo has no hierarchy or durable delivery.                                                                                                                                                                                                                                                                                                                |
+| `admission`       | Fulcra prime (security)      |                      2 |        +32/−0 |         0 |        +0 | Permission veto and input admission (human seat vs delegated seat), per-agent grants, trusted host. Paseo has no before-hook on prompt/send/permission and its permissions are daemon-wide.                                                                                                                                                                                                                                                                                            |
+| `accounts`        | Fulcra prime (accounts)      |                      6 |       +19/−13 |        28 |     +6601 | Account pool, per-launch credentials, plugin secrets/credential store (including plugin-saved secrets, used by Deploy for a cluster sign-in), connectors, account usage, quota and limit resume. Paseo has no secret store or multi-account launch.                                                                                                                                                                                                                                    |
+| `session-launch`  | Fulcra prime (providers)     |                     18 |      +559/−94 |         4 |      +459 | Session launch: create-agent intent, provider launch config, Claude/Codex/OpenCode/Pi provider changes, public baseline transport, model catalog.                                                                                                                                                                                                                                                                                                                                      |
+| `plugin-host`     | Fulcra prime (platform)      |                     11 |      +181/−30 |         6 |      +323 | Bundled trusted plugin loading and the SDK adapters the bundled plugin needs (update/cancel, notifications, replayable events, panels, turn footers, and AgentQuestions in the UI kit, which reuses the core PermissionRequestCard exported from agent-stream/view.tsx).                                                                                                                                                                                                               |
+| `pairing`         | Fulcra prime (security)      |                      5 |      +412/−39 |         7 |     +1266 | Relay v3, signed invitations, device proof, immutable daemon-key pin, host repair, multi-Mac pairing bundles. Security transport below the plugin layer.                                                                                                                                                                                                                                                                                                                               |
+| `durability`      | Fulcra prime (platform)      |                     15 |      +381/−30 |         0 |        +0 | Durable timelines and state: file timeline store, atomic writes, pid lock, persisted config, workspace reconciliation fixes that prevent history loss.                                                                                                                                                                                                                                                                                                                                 |
+| `desktop-runtime` | Fulcra prime (release)       |                     26 |     +595/−139 |         6 |      +432 | Standalone desktop/daemon runtime: daemon manager, bootstrap, self-updater, packaged speech models, desktop settings.                                                                                                                                                                                                                                                                                                                                                                  |
+| `automations`     | Fulcra prime (product)       |                      0 |         +0/−0 |         0 |        +0 | Automations ("when X, do Y") on top of Paseo schedules: service, protocol messages, client calls, screen and sidebar entry. Kept in core: moving it into the plugin needs two SDK seams and a ~900-line UI rewrite to save ~150 shared-file lines.                                                                                                                                                                                                                                     |
+| `features`        | Fulcra prime (product)       |                     41 |     +882/−164 |         4 |      +507 | Fulcra product UI and helpers in the app: architecture map and plain-English PR review (the checkout.pull-request-review.explain RPC behind the pullRequestReviewExplain feature, cached in PASEO_HOME/review-explanations, capped daily by the optional daemon config field explainDailyLimit), insights, work map, attention, schedules, navigation, sidebar and other views. Kept in core because each would cost more to move into the plugin than the shared-file lines it saves. |
+| `branding`        | Fulcra prime (release)       |                     28 |      +128/−64 |        31 |     +1439 | Fulcra name, assets, strings, docs and app identity. Distribution identity is what needs the fork.                                                                                                                                                                                                                                                                                                                                                                                     |
+| `build-ci`        | Fulcra prime (release)       |                      5 |       +61/−21 |         9 |      +472 | CI workflows, build/packaging/test-infra scripts, dependency pins and patches.                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `core-fixes`      | Fulcra prime (platform)      |                     18 |      +150/−37 |        98 |    +16121 | General fixes in Paseo code found while running Fulcra. Re-check against each upstream release; drop each one upstream fixes.                                                                                                                                                                                                                                                                                                                                                          |
+| **total**         |                              |                    206 |    +6308/−809 |       194 |    +27737 |                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 Shared seams (upstream files where several patches meet; resolve these hunk by hunk on merge):
 
-| File | Lines changed | Split by patch (% of changed lines; rest unattributed) |
-| --- | ---: | --- |
-| `packages/server/src/server/session.ts` | 4135 | orchestration 54%, session-launch 10%, admission 7%, durability 4%, accounts 2%, automations 1%, plugin-host 1%, pairing 0% |
-| `packages/client/src/daemon-client.ts` | 3044 | orchestration 51%, admission 8%, session-launch 4%, durability 3%, pairing 3%, accounts 3%, automations 2%, plugin-host 1% |
-| `packages/server/src/server/agent/mcp-server.test.ts` | 2323 | session-launch 52%, orchestration 40%, admission 1%, durability 1%, plugin-host 0% |
-| `packages/protocol/src/messages.ts` | 1783 | orchestration 40%, session-launch 25%, accounts 10%, automations 5%, admission 4%, durability 3%, plugin-host 2%, pairing 0% |
-| `packages/server/src/server/websocket-server.ts` | 1327 | orchestration 41%, admission 24%, accounts 6%, plugin-host 3%, pairing 1%, durability 0%, session-launch 0% |
-| `packages/app/src/screens/new-workspace-screen.tsx` | 1156 | session-launch 34%, durability 1% |
-| `packages/app/src/components/message.tsx` | 1138 | orchestration 56%, session-launch 11%, admission 6% |
-| `packages/app/src/components/markdown/renderer.tsx` | 907 | orchestration 54%, admission 17%, session-launch 5% |
-| `packages/server/src/terminal/worker-terminal-manager.ts` | 823 | orchestration 55%, accounts 2% |
-| `packages/app/src/file-pane/pane.tsx` | 728 | session-launch 30%, plugin-host 5%, orchestration 4% |
-| `packages/app/src/stores/workspace-layout-store.ts` | 699 | orchestration 57%, plugin-host 9%, durability 6%, session-launch 1% |
-| `packages/app/src/components/terminal-emulator-native-grid.native.tsx` | 581 | orchestration 43% |
-| `packages/server/src/terminal/terminal.ts` | 525 | orchestration 26%, session-launch 1% |
-| `packages/server/src/server/agent/mcp-parity.e2e.test.ts` | 406 | orchestration 51%, session-launch 3% |
-| `packages/server/src/utils/paseo-config-file.ts` | 329 | admission 43%, pairing 16%, orchestration 1% |
-| `packages/app/src/components/adaptive-modal-sheet.tsx` | 317 | durability 31%, session-launch 18% |
-| `packages/server/src/server/owned-subscriptions.e2e.test.ts` | 302 | session-launch 31%, orchestration 1% |
-| `packages/server/src/server/daemon-e2e/git-operations.e2e.test.ts` | 300 | durability 48%, orchestration 1% |
-| `packages/cli/tests/e2e/plugin-lifecycle.test.ts` | 289 | plugin-host 50%, orchestration 44% |
-| `packages/app/e2e/browser/terminal-protocol-query.spec.ts` | 274 | orchestration 55% |
-| `packages/app/e2e/browser/settings-host-page.spec.ts` | 269 | orchestration 56%, accounts 4%, session-launch 1% |
-| `packages/app/e2e/browser/composer-focus.spec.ts` | 242 | admission 44%, pairing 23% |
-| `packages/expo-two-way-audio/android/src/main/java/expo/modules/twowayaudio/AudioEngine.kt` | 212 | pairing 51%, orchestration 4% |
-| `packages/app/e2e/browser/owned-subscriptions-old-daemon.spec.ts` | 205 | durability 55%, session-launch 35% |
-| `packages/app/e2e/browser/file-editing.spec.ts` | 200 | orchestration 45% |
-| `packages/server/src/server/auto-archive-on-merge/behavior.test.ts` | 183 | admission 50% |
-| `packages/app/e2e/browser/tool-call-overview-sheet.spec.ts` | 179 | durability 44%, session-launch 4% |
-| `packages/app/src/components/ui/menu/menu-surface.tsx` | 178 | durability 45%, plugin-host 10%, orchestration 7% |
-| `packages/server/src/server/agent/agent-timeline-content.ts` | 178 | durability 57%, session-launch 26% |
-| `packages/server/src/server/agent/agent-sdk-types.ts` | 177 | admission 50%, accounts 17%, session-launch 13%, orchestration 8%, durability 3% |
-| `packages/cli/tests/11-agent-archive.test.ts` | 170 | session-launch 35% |
-| `packages/server/src/server/daemon-e2e/omp.real.e2e.test.ts` | 153 | orchestration 48%, accounts 41%, durability 7%, session-launch 1% |
-| `packages/server/src/terminal/agent-hooks/agent-hook-installer.ts` | 153 | session-launch 27%, orchestration 5% |
-| `packages/app/e2e/browser/add-project-flow.spec.ts` | 152 | orchestration 35% |
-| `packages/client/src/index.ts` | 150 | orchestration 31%, accounts 28%, durability 11% |
-| `packages/highlight/src/__tests__/highlighter.test.ts` | 148 | orchestration 35% |
-| `packages/app/src/composer/draft/workspace-tab.tsx` | 131 | session-launch 50%, orchestration 18%, durability 13% |
-| `packages/app/src/screens/open-project-screen.tsx` | 130 | orchestration 54%, pairing 11% |
-| `packages/app/src/stores/download-store.ts` | 126 | pairing 28%, accounts 17% |
-| `packages/app/e2e/browser/daemon-lifecycle.spec.ts` | 113 | orchestration 42% |
-| `packages/server/src/server/test-utils/fake-agent-client.ts` | 107 | accounts 44%, orchestration 12%, session-launch 6% |
-| `packages/app/src/types/stream.ts` | 103 | durability 53%, plugin-host 10%, session-launch 4% |
-| `packages/app/e2e/browser/chat-find.spec.ts` | 102 | durability 43%, plugin-host 33% |
-| `packages/app/src/git/diff-pane.tsx` | 100 | session-launch 53%, durability 2% |
-| `packages/server/src/server/private-files.ts` | 84 | durability 46%, orchestration 38% |
-| `packages/app/e2e/browser/workspace-tab-switcher-rename.spec.ts` | 83 | pairing 30% |
+| File                                                  | Lines changed | Split by patch (% of changed lines; rest unattributed)                                       |
+| ----------------------------------------------------- | ------------: | -------------------------------------------------------------------------------------------- |
+| `packages/server/src/server/agent/agent-manager.ts`   |           417 | orchestration 29%, durability 24%, accounts 21%, session-launch 5%, admission 4%, pairing 1% |
+| `packages/server/src/server/session.ts`               |           163 | orchestration 58%                                                                            |
+| `packages/server/src/server/agent/mcp-server.test.ts` |           151 | orchestration 52%, admission 9%                                                              |
+
 <!-- ledger:end -->
