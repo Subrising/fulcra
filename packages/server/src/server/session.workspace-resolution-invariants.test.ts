@@ -3,6 +3,7 @@ import { createAgentMessageDeliveryStub } from "./test-utils/session-stubs.js";
 import {
   createMessageReceiptsStub,
   createTestCreationService,
+  createTestProjectConfigResources,
 } from "./test-utils/session-stubs.js";
 // Invariant tests for cwd → workspace resolution on the open_project_request path.
 // Each test encodes a default behavior we want from `findOrCreateWorkspaceForDirectory`.
@@ -15,6 +16,7 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 
 import { Session, type SessionOptions } from "./session.js";
+import { ProjectIconStore } from "../utils/project-custom-icon.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
@@ -93,11 +95,13 @@ function createHarness(input: {
     error: vi.fn(),
   };
 
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-invariant-test-"));
   const session = new Session({
     workspaceRuntimeStore: createWorkspaceRuntimeStore(),
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
+    ...createTestProjectConfigResources(),
     clientId: "test",
     permissions: OWNER_PERMISSIONS,
     appVersion: null,
@@ -105,6 +109,7 @@ function createHarness(input: {
     logger: createStub<SessionOptions["logger"]>(logger),
     downloadTokenStore: createStub<SessionOptions["downloadTokenStore"]>({}),
     pushNotifications: createStub<SessionOptions["pushNotifications"]>({}),
+<<<<<<< HEAD
     paseoHome: mkdtempSync(path.join(tmpdir(), "paseo-invariant-test-")),
     agentManager: createStub<SessionOptions["agentManager"]>(
       withTrustedSurface({
@@ -121,6 +126,26 @@ function createHarness(input: {
     agentStorage: createStub<SessionOptions["agentStorage"]>({
       list: async () => [],
       listByWorkspace: async () => [],
+=======
+    paseoHome,
+    projectIconStore: new ProjectIconStore({ paseoHome }),
+    agentManager: createStub<SessionOptions["agentManager"]>({
+      subscribe: () => () => {},
+      listAgents: () => [],
+      listProviderSubagentActivity: async () => [],
+      getAgent: () => null,
+      archiveAgent: async () => ({ archivedAt: new Date().toISOString() }),
+      archiveSnapshot: async () => ({}),
+      clearAgentAttention: async () => {},
+      notifyAgentState: () => {},
+    }),
+    agentStorage: createStub<SessionOptions["agentStorage"]>({
+      onRecordChange: () => () => {},
+      listAll: async () => [],
+      listActive: async () => [],
+      listByWorkspaces: async () => [],
+      lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
+>>>>>>> refs/remotes/upstream/tags/v0.22.1
       get: async () => null,
     }),
     projectRegistry: createStub<SessionOptions["projectRegistry"]>({
@@ -158,9 +183,15 @@ function createHarness(input: {
     }),
     workspaceRegistry: createStub<SessionOptions["workspaceRegistry"]>({
       subscribeToMutations: () => () => {},
+      subscribeBeforePublish: () => () => {},
+      isPublicationDeferred: () => false,
+      isBroadcastDeferred: () => false,
+      waitForDeferredPublication: async () => false,
       initialize: async () => {},
       existsOnDisk: async () => true,
-      list: async () => Array.from(workspaces.values()),
+      listAll: async () => Array.from(workspaces.values()),
+      listActive: async () =>
+        Array.from(workspaces.values()).filter((record) => !record.archivedAt),
       get: async (id: string) => workspaces.get(id) ?? null,
       upsert: async (record: PersistedWorkspaceRecord) => {
         workspaces.set(record.workspaceId, record);
@@ -173,7 +204,7 @@ function createHarness(input: {
         workspaces.delete(id);
       },
     }),
-    filesystem: { isDirectory: async () => true },
+    filesystem: { isDirectory: async () => true, ensureDirectory: async () => {} },
     scheduleService: createStub<SessionOptions["scheduleService"]>({}),
     checkoutDiffManager: createStub<SessionOptions["checkoutDiffManager"]>({
       subscribe: async () => ({

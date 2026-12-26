@@ -32,19 +32,21 @@ export function createRestartRecovery(deps: Dependencies) {
   return {
     /** Choose candidates before anything else reads or repairs persisted running status. */
     async prepareStartup() {
-      for (const record of await deps.storage.list()) {
+      // Startup recovery repairs persisted running status once before agents are restored.
+      for (const record of await deps.storage.listAll()) {
         const pending =
           deps.settings().enabled &&
           (record.resumeOnStartup === true || record.lastStatus === "running") &&
           (await eligible(record));
-        await deps.storage.upsert({
-          ...record,
-          resumeOnStartup: pending,
-          lastStatus:
-            record.lastStatus === "running" || record.lastStatus === "initializing"
-              ? "closed"
-              : record.lastStatus,
-        });
+        const lastStatus =
+          record.lastStatus === "running" || record.lastStatus === "initializing"
+            ? "closed"
+            : record.lastStatus;
+        // Each upsert is an fsync'd atomic write and the daemon does not listen until this loop
+        // ends, so skip records that would not change. Large histories are mostly archived agents.
+        if (Boolean(record.resumeOnStartup) !== pending || record.lastStatus !== lastStatus) {
+          await deps.storage.upsert({ ...record, resumeOnStartup: pending, lastStatus });
+        }
         if (pending) {
           let resolve!: () => void;
           const promise = new Promise<void>((settle) => {
@@ -56,7 +58,8 @@ export function createRestartRecovery(deps: Dependencies) {
     },
     async captureRunningAgents() {
       await deps.storage.flush();
-      for (const record of await deps.storage.list()) {
+      // Shutdown recovery captures running state once before the daemon exits.
+      for (const record of await deps.storage.listAll()) {
         if (record.lastStatus === "running" && (await eligible(record)))
           await deps.storage.upsert({ ...record, resumeOnStartup: deps.settings().enabled });
       }

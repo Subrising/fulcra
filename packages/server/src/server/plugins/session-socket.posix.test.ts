@@ -1,9 +1,18 @@
+<<<<<<< HEAD
 import { type ChildProcess, execFileSync, fork } from "node:child_process";
 import { fileURLToPath } from "node:url";
+=======
+import { type ChildProcess, execFileSync } from "node:child_process";
+>>>>>>> refs/remotes/upstream/tags/v0.22.1
 import { describe, expect, it } from "vitest";
-import type { PluginProcessMessage } from "./plugin-process-protocol.js";
 import { PluginSessionSocket } from "./session-socket.js";
+import {
+  forkEchoChild,
+  settle,
+  waitForSpawn,
+} from "./test-fixtures/plugin-session-socket-harness.js";
 
+<<<<<<< HEAD
 function forkEchoChild(): ChildProcess {
   return fork(
     fileURLToPath(new URL("./test-fixtures/plugin-session-echo.cjs", import.meta.url)),
@@ -18,6 +27,8 @@ async function waitForSpawn(child: ChildProcess): Promise<number> {
   return child.pid;
 }
 
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.1
 /**
  * Blocks the event loop until the child is dead, so the parent has not yet read the
  * IPC hang-up: `child.connected` is still true and the next write fails with EPIPE.
@@ -33,6 +44,7 @@ function killAndWaitUnnoticed(child: ChildProcess, pid: number): void {
   ]);
 }
 
+<<<<<<< HEAD
 async function settle(): Promise<void> {
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -113,3 +125,37 @@ describe("PluginSessionSocket child-process transport", () => {
     expect(childErrors).toEqual([]);
   });
 });
+=======
+describe.skipIf(process.platform === "win32")(
+  "PluginSessionSocket child-process transport POSIX-only",
+  () => {
+    // Without an "error" listener, an error event on the child is an uncaught exception
+    // that crashes the daemon. The listeners below only record what the daemon would throw.
+    // Waiting for the child without running the event loop needs `sh`, `kill` and `ps`.
+    it("closes after a frame write to a dead child fails with EPIPE", async () => {
+      const child = forkEchoChild();
+      const pid = await waitForSpawn(child);
+      const childErrors: unknown[] = [];
+      child.on("error", (error) => childErrors.push(error));
+      const socket = new PluginSessionSocket(child);
+      let closed = false;
+      socket.on("close", () => {
+        closed = true;
+      });
+      let sendError: Error | undefined;
+
+      killAndWaitUnnoticed(child, pid);
+      // The websocket server's outbound transport closes the socket when a write fails.
+      socket.send("frame", (error) => {
+        sendError = error;
+        socket.close();
+      });
+      await settle();
+
+      expect(sendError).toMatchObject({ code: "EPIPE" });
+      expect(closed).toBe(true);
+      expect(childErrors).toEqual([]);
+    });
+  },
+);
+>>>>>>> refs/remotes/upstream/tags/v0.22.1
