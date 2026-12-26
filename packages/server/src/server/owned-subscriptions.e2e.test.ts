@@ -1257,6 +1257,8 @@ test("notification ownership is separate from data demand and another socket's f
   const peers: SubscriptionPeer[] = [];
   try {
     await admin.connect();
+    // FULCRA: the default mode "primes" sends no alert for this chat; this test is about ownership.
+    await admin.patchDaemonConfig({ notificationMode: "all" });
     const workspace = (
       await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace;
@@ -2117,6 +2119,8 @@ test("legacy event subscribers retain notifications without the new notification
   let legacy: SubscriptionPeer | undefined;
   try {
     await admin.connect();
+    // FULCRA: the default mode "primes" sends no alert for this chat.
+    await admin.patchDaemonConfig({ notificationMode: "all" });
     const workspace = (
       await admin.createWorkspace({ source: { kind: "directory", path: daemon.workDir } })
     ).workspace!;
