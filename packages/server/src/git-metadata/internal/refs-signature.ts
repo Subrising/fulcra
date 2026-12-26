@@ -276,11 +276,8 @@ export function createRefsSigner(options: RefsSignerOptions): RefsSigner {
       }
 
       const stampedAtMs = now();
-      const racyAnchorMs = computeOptions?.racyAnchorMs;
-      const configSig = await configSigner.computeSignature(
-        dirs,
-        racyAnchorMs !== undefined ? { racyAnchorMs } : undefined,
-      );
+      const racyAnchorMs = computeOptions?.racyAnchorMs ?? stampedAtMs;
+      const configSig = await configSigner.computeSignature(dirs, { racyAnchorMs });
       if (configSig === null) {
         return { kind: "unsigned", reason: "other", scope: "worktree" };
       }
