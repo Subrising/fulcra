@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import { usagePanelCopy } from "../usage-panel-copy";
 export const en = {
   plugins: {
@@ -17,6 +18,15 @@ export const en = {
     unknownProject: "Project unknown",
     reportsTo: "Reports to {{leader}}",
     unknownAccessibility: "Owning project unknown",
+=======
+import { pluginGallery } from "./plugin-gallery";
+
+export const en = {
+  pluginCombobox: {
+    searching: "Searching…",
+    empty: "No results",
+    failed: "Search failed: {{message}}",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   },
   paneFind: {
     connectionFailure: "Could not search this chat. Check the host connection and retry.",
@@ -100,15 +110,35 @@ export const en = {
       close: "Close menu",
     },
     commandCenter: {
-      placeholder: "Search commands, files, workspaces, and agents...",
+      placeholder: "Search workspaces and actions...",
       filePlaceholder: "Search files...",
+      modelPlaceholder: "Search models...",
+      profilePlaceholder: "Search profiles...",
+      themePlaceholder: "Search themes...",
+      workspacePlaceholder: "Search workspaces...",
+      actionPlaceholder: "Search actions...",
       searchingFiles: "Searching files...",
+      clearSearch: "Clear search",
       noMatches: "No matches",
       actions: "Actions",
+      agent: "Agent",
       files: "Files",
       workspaces: "Workspaces",
-      agents: "Agents",
+      recentWorkspaces: "Recent workspaces",
+      archivedWorkspaces: "Archived workspaces",
+      archivedPlaceholder: "Search archived workspaces...",
+      archivedCut: "Latest {{count}} shown. Type to search all.",
+      archivedMatchesCut: "Latest {{count}} matches shown. Type more to narrow.",
+      tabs: {
+        all: "All",
+        workspaces: "Workspaces",
+        actions: "Actions",
+      },
       newAgent: "New agent",
+      searchFiles: "Search files",
+      switchModel: "Switch model",
+      applyProfile: "Apply profile",
+      changeTheme: "Change theme",
       open: "Open {{name}}",
       openInSidePane: "Open {{name}} in side pane",
       openInFocusedPane: "Open {{name}} in focused pane",
@@ -116,8 +146,12 @@ export const en = {
       home: "Home",
       groupByProject: "Group by project",
       groupByStatus: "Group by status",
+      copyBrowserHostName: "Copy browser host name",
+      profileGroupLabel: "Profile",
+      profileSearchKeywords: "profile apply profile agent profile preset",
       modelGroupLabel: "Model",
       modelSearchKeywords: "switch model change model set model select model",
+      themeSearchKeywords: "theme change theme switch theme appearance color",
       thinkingGroupLabel: "Thinking",
       thinkingSearchKeywords: "reasoning effort thinking think",
       modeGroupLabel: "Mode",
@@ -171,6 +205,26 @@ export const en = {
       dictation: "Dictation",
       interruptBeforeVoice: "Interrupt the agent before starting voice mode",
     },
+    queue: {
+      title: "Queued messages",
+      edit: "Edit queued message",
+      sendNow: "Send queued message now",
+      cancel: "Cancel queued message",
+      paused: "Queue paused until you send a message",
+      sentBy: "Sent by {{title}}",
+      agentFinished: "{{title}} finished",
+      agentErrored: "{{title}} errored",
+      agentNeedsPermission: "{{title}} needs permission",
+      agentClosed: "{{title}} closed",
+      changeRequestUpdate: "PR update",
+      changeRequestUpdate_mr: "MR update",
+      switchesTo: "Switches to {{provider}}",
+      attachmentCount_one: "{{count}} attachment",
+      attachmentCount_other: "{{count}} attachments",
+      alreadySending: "Message is already sending",
+      loadFailed: "Couldn't load the queue",
+      retry: "Retry",
+    },
     attachments: {
       addImage: "Add image",
       choosePhoto: "Choose photo",
@@ -179,11 +233,11 @@ export const en = {
       addFile: "Upload file",
       addIssueOrPr: "Add issue or PR",
       addIssueOrPr_mr: "Add issue or MR",
+      attachPluginSource: "Attach {{source}}",
       dropImagesHere: "Drop images here",
       dropFilesHere: "Drop files here",
-      editQueuedMessage: "Edit queued message",
-      sendQueuedMessageNow: "Send queued message now",
       openImage: "Open image attachment",
+      removeAttachment: "Remove attachment",
       removeImage: "Remove image attachment",
       removeFile: "Remove file attachment",
       openGithub: "Open {{kind}} {{number}}",
@@ -195,7 +249,11 @@ export const en = {
       removeReview: "Remove review attachment",
     },
     errors: {
+<<<<<<< HEAD
       confirmationPending: "Message confirmation is pending. Reconnect to check delivery.",
+=======
+      removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       failedToSend: "Failed to send message",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
@@ -205,6 +263,10 @@ export const en = {
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+    },
+    providerSwitch: {
+      switchingNextMessage: "Switching to {{provider}} on next message",
+      switchingAfterTurn: "Will switch to {{provider}} after this turn",
     },
     clientCommands: {
       archiveAgent: "Archive the current agent",
@@ -245,6 +307,9 @@ export const en = {
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
     },
+    sheet: {
+      title: "Agent settings",
+    },
     hints: {
       thinking: "Thinking mode",
       model: "Change model",
@@ -275,8 +340,10 @@ export const en = {
     states: {
       notFound: "Agent not found",
       failedToLoad: "Failed to load agent",
-      reconnecting: "Reconnecting to host",
+      reconnecting: "Reconnecting",
       updating: "Updating messages",
+      loadingAgent: "Loading agent",
+      loadingHistory: "Loading agent history",
       timelineSyncFailed: "Couldn't refresh agent history.",
       timelineSyncRetrying: "Retrying…",
       archivingTitle: "Archiving agent...",
@@ -297,8 +364,10 @@ export const en = {
     archived: {
       callout: "This agent is archived",
       unarchive: "Unarchive",
+      unarchiving: "Unarchiving...",
     },
   },
+<<<<<<< HEAD
   sessions: {
     title: "History",
     empty: "No sessions yet",
@@ -311,33 +380,20 @@ export const en = {
       loadMore: "Load more",
       clearSearch: "Clear search",
     },
+=======
+  archivedAgents: {
+    title: "Archived agents",
+    placeholder: "Search archived agents...",
+    empty: "No archived agents",
+    showAll: "Show all",
+    loading: "Loading...",
+    loadFailed: "Could not load archived agents: {{message}}",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   },
   agentList: {
     fallbackTitle: "New session",
-    dateSections: {
-      recent: "Recent",
-      today: "Today",
-      yesterday: "Yesterday",
-      thisWeek: "This week",
-      thisMonth: "This month",
-      older: "Older",
-    },
-    status: {
-      initializing: "Starting",
-      idle: "Idle",
-      running: "Running",
-      error: "Error",
-      closed: "Closed",
-    },
     badges: {
       archived: "Archived",
-      pending: "{{count}} pending",
-      attention: "Attention",
-    },
-    archiveSheet: {
-      hostOffline: "Host offline",
-      runningAgent: "This agent is still running. Archiving it will stop the agent.",
-      archive: "Archive",
     },
   },
   message: {
@@ -351,10 +407,12 @@ export const en = {
       viewDiagram: "View diagram",
     },
     actions: {
+      copyQuote: "Copy quote",
       copyCode: "Copy code",
       copyTurn: "Copy turn",
       copyMessage: "Copy message",
       forkMenu: "Fork chat from here",
+      turnStats: "Turn stats",
       forkInNewTab: "Fork in a new tab",
       forkInNewWorkspace: "Fork in a new workspace",
       forkUnavailable: "Update the host to use this.",
@@ -384,6 +442,11 @@ export const en = {
       details: "Details",
     },
     dictation: {
+      insecureContext: "Open Paseo over HTTPS or localhost to use the microphone.",
+      unsupported: "Dictation is unavailable in this browser.",
+      noMicrophone: "Connect a microphone and try again.",
+      permissionDenied: "Allow microphone access and try again.",
+      startFailed: "Could not start dictation. Try again.",
       paused: "Microphone interrupted. Waiting to resume…",
       start: "Start voice dictation",
       cancel: "Cancel dictation",
@@ -400,6 +463,36 @@ export const en = {
       answerPlaceholder: "Type your answer...",
       otherPlaceholder: "Other...",
     },
+    waitingOnAgents: "Waiting on agents",
+    agentHeartbeats: {
+      title: "Heartbeats",
+      pillOne: "1 heartbeat",
+      pillMany: "{{count}} heartbeats",
+      next: "next {{time}}",
+      paused: "Paused",
+      runNow: "Run now",
+      pause: "Pause",
+      resume: "Resume",
+      manage: "Manage heartbeats",
+    },
+    backgroundWork: {
+      pillOne: "1 background task",
+      pillMany: "{{count}} background tasks",
+      notRunning: "No longer running",
+      dismiss: "Dismiss",
+      stop: "Stop",
+      stopping: "Stopping…",
+      stopError: "Could not confirm stop.",
+      label: "Background",
+      title: "Background work",
+      waiting: "Waiting for background work details",
+      error: "Could not load background work",
+      retry: "Retry",
+      running: "Background work running",
+      shell: "Shell",
+      monitor: "Monitor",
+      other: "Other work",
+    },
     todo: {
       title: "Tasks",
       empty: "No tasks yet.",
@@ -413,6 +506,13 @@ export const en = {
     },
     turnFooter: {
       workedFor: "Worked for {{duration}}",
+    },
+    providerSwitch: {
+      switched: "Switched from {{from}} to {{to}}",
+      contextSummary: "{{count}} items transferred ({{chars}} / {{budget}} chars)",
+      trimmed: "Trimmed: {{reasons}}",
+      reasonTailWindow: "older history beyond window",
+      reasonCharBudget: "character budget",
     },
     compaction: {
       loading: "Compacting...",
@@ -467,19 +567,14 @@ export const en = {
       hostOffline: "{{hostName}} is offline",
       cannotReachHost: "Cannot reach {{hostName}}",
       hostStatus: "Host status: {{status}}",
-      needsHostUpgrade: "Update your host to restore this workspace",
+      needsHostUpgrade: "Update your host to unarchive this workspace",
       manageHost: "Manage host",
       recovery: {
-        archivedTitle: "Workspace archived",
-        restoreDescription:
-          "Restore {{workspaceName}} to return to its agents. Its worktree will use branch {{branch}}.",
-        restoreWithoutBranchDescription:
-          "Restore {{workspaceName}} to return to its agents. A new branch will start from the saved base or the repository default.",
-        unarchiveDescription: "{{workspaceName}} is archived. Unarchive it to open it again.",
-        restoreAction: "Restore",
+        archived: "Archived",
+        archivedAgo: "Archived {{time}}",
+        branch: "Branch",
         unarchiveAction: "Unarchive",
-        restoringTitle: "Restoring workspace",
-        restoringAction: "Restoring...",
+        unarchivingAction: "Unarchiving...",
         unavailableTitle: "Workspace unavailable",
         checkFailedTitle: "Couldn't check workspace",
       },
@@ -490,7 +585,22 @@ export const en = {
       copyBranchName: "Copy branch name",
       copied: "Copied",
     },
+    linkActions: {
+      openInPaseo: "Open in Paseo",
+      openInDefaultBrowser: "Open in default browser",
+      openInExternalApp: "Open in external app",
+      copyLink: "Copy link",
+      linkCopiedLabel: "Link",
+      openFailed: "Couldn't open link",
+    },
     fileActions: {
+      revealInFiles: "Reveal in Files",
+      openInDefaultApp: "Open in default app",
+      pathCopiedLabel: "Path",
+      relativePathCopiedLabel: "Relative path",
+      openInDefaultAppFailed: "Couldn't open the file in its default app",
+      outsideWorkspace: "This file is outside the workspace",
+      notFoundInFiles: "File not found in Files",
       openFile: "Open file",
       openIn: "Open in {{target}}",
       openToSide: "Open to the side",
@@ -523,6 +633,12 @@ export const en = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "Search files",
+        clear: "Clear search",
+        loading: "Searching files...",
+        empty: "No matching files",
+      },
       sort: {
         name: "Name",
         modified: "Modified",
@@ -602,6 +718,21 @@ export const en = {
         subtitle: "Open this workspace in Electron to use the built-in browser.",
       },
       session: "Browser session {{browserId}}",
+      profiles: {
+        default: "Default",
+        label: "Browser profile: {{profile}}",
+        newProfile: "New profile",
+        createProfile: "Create profile",
+        namePlaceholder: "Profile name",
+        creating: "Creating...",
+        create: "Create",
+        duplicateName: "A profile with this name already exists",
+        reservedName: "This name is reserved",
+        invalidName: "Use up to 80 characters",
+        notFound: "Profile not found",
+        saveFailed: "Unable to save profile",
+        attachFailed: "Unable to open browser profile",
+      },
       controls: {
         back: "Back",
         forward: "Forward",
@@ -633,6 +764,22 @@ export const en = {
         failedToLoad: "Failed to load page",
         invalidUrl: "Invalid browser URL",
         unsupportedProtocol: "Blocked unsupported browser URL: {{protocol}}",
+      },
+      routing: {
+        tooltipHost: "Browsing through {{hostName}}. Click to browse locally.",
+        tooltipLocal: "Browsing locally. Click to browse through {{hostName}}.",
+        switchToLocal: "Switch browser routing from {{hostName}} to Local",
+        switchToHost: "Switch browser routing from Local to {{hostName}}",
+      },
+      proxy: {
+        connecting: "Connecting to {{hostName}}...",
+        reconnecting: "Reconnecting to {{hostName}}...",
+        updateTitle: "Update {{hostName}} to browse through this host",
+        updateDescription: "This host does not support browser proxying yet.",
+        offlineTitle: "{{hostName}} is offline",
+        offlineDescription: "Wait for the host to reconnect or browse locally.",
+        errorTitle: "Could not connect browser proxy",
+        browseLocally: "Browse locally",
       },
     },
     terminal: {
@@ -715,11 +862,12 @@ export const en = {
         agentIdCopiedLabel: "Agent ID",
         terminalIdCopiedLabel: "Terminal ID",
         resumeCommandCopiedLabel: "resume command",
-        filePathCopiedLabel: "File path",
         resumeIdUnavailable: "Resume ID not available",
         resumeCommandUnavailable: "Resume command not available",
         reloadingAgent: "Reloading agent...",
         reloadedAgent: "Reloaded agent",
+        reloadedAgentHistoryDiverged:
+          "Reloaded agent, but the provider's history doesn't match this chat, so it wasn't synced",
         failedToReloadAgent: "Failed to reload agent",
         failedToCloseAgent: "Failed to close agent",
       },
@@ -778,7 +926,6 @@ export const en = {
     scripts: {
       title: "Scripts",
       actions: {
-        chooseUrl: "Choose URL",
         copyUrl: "Copy URL",
         openService: "View service",
         restart: "Restart",
@@ -794,13 +941,28 @@ export const en = {
         stopScript: "Stop {{scriptName}}",
         restartScript: "Restart {{scriptName}}",
         copyUrl: "Copy {{scriptName}} URL",
-        chooseUrl: "Choose URL for {{scriptName}}",
+        openTunnelUrl: "Open {{scriptName}} tunnel URL",
+        copyTunnelUrl: "Copy {{scriptName}} tunnel URL",
+        stopTunnel: "Stop {{scriptName}} tunnel",
+        tunnel: "{{scriptName}} tunnel",
         script: "{{scriptName}} script",
       },
-      routes: {
-        public: "Reverse proxy",
-        paseo: "Memorable",
-        direct: "Direct",
+      tunnel: {
+        title: "Tunnel",
+        connecting: "Connecting...",
+        reconnecting: "Reconnecting...",
+        ephemeralNote: "Temporary URL",
+        openUrl: "Open tunnel URL",
+        copyUrl: "Copy tunnel URL",
+        stop: "Stop tunnel",
+        loadingProviders: "Checking tunnel providers...",
+        noProviders: "No tunnel providers available.",
+        providersLoadFailed: "Failed to load tunnel providers.",
+        retry: "Retry",
+        openFailed: "Failed to open tunnel for {{scriptName}}",
+        stopFailed: "Failed to stop tunnel for {{scriptName}}",
+        errorFallback: "Tunnel failed.",
+        unavailable: "Unavailable",
       },
       states: {
         exitCode: "exit {{code}}",
@@ -896,6 +1058,8 @@ export const en = {
             "Push isn't available here because this branch is not connected to a remote yet",
           pushBehind: "Push isn't available yet because there are newer changes to bring in first",
           pushNothing: "Push isn't available because there is nothing new to send",
+          pushUpstreamGone:
+            "Push isn't available because the branch this one tracks no longer exists",
           pullAndPushNoRemote:
             "Pull and push isn't available here because this branch is not connected to a remote yet",
           pullAndPushDirty:
@@ -949,6 +1113,8 @@ export const en = {
         },
         archiveWarning: {
           title: 'Archive "{{workspaceName}}"?',
+          bulkTitle: "Archive {{count}} workspaces?",
+          bulkWorkspaceReason: "{{workspaceName}}: {{reason}}",
           confirm: "Archive",
           cancel: "Cancel",
           uncommittedChanges: "Uncommitted changes",
@@ -962,6 +1128,9 @@ export const en = {
         },
       },
       diff: {
+        baseBranch: {
+          title: "Change base",
+        },
         openChangesTab: "Open Changes tab",
         openDiffTab: "Open Diff tab",
         closeChangesTab: "Close Changes tab",
@@ -1183,6 +1352,8 @@ export const en = {
     title: "What's new",
     installed: "Installed",
     showMore: "Show more",
+    showAllChanges: "Show all changes",
+    hideAllChanges: "Hide all changes",
     openWebsite: "Full changelog",
     error: {
       title: "Unable to load the changelog",
@@ -1411,12 +1582,23 @@ export const en = {
     },
   },
   sidebar: {
+    view: {
+      failed: "Sidebar view failed to load.",
+      useDefault: "Use default view",
+      readFailed: "Could not load your sidebar view preference.",
+      agentUnavailable: "Agent is no longer available",
+      terminalUnavailable: "Terminal is no longer available",
+      projectUnavailable: "Project is no longer available",
+    },
     statusGroupAccessibility: "{{label}} group",
+    heartbeatCount_one: "{{count}} heartbeat",
+    heartbeatCount_other: "{{count}} heartbeats",
     statusBucket: {
       needsInput: "Needs input",
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
+      waiting: "Waiting",
       done: "Done",
     },
     display: {
@@ -1428,12 +1610,15 @@ export const en = {
         created: "Created",
         manual: "Manual",
         lastPrompt: "Last prompt",
+        status: "Status",
+        statusChange: "Status change",
         updateHost: "Update hosts to sort workspaces",
       },
       grouping: {
         label: "Grouping",
         project: "Project",
         status: "Status",
+        none: "None",
         labels: "Labels",
       },
       titleSource: {
@@ -1450,6 +1635,8 @@ export const en = {
         checks: "Checks",
         services: "Services",
         labels: "Labels",
+        waitingCount: "Waiting count",
+        heartbeats: "Heartbeats",
         diff: "Diff stats",
         timestamp: "Last activity",
       },
@@ -1469,11 +1656,19 @@ export const en = {
     },
     filterEmpty: {
       title: "No workspaces match",
-      description: "Change or clear the sidebar filters to see workspaces.",
       clear: "Clear filters",
+    },
+    archived: {
+      title: "Archived",
+      unarchive: "Unarchive",
+      unarchiving: "Unarchiving",
+      showAll: "Show all",
     },
     pinned: {
       title: "Pinned",
+    },
+    plugins: {
+      title: "Plugins",
     },
     host: {
       noHost: "No host",
@@ -1486,6 +1681,8 @@ export const en = {
       hosts: "Hosts",
       settings: "Settings",
       closeSidebar: "Close sidebar",
+      more: "More",
+      moreActions: "More actions",
     },
     footer: {
       usage: "Usage",
@@ -1502,7 +1699,6 @@ export const en = {
       appName: "Fulcra",
     },
     sections: {
-      sessions: "History",
       search: "Search",
       schedules: "Schedules",
       insights: "Insights",
@@ -1539,7 +1735,8 @@ export const en = {
       },
       empty: {
         title: "No projects yet",
-        description: "Add a project to get started",
+        addProjectDescription: "Open a folder or repo",
+        importSessionDescription: "Continue a past agent session",
       },
     },
     workspace: {
@@ -1560,6 +1757,7 @@ export const en = {
         menu: "Workspace actions",
         newWorkspace: "New workspace",
         showMore: "Show more",
+        showMoreCount: "Show {{count}} more",
         showLess: "Show less",
         createWorkspaceFor: "Create a new workspace for {{projectName}}",
         copyPath: "Copy path",
@@ -1567,8 +1765,11 @@ export const en = {
         rename: "Rename workspace",
         pin: "Pin to top",
         unpin: "Unpin",
+        select: "Select",
         archive: "Archive",
         archiveWorkspace: "Archive workspace",
+        markAsRead: "Mark as read",
+        markAsUnread: "Mark as unread",
         hideFromSidebar: "Hide from sidebar",
         archiving: "Archiving...",
         hiding: "Hiding...",
@@ -1585,6 +1786,10 @@ export const en = {
         submit: "Rename",
         invalidBranchName: "Invalid branch name",
       },
+      selection: {
+        count: "{{count}} selected",
+        exit: "Exit selection",
+      },
       toasts: {
         workspacePathUnavailable: "Workspace path not available",
         pathCopied: "Path copied",
@@ -1592,6 +1797,11 @@ export const en = {
         hostDisconnected: "Host is not connected",
         hideFailed: "Failed to hide workspace",
         archiveFailed: "Failed to archive workspace",
+        archiveMultipleFailed: "Failed to archive {{count}} workspaces",
+        archived: "Workspace archived",
+        archivedCount: "{{count}} workspaces archived",
+        undoArchive: "Undo",
+        undoArchiveFailed: "Couldn't undo the archive",
       },
     },
   },
@@ -1599,8 +1809,9 @@ export const en = {
     title: "New workspace",
     create: "Create",
     isolation: {
-      local: "Local",
+      local: "Project directory",
       worktree: "New worktree",
+      existing: "Existing worktree",
       label: "Isolation",
     },
     fields: {
@@ -1615,12 +1826,17 @@ export const en = {
       createWorktreeFailed: "Failed to create worktree",
       composerStateRequired: "Composer state is required",
       selectModel: "Select a model",
+      branchInProjectDirectory:
+        "{{branch}} is checked out in the project directory. Choose Project directory to work on it, or branch off it.",
+      branchInWorktree:
+        "{{branch}} is checked out in {{path}}. Choose that worktree under Existing worktree, or branch off it.",
     },
     tooltips: {
       project: "Choose the project",
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "Choose where to start from",
+      worktree: "Choose the worktree to work in",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1628,8 +1844,31 @@ export const en = {
       intoBase: "into {{baseRef}}",
       searching: "Searching...",
       noMatchingRefs: "No matching refs.",
-      searchPlaceholder: "Search branches and PRs",
+      searchBranches: "Search branches",
+      searchPullRequests: "Search pull requests",
+      searchPullRequests_mr: "Search merge requests",
+      branches: "Branches",
+      pullRequests: "Pull requests",
+      pullRequests_mr: "Merge requests",
+      pullRequestsShort: "PRs",
+      pullRequestsShort_mr: "MRs",
+      branchOff: "Branch off",
+      checkout: "Check out",
+      branchOffHint: "Start a new branch from it",
+      checkoutHint: "Work on it directly",
+      base: "Base",
+      from: "from",
+      branch: "Branch",
+      pullRequest: "Pull request",
+      pullRequest_mr: "Merge request",
+      inProjectDirectory: "In project directory",
+      inWorktree: "In a worktree",
       title: "Start from",
+    },
+    worktreePicker: {
+      title: "Worktree",
+      searchPlaceholder: "Search worktrees",
+      empty: "No matching worktrees.",
     },
     launch: {
       title: "What to launch",
@@ -1723,6 +1962,8 @@ export const en = {
       status: {
         checking: "Checking for app updates...",
         installing: "Installing app update...",
+        downloadingVersionProgress: "Downloading {{version}}... {{percent}}%",
+        downloadingProgress: "Downloading app update... {{percent}}%",
         upToDate: "App is up to date.",
         upToDateWithLastChecked: "Up to date. Last checked at {{time}}.",
         pending: "We'll let you know when the update is ready.",
@@ -1731,6 +1972,14 @@ export const en = {
         pendingWithVersion: "Update found: {{version}}. Downloading...",
         pendingWithVersionAndLastChecked:
           "Update found: {{version}}. Downloading... Last checked at {{time}}.",
+        pendingWithVersionProgress: "Update found: {{version}}. Downloading... {{percent}}%",
+        pendingWithVersionProgressAndLastChecked:
+          "Update found: {{version}}. Downloading... {{percent}}% Last checked at {{time}}.",
+        downloadAvailableWithVersion: "Update available: {{version}}",
+        downloadAvailableWithVersionAndLastChecked:
+          "Update available: {{version}}. Last checked at {{time}}.",
+        downloadAvailable: "An app update is available.",
+        downloadAvailableWithLastChecked: "An app update is available. Last checked at {{time}}.",
         availableWithVersion: "Update ready: {{version}}",
         availableWithVersionAndLastChecked: "Update ready: {{version}}. Last checked at {{time}}.",
         available: "An app update is ready to install.",
@@ -1741,14 +1990,21 @@ export const en = {
       },
       installError: "Unable to install the desktop app update.",
       callout: {
+        downloadingTitle: "Downloading update",
         installingTitle: "Installing update",
         failedTitle: "Update failed",
         availableTitle: "Update available",
         genericError: "Something went wrong.",
         whatsNew: "What's new",
+        downloadingAction: "Downloading...",
         installingAction: "Installing...",
+        downloadAndRestart: "Download",
         installAndRestart: "Install & restart",
+        downloadingVersionDescription: "Downloading {{version}}... {{percent}}%",
+        downloadingDescription: "Downloading update... {{percent}}%",
         installingDescription: "Installing and restarting...",
+        versionAvailable: "{{version}} is available to download.",
+        newVersionAvailable: "A new version is available to download.",
         versionReady: "{{version}} is ready to install.",
         newVersionReady: "A new version is ready to install.",
         restartWarning: "Upgrading the app will stop running agents and close terminal sessions.",
@@ -1811,7 +2067,14 @@ export const en = {
     integrations: {
       cli: {
         statusFailed: "Unable to check CLI install status.",
+<<<<<<< HEAD
         installFailed: "Unable to install the Fulcra CLI.",
+=======
+        installFailed: "Unable to install the Paseo CLI.",
+        uninstallFailed: "Unable to uninstall the Paseo CLI.",
+        keptForeign:
+          "Kept a paseo command that Paseo didn't install. Remove it yourself to uninstall it.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       },
     },
   },
@@ -1828,26 +2091,6 @@ export const en = {
       loading: "Loading daemon logs...",
       unavailable: "No daemon logs available.",
       loadFailed: "Unable to load daemon logs: {{message}}",
-    },
-  },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "Add a project",
-        description: "Open a folder on your machine",
-      },
-      importSession: {
-        title: "Import session",
-        description: "Open a Claude Code, Codex or other session you started in a terminal",
-      },
-      setupProviders: {
-        title: "Setup providers",
-        description: "Configure Claude Code, Codex, and more",
-      },
-      pairDevice: {
-        title: "Pair device",
-        description: "Connect your phone to this daemon",
-      },
     },
   },
   projectPicker: {
@@ -1868,6 +2111,7 @@ export const en = {
     placeholder: "Switch branch...",
     searchPlaceholder: "Filter branches...",
     empty: "No branches found.",
+    failedToLoad: "Could not load branches. Reopen the picker to try again.",
     title: "Switch branch",
     uncommittedTitle: "Uncommitted changes",
     uncommittedMessage: "You have uncommitted changes. Stash them before switching branches?",
@@ -1886,10 +2130,18 @@ export const en = {
     loadingCommands: "Loading commands...",
     noFiles: "No files or directories found",
     noCommands: "No commands found",
+<<<<<<< HEAD
     accountUnavailable:
       "Account commands aren't available for this computer yet. Update Fulcra on {{host}}.",
     thisComputer: "this computer",
     failedToLoad: "Failed to load",
+=======
+    loadingProviderCommands: "Loading {{provider}} commands...",
+    commandsFailed: "Couldn't load commands",
+    providerCommandsFailed: "Couldn't load {{provider}} commands",
+    filesFailed: "Couldn't search files",
+    skillTag: "Skill",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
     chooseProjectForCommands: "Choose a project to see commands",
     chooseModelForCommands: "Select a model to see commands",
   },
@@ -1927,7 +2179,59 @@ export const en = {
     },
   },
   onboarding: {
+<<<<<<< HEAD
     title: "Welcome to Fulcra",
+=======
+    setup: {
+      title: "Paseo",
+      stepCounter: "Step {{current}} of {{total}}",
+      skip: "Skip setup",
+      continue: "Continue",
+      finish: "Finish",
+      steps: {
+        appearance: {
+          label: "Appearance",
+          title: "Welcome to Paseo",
+          description: "Let's start by picking a look",
+        },
+        providers: {
+          label: "Providers",
+          title: "Your providers",
+          description: "Paseo runs the agent CLIs already on this computer",
+        },
+        projects: {
+          label: "Projects",
+          title: "Add your projects",
+          description: "Where do you want your agents to work on",
+          addProject: "Add project",
+          added: "Added",
+          suggestions: {
+            loading: "Looking for folders you've worked in",
+            empty: "No recent projects found",
+            lastUsed: "Last used {{time}}",
+            addSelected_one: "Add {{count}} project",
+            addSelected_other: "Add {{count}} projects",
+            adding: "Adding…",
+            addFailed: "Couldn't add this folder",
+          },
+        },
+        orchestration: {
+          label: "Orchestration",
+          title: "Let agents use Paseo",
+          description: "Let your agents create workspaces and talk to other agents",
+        },
+        phone: {
+          label: "Mobile",
+          title: "Take your agents with you",
+          description:
+            "The fully featured native mobile app allows you to control any Paseo computer from your phone",
+          appStore: "App Store",
+          googlePlay: "Google Play",
+        },
+      },
+    },
+    title: "Welcome to Paseo",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
     subtitle: "Connect your computer to get started",
     actions: {
       settings: "Settings",
@@ -1946,11 +2250,15 @@ export const en = {
     defaultModel: "Default",
     profiles: "Profiles",
     providers: "Providers",
+    models: "Models",
     model: "Model",
     editProfiles: "Edit",
     editProfilesLabel: "Edit agent profiles",
     createProfile: "Create profile",
     createProfileFromModel: "Create profile from this model",
+    profileSaved: 'Saved "{{name}}"',
+    undo: "Undo",
+    undoProfileSave: "Undo saving profile",
     editProfileLabel: "Edit {{name}}",
     editProfilesCount: "Edit profiles ({{count}})",
     modelCount: "{{count}} model",
@@ -1963,6 +2271,11 @@ export const en = {
     searchAllPlaceholder: "Search all models...",
     searchPlaceholder: "Search models...",
     openProviderSettings: "Open {{provider}} settings",
+    searchModelsAndProfilesPlaceholder: "Search models and profiles...",
+    olderModels: "Older models ({{count}})",
+    allModels: "All models ({{count}})",
+    olderTag: "Older",
+    allModelsTag: "All models",
   },
   providerCatalog: {
     title: "Add provider",
@@ -2001,6 +2314,208 @@ export const en = {
       hostDisconnected: "Host is not connected",
     },
   },
+  devices: {
+    title: "Devices",
+    waysToConnect: "Ways to connect",
+    docs: "Docs",
+    docsAccessibility: "Open connectivity documentation",
+    relay: { title: "Relay", hint: "No setup, end-to-end encrypted, scan a QR code" },
+    tailscale: {
+      hint: "Direct over your tailnet, enter an address",
+      unavailable: "Tailscale is not running on this host",
+      install: "Get Tailscale",
+      refresh: "Refresh",
+      refreshing: "Refreshing...",
+      waiting: "Waiting for Tailscale to start on this host",
+      alwaysOn: "Always on, because this host already accepts Tailscale connections",
+      socket: "Off, because this host listens on a local socket",
+      launch: "Controlled by the command that starts this host",
+      update: "Update this host to use Tailscale",
+      updateDocs: "How to update",
+      address: "On a phone with Tailscale, add a host at this address",
+      statusError: "Could not check Tailscale",
+      turnOnError: "Could not turn on Tailscale",
+      turnOffError: "Could not turn off Tailscale",
+      confirmTitle: "Turn off Tailscale?",
+      confirmMessage:
+        "This device is connected through Tailscale and will lose its connection to the host.",
+      confirmAction: "Turn off",
+    },
+    access: {
+      title: "Access",
+      passwordLabel: "Password",
+      passwordNotSetSummary: "Not set",
+      passwordNotSetHint: "Anyone with a pairing link can connect",
+      passwordSetSummary: "Set",
+      passwordSetHint: "Required for remote connections",
+      passwordEnvSummary: "Set by environment",
+      passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+    },
+    password: {
+      setTitle: "Set password",
+      changeTitle: "Change password",
+      removeTitle: "Remove password",
+      setAction: "Set password",
+      setting: "Setting...",
+      saveAction: "Save password",
+      saving: "Saving...",
+      removeAction: "Remove password",
+      removing: "Removing...",
+      show: "Show password",
+      hide: "Hide password",
+      setInfo:
+        "Other remote devices disconnect immediately and will need this password. This device stays connected.",
+      changeInfo:
+        "Other remote devices disconnect immediately and will need the new password. This device stays connected.",
+      removeWarning:
+        "Anyone with a pairing link or network access will be able to connect without a password.",
+      fields: {
+        current: "Current password",
+        new: "New password",
+        confirm: "Confirm password",
+        confirmNew: "Confirm new password",
+      },
+      errors: {
+        currentRequired: "Enter the current password.",
+        currentIncorrect: "Current password is incorrect.",
+        tooShort: "Use at least 8 characters.",
+        tooLong: "Password must be 72 bytes or fewer.",
+        mismatch: "Passwords do not match.",
+      },
+      toast: {
+        set: "Password set.",
+        setDisconnectedOne: "Password set. Disconnected 1 other device.",
+        setDisconnectedOther: "Password set. Disconnected {{count}} other devices.",
+        updated: "Password updated.",
+        updatedDisconnectedOne: "Password updated. Disconnected 1 other device.",
+        updatedDisconnectedOther: "Password updated. Disconnected {{count}} other devices.",
+        removed: "Password removed.",
+      },
+    },
+    connected: {
+      title: "Devices",
+      thisDevice: "This device",
+      loading: "Loading devices...",
+      empty: "No connected devices",
+      unavailable: "Unable to load devices",
+      updateTitle: "Update this host to view connected devices",
+      updateHint: "This host does not report connected devices yet",
+      permissionTitle: "Access management required",
+      permissionHint: "Your session does not have permission to view connected devices",
+      errorTitle: "Could not load devices",
+    },
+    hosts: {
+      title: "Connected hosts",
+      inbound: "Inbound",
+      outbound: "Outbound",
+      unnamed: "Connected host",
+      routedCount: "{{count}} routed",
+      routedSession: "Routed session",
+    },
+    scopes: {
+      fullAccess: "Full access",
+      readOnly: "Read-only",
+      countOne: "1 scope",
+      countOther: "{{count}} scopes",
+      none: "None",
+    },
+    transport: {
+      local: "Local",
+      tailscale: "Tailscale",
+      relay: "Relay",
+      hub: "Hub",
+      via: "Via {{host}}",
+      viaHost: "Via host",
+      direct: "Direct",
+    },
+    kind: {
+      desktop: "Desktop",
+      web: "Web",
+      mobile: "Mobile",
+      hub: "Hub",
+      plugin: "Plugin",
+      client: "Client",
+      host: "Host",
+    },
+    auth: {
+      localMachine: "Local machine",
+      password: "Password",
+      openAccess: "Open access",
+      hub: "Hub",
+    },
+    details: {
+      device: "Device",
+      app: "App",
+      connection: "Connection",
+      ipAddress: "IP address",
+      auth: "Auth",
+      access: "Access",
+      permissions: "Permissions",
+      connected: "Connected",
+      lastSeen: "Last online",
+      status: "Status",
+      version: "Version",
+      error: "Error",
+    },
+    status: {
+      connecting: "Connecting",
+      reconnecting: "Reconnecting",
+      offline: "Offline",
+      disabled: "Disabled",
+      error: "Error",
+    },
+    time: {
+      justNow: "Just now",
+      minutesAgo: "{{count}}m ago",
+      hoursAgo: "{{count}}h ago",
+      daysAgo: "{{count}}d ago",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "Password required",
+      description: "Enter this host's password to connect.",
+    },
+    incorrectPassword: {
+      title: "Incorrect password",
+      description: "The saved password was rejected by this host.",
+    },
+    updateRequired: {
+      title: "Update Paseo to connect",
+      incompatibleDescription: "This host requires a newer version of Paseo.",
+      unsupportedAuthDescription:
+        "This host requires a sign-in method this version of Paseo does not support.",
+    },
+    pairingRequired: {
+      title: "Pairing required",
+      description: "Pair this device with the host again to connect.",
+    },
+    refusedByHost: {
+      title: "Connection refused by {{hostName}}",
+      description: "Check this host's settings and try again.",
+    },
+    messageFromHost: "Message from {{hostName}}: “{{message}}”",
+    shortStatus: {
+      passwordRequired: "Password required",
+      updateRequired: "Update required",
+      pairingRequired: "Pairing required",
+      refused: "Refused",
+    },
+    actions: {
+      enterPassword: "Enter password",
+      pairLink: "Paste pairing link",
+      scanQr: "Scan QR code",
+      checkForUpdates: "Check for updates",
+    },
+    passwordSheet: {
+      title: "Password for {{hostName}}",
+      label: "Password",
+      placeholder: "Enter host password",
+      connect: "Connect",
+      connecting: "Connecting...",
+      requiredError: "Enter a password to continue.",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "Password for {{host}}",
@@ -2016,6 +2531,17 @@ export const en = {
       fingerprintLabel: "Key fingerprint",
       relayLabel: "Relay",
       connect: "Connect",
+      savedHostLabel: "Saved host",
+      keyChanged: {
+        title: "Host identity changed",
+        description:
+          "This link uses the same host ID as “{{label}}”, but a different encryption key. This happens if you reset Paseo on that machine, or if someone is trying to impersonate your host.",
+        passwordNote:
+          "Replacing the identity clears any saved password for this host. Only continue if you reset this host yourself.",
+        savedKeyLabel: "Saved key",
+        newKeyLabel: "New key",
+        replace: "Replace host identity",
+      },
     },
     connectionMethods: {
       title: "Add connection",
@@ -2038,7 +2564,10 @@ export const en = {
     },
     direct: {
       title: "Direct connection",
+<<<<<<< HEAD
       helper: "Enter the address of your Fulcra server.",
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       fields: {
         host: "Host",
         port: "Port",
@@ -2047,10 +2576,10 @@ export const en = {
         useSsl: "Use SSL",
         connectionUri: "Connection URI",
       },
-      advanced: {
-        label: "Advanced",
-        show: "Show advanced",
-        hide: "Hide advanced",
+      modes: {
+        form: "Form",
+        uri: "URI",
+        uriOnlyLink: "Pairing links only work as a URI",
       },
       passwordVisibility: {
         show: "Show password",
@@ -2201,11 +2730,23 @@ export const en = {
       notNow: "Not now",
       directConnectionHint:
         "Without relay, connect directly over TCP, Tailscale, or another VPN. No QR code is created.",
+<<<<<<< HEAD
       updateRequired: "Update the host to enable relay from Fulcra Desktop.",
+=======
+      tailscaleDocs: "Set up Tailscale",
+      tailscaleDocsAccessibility: "Read how to connect over Tailscale",
+      updateRequired: "Update the host to enable relay from Paseo Desktop.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       unavailable: "Pairing offer unavailable.",
       hint: "Scan this QR code with Fulcra on your phone, or copy the link below.",
       securityWarning:
+<<<<<<< HEAD
         "This link pairs one device and expires in 10 minutes by default. Share it only with a device you trust.",
+=======
+        "Treat this pairing link like a password. Anyone with it can access this daemon.",
+      passwordProtected:
+        "Password required. Devices scanning this code will enter this host's password.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       qrUnavailable: "QR code unavailable.",
       qrAccessibility: "Pairing QR code",
       retry: "Retry",
@@ -2247,6 +2788,7 @@ export const en = {
     hostUnavailable: "Download host is unavailable.",
     cancelled: "Download was cancelled.",
     failed: "Failed to download file.",
+    httpFailed: "Failed to download file (HTTP {{status}}).",
     shareFile: "Share file",
     shareFileNamed: "Share {{fileName}}",
   },
@@ -2264,6 +2806,7 @@ export const en = {
     pillLabelOne: "1 subagent",
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
+    pillLabelWaiting: "{{count}} waiting",
     pillLabelFailed: "{{count}} failed",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
@@ -2276,6 +2819,9 @@ export const en = {
     archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
   panels: {
+    renderError: {
+      title: "Unable to show this panel",
+    },
     draft: {
       newAgent: "New Agent",
       creatingAgent: "Creating agent",
@@ -2750,7 +3296,9 @@ export const en = {
     turnOn: "Turn on",
 
     options: "Settings",
+    host: "Host",
     refreshFailed: "Unable to refresh usage",
+    notFetched: "Not checked yet. {{source}} usage updates only when you refresh it.",
     noHosts: "No connected hosts",
     agentError: "Unable to load usage: {{reason}}",
     pin: "Pin",
@@ -2766,6 +3314,12 @@ export const en = {
     loginExpired: "Login expired {{relativeTime}}. {{remedy}}",
     title: "Plan usage",
     refresh: "Refresh",
+    reorderCard: "Reorder {{source}}",
+    sources: "Sources",
+    sourcesCount: "{{shown}} of {{total}}",
+    providerInactive: "Provider inactive",
+    allSourcesHidden: "No usage sources shown",
+    chooseSources: "Choose sources",
     refreshAll: "Refresh all",
     refreshing: "Refreshing...",
     loading: "Loading usage...",
@@ -2804,10 +3358,13 @@ export const en = {
       resetTimePassed: "Reset time passed",
       resettingNow: "resetting now",
       resetsIn: "resets in {{duration}}",
+      retryingIn: "Retrying in {{duration}}",
+      deferredRetry: "Rate limited · retrying in {{duration}}",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}}, {{time}}",
-      runsOutNow: "runs out now",
-      runsOutIn: "runs out in {{duration}}",
+      limitReached: "Limit reached",
+      mayHaveRunOut: "May have run out",
+      runsOutAt: "runs out {{time}}",
       justNow: "just now",
       daysAgo: "{{value}}d ago",
       hoursAgo: "{{value}}h ago",
@@ -2819,7 +3376,7 @@ export const en = {
     title: "Settings",
     loading: "Loading settings...",
     groups: {
-      app: "App",
+      app: "This device",
       host: "Host",
     },
     menu: {
@@ -2893,6 +3450,7 @@ export const en = {
     },
     backToWorkspace: "Back",
     addHost: "Add host",
+    manageHosts: "Manage hosts",
     enableBuiltInDaemon: "Enable built-in daemon",
     projects: "Projects",
     projectList: {
@@ -2902,7 +3460,9 @@ export const en = {
     groupInfo: "About {{title}}",
     sections: {
       general: "General",
+      hosts: "Hosts",
       chat: "Chat",
+      chatAndPanes: "Chat & panes",
       appearance: "Appearance",
       sidebar: "Sidebar",
       editor: "Editor",
@@ -2916,6 +3476,16 @@ export const en = {
       diagnostics: "Diagnostics",
       about: "About",
       licenses: "Licenses",
+    },
+    clientHosts: {
+      title: "Saved hosts",
+      info: "Hosts this device connects to. Names, icons, badges, and routes here only affect this device.",
+      backToHosts: "Back to hosts",
+      routesTitle: "How this device connects",
+      routesInfo:
+        "Saved routes this device uses to reach this host. Paseo picks the fastest available route.",
+      addRoute: "Add route",
+      activeRoute: "Active",
     },
     layout: {
       openInSidePane: {
@@ -2971,6 +3541,48 @@ export const en = {
     },
     notifications: {
       title: "Notifications",
+      enabled: {
+        label: "Enable notifications",
+        description: "Receive notifications from agents, terminals, and plugins on this device",
+        pausedDescription: "All notifications, including plugins, are paused on this device",
+      },
+      events: {
+        title: "Events",
+        agentPermission: {
+          label: "Agent needs permission",
+          description: "Approvals, plans, and questions",
+        },
+        agentError: {
+          label: "Agent errored",
+          description: "When an agent stops with an error",
+        },
+        agentFinished: {
+          label: "Agent finished",
+          description: "When an agent completes a turn",
+        },
+        terminalNeedsInput: {
+          label: "Terminal needs input",
+          description: "When a terminal command is waiting for input",
+        },
+        terminalFinished: {
+          label: "Terminal finished",
+          description: "When a terminal command finishes",
+        },
+      },
+      plugins: {
+        title: "Plugins",
+        enabled: {
+          label: "Plugin notifications",
+          description: "Allow installed plugins to send notifications",
+        },
+        empty: "Installed plugins appear here so you can mute them individually",
+      },
+      legacyHostTitle: "Update host for push preferences",
+      legacyHostHint:
+        "Update connected hosts to sync custom push notification preferences from this device",
+      desktop: {
+        title: "System",
+      },
       permission: "Notification permission",
       refreshAccessibility: "Refresh notification permission",
       playSound: "Play sound",
@@ -2993,6 +3605,8 @@ export const en = {
       projects: "Projects",
       connections: "Connections",
       agents: "Agents",
+      tools: "Tools & prompts",
+      agentProfiles: "Agent profiles",
       metadata: "Metadata",
       voice: "Voice",
       workspaces: "Workspaces",
@@ -3001,8 +3615,10 @@ export const en = {
       terminals: "Terminals",
       plugins: "Plugins",
       host: "Overview",
+      daemon: "Daemon",
     },
     plugins: {
+      gallery: pluginGallery.en,
       title: "Plugins",
       screens: {
         open: "Open",
@@ -3010,6 +3626,24 @@ export const en = {
         update: "Update this host to use plugin settings.",
         unavailable: "This plugin settings screen is unavailable.",
         backToPlugins: "Back to plugins",
+      },
+      clientExecution: {
+        promptTitle: "Allow plugin in this app?",
+        promptDescription:
+          "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Only allow plugins you trust.",
+        pluginLabel: "Plugin",
+        hostLabel: "Host",
+        queueProgress: "{{step}} of {{total}}",
+        allow: "Allow",
+        decline: "Don't allow",
+        blockedBadge: "blocked",
+        blockedTitle: "Blocked on this device",
+        blockedDescription: "This plugin runs on the host, but its app code is blocked here.",
+        surfaceBlocked: "App code for this plugin is blocked on this device.",
+        allowAction: "Allow on this device",
+        blockAction: "Block on this device",
+        allowedToast: "Allowed {{name}} on this device",
+        blockedToast: "Blocked {{name}} on this device",
       },
       trustedTitle: "Plugins are trusted code",
       trustedDescription:
@@ -3023,37 +3657,46 @@ export const en = {
       installing: "Installing…",
       logs: {
         action: "Logs",
-        title: "Logs: {{id}}",
+        title: "Logs: {{name}}",
         loading: "Loading logs…",
         refresh: "Refresh",
         refreshing: "Refreshing…",
         errorTitle: "Unable to load plugin logs",
         empty: "No plugin output yet",
       },
-      status: { running: "running", disabled: "disabled", failed: "failed" },
+      status: { running: "running", disabled: "disabled", failed: "failed", required: "required" },
+      required: {
+        label: "Required",
+        description: "Stop daemon if this plugin fails",
+        saving: "Saving…",
+      },
       actions: {
-        menu: "Actions for {{id}}",
+        menu: "Actions for {{name}}",
+        settings: "Settings",
         reload: "Reload",
         reloading: "Reloading…",
         enable: "Enable",
         enabling: "Enabling…",
         disable: "Disable",
         disabling: "Disabling…",
-        remove: "Remove",
-        removing: "Removing…",
+        remove: "Uninstall",
+        removing: "Uninstalling…",
       },
       feedback: {
-        installed: "Installed {{id}}",
-        reload: "Reloaded {{id}}",
-        enable: "Enabled {{id}}",
-        disable: "Disabled {{id}}",
-        remove: "Removed {{id}}",
-        kept: "Kept {{id}}",
+        installed: "Installed {{name}}",
+        reload: "Reloaded {{name}}",
+        enable: "Enabled {{name}}",
+        disable: "Disabled {{name}}",
+        remove: "Uninstalled {{name}}",
+        required: "Marked {{name}} as required",
+        unrequired: "{{name}} is no longer required",
+        kept: "Kept {{name}}",
         globalEnabled: "Plugins enabled",
         globalDisabled: "Plugins disabled",
       },
-      removeConfirmTitle: "Remove {{id}}?",
-      removeConfirmMessage: "This removes the configuration. The source directory is not deleted.",
+      removeConfirmTitle: "Uninstall {{name}}?",
+      removeConfirmMessage: "Its download and settings on this host are deleted.",
+      removeConfirmLocalMessage: "Its settings are deleted. Its folder stays on disk.",
       states: {
         offlineTitle: "Plugin host is offline",
         offlineDescription: "Reconnect to this host to manage its plugins.",
@@ -3068,15 +3711,27 @@ export const en = {
     metadataGeneration: {
       title: "Metadata generation",
       description:
+<<<<<<< HEAD
         "Choose the model Fulcra uses for workspace titles, branch names, commit messages, and pull request drafts",
+=======
+        "Choose the model and instructions Paseo uses for workspace titles, branch names, commit messages, and pull request drafts",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",
       automaticHint: "Fulcra picks a fast available model",
       preferredHint: "Choose the model Fulcra uses",
       model: "Model",
+<<<<<<< HEAD
       fallbackHint: "If it is unavailable, Fulcra falls back to another available model",
       modelHint: "Only this model is used. If it fails, Fulcra does not try another model",
+=======
+      modelHint: "Only this model is used. If it fails, Paseo does not try another model",
+      instructions: "Instructions",
+      instructionsHint: "Applied to all generated metadata on this host",
+      instructionsPlaceholder:
+        "Example: Write in Simplified Chinese. Keep phrasing consistent across titles and commits. Do not use em dashes.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       docs: "Docs",
       saveError: "Unable to update metadata generation",
     },
@@ -3146,16 +3801,64 @@ export const en = {
     general: {
       title: "General",
       sending: "Sending",
+      setup: {
+        label: "Setup",
+        description: "Run the welcome guide again",
+        action: "Show",
+      },
+      pluginExecutionBypass: {
+        label: "Run plugins without asking",
+        description:
+          "Any connected host can run plugin code inside Paseo and reach your other hosts",
+        confirmTitle: "Run plugins without asking?",
+        confirmMessage:
+          "Any connected host can run plugin code inside Paseo and reach your other connected hosts. Only turn this on if you trust every host you connect to.",
+        confirmAction: "Turn on",
+      },
+      externalAppLinks: {
+        label: "External app links",
+        empty: "Ask before opening custom app links",
+        allowed: "Always allowed: {{schemes}}",
+        reset: "Reset",
+        resetSuccess: "External app link approvals reset",
+        loadFailed: "Unable to load approved external app links",
+        resetFailed: "Unable to reset approved external app links",
+      },
       browserData: {
         title: "Browser data",
+        profilesTitle: "Browser profiles",
         siteData: "Cookies and site data",
+<<<<<<< HEAD
         description: "Browser tabs share sign-ins and site data across Fulcra.",
+=======
+        description: "Tabs using the same profile share sign-ins and site data",
+        defaultHint: "Used by new browser tabs",
+        defaultWithTabsHint: "Used by new browser tabs · {{count}} open",
+        openTabs: "{{count}} open",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
         clear: "Clear browser data",
+        clearData: "Clear data",
         clearing: "Clearing...",
+        profileActions: "Actions for {{name}}",
+        edit: "Edit",
+        remove: "Remove",
+        editProfileTitle: "Edit profile",
+        nameLabel: "Name",
+        colorLabel: "Color",
         confirmTitle: "Clear browser data?",
         confirmMessage: "Sites will be signed out and open browser tabs will reload.",
-        success: "Browser data cleared.",
-        error: "Couldn't clear browser data.",
+        confirmProfileClearTitle: "Clear data for {{name}}?",
+        confirmProfileClearMessage:
+          "Sites will be signed out and open tabs using {{name}} will reload.",
+        confirmRemoveTitle: "Remove profile {{name}}?",
+        confirmRemoveMessage:
+          "This permanently deletes its cookies, cache, and site data from disk.",
+        confirmRemoveWithTabsMessage:
+          "This permanently deletes its cookies, cache, and site data from disk. {{count}} open browser tabs using this profile will close.",
+        success: "Browser data cleared",
+        error: "Unable to clear browser data",
+        removeSuccess: "Removed {{name}}",
+        removeError: "Unable to remove browser profile",
       },
       defaultSend: {
         label: "Default send",
@@ -3272,9 +3975,28 @@ export const en = {
         stable: "Stable",
         beta: "Beta",
       },
+      autoUpdate: {
+        label: "Automatic updates",
+        options: {
+          automatic: "Auto",
+          notify: "Notify",
+          off: "Off",
+        },
+        descriptions: {
+          automatic: "Check and download updates in the background",
+          notify: "Check for updates, but only download when you choose",
+          off: "Never check automatically. Only check when you click Check",
+        },
+      },
       updates: {
         label: "App updates",
         readyToInstall: "Ready to install: {{version}}",
+        downloadTitle: "Download desktop update",
+        downloadMessage: "This downloads and installs the Paseo update on this computer",
+        downloadConfirm: "Download & install",
+        download: "Download",
+        downloadTo: "Download {{version}}",
+        downloading: "Downloading...",
         installTitle: "Install desktop update",
         installMessage: "This updates Fulcra on this computer",
         installConfirm: "Install update",
@@ -3298,6 +4020,7 @@ export const en = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "Pure black",
           auto: "System",
         },
@@ -3310,6 +4033,12 @@ export const en = {
         description: "Show an outline for jumping between prompts",
       },
       sidebar: {
+        view: {
+          title: "Sidebar view",
+          label: "View",
+          default: "Default view",
+          unavailable: "The selected view is unavailable or disabled. Showing Default view.",
+        },
         header: {
           title: "Header",
           description: "Choose which items appear at the top of the sidebar and in what order",
@@ -3318,6 +4047,12 @@ export const en = {
           title: "Footer",
           description:
             "Choose which rows appear at the bottom of the sidebar and in what order. Add project and the icon row always show",
+        },
+        plugins: {
+          title: "Plugins",
+        },
+        more: {
+          title: "More menu",
         },
         moveUp: "Move up",
         moveDown: "Move down",
@@ -3345,10 +4080,11 @@ export const en = {
       layout: {
         title: "Layout",
         contentWidth: "Content width",
-        contentWidthHint: "Max width of chat and Markdown files on wide screens",
-        contentWidthAccessibility: "Content width in pixels",
-        reset: "Reset",
-        resetAccessibility: "Reset content width to default",
+        contentWidthHint: "Width of chat, composer, and Markdown previews",
+        contentWidthDefault: "Default",
+        contentWidthWide: "Wide",
+        contentWidthFull: "Full",
+        contentWidthCustom: "Custom width · {{width}} px",
       },
       syntax: {
         title: "Syntax",
@@ -3365,6 +4101,8 @@ export const en = {
       unavailableOnMobile: "Keyboard shortcuts are only available on desktop",
       capturePrompt: "Press shortcut...",
       captureIndexPrompt: "End with a number from 1 to 9.",
+      captureRefused: "This shortcut works while typing, so it needs Ctrl, Cmd or Alt.",
+      collidesWith: "Also used by {{actions}}",
       unassigned: "Not set",
       actions: {
         menu: "Actions for {{name}}",
@@ -3391,6 +4129,8 @@ export const en = {
         newTab: "New tab",
         closeCurrentTab: "Close current tab",
         jumpToWorkspace: "Jump to workspace",
+        switchRecentWorkspace: "Switch recent workspace",
+        switchRecentWorkspaceReverse: "Switch recent workspace (reverse)",
         jumpToTab: "Jump to tab",
         previousWorkspace: "Previous workspace",
         nextWorkspace: "Next workspace",
@@ -3418,6 +4158,8 @@ export const en = {
         toggleFocusMode: "Toggle focus mode",
         cycleTheme: "Cycle theme",
         focusMessageInput: "Focus message input",
+        toggleModelPicker: "Toggle model picker",
+        cycleEffort: "Cycle effort",
         cycleAgentMode: "Cycle agent mode",
         toggleVoiceMode: "Toggle voice mode",
         startStopDictation: "Start/stop dictation",
@@ -3440,11 +4182,7 @@ export const en = {
       commandLine: {
         title: "Command line",
         description: "Control and script agents from your terminal",
-      },
-      actions: {
-        install: "Install",
-        installing: "Installing...",
-        installed: "Installed",
+        accessibilityLabel: "Install the Paseo CLI",
       },
     },
     permissions: {
@@ -3467,6 +4205,23 @@ export const en = {
         title: "Appearance",
         name: {
           label: "Name",
+        },
+        icon: {
+          label: "Icon",
+          accessibilityLabel: "Icon, {{value}}",
+          auto: "Auto",
+          autoDetected: "Auto ({{icon}})",
+          options: {
+            server: "Server",
+            laptop: "Laptop",
+            desktop: "Desktop",
+            mini: "Mini",
+            workstation: "Workstation",
+            cloud: "Cloud",
+            container: "Container",
+            board: "Single-board PC",
+            terminal: "Terminal",
+          },
         },
         color: {
           label: "Color",
@@ -3504,6 +4259,14 @@ export const en = {
         local: "Local",
         remoteSsh: "Remote SSH",
       },
+      connectionKinds: {
+        local: "Local",
+        relay: "Relay",
+        tailscale: "Tailscale",
+        ssh: "SSH",
+        direct: "Direct",
+        routed: "Via",
+      },
       connections: {
         title: "Connections",
         removeTitle: "Remove connection",
@@ -3514,14 +4277,12 @@ export const en = {
         timeout: "Timeout",
       },
       pairDevices: {
-        title: "Pair devices",
         rowTitle: "Pair a device",
-        rowHint: "Scan a QR code or copy a link to connect your phone to this host",
       },
       skills: {
-        sectionTitle: "Orchestration skills",
-        title: "Orchestration skills",
-        description: "Teach your agents to orchestrate through the CLI",
+        sectionTitle: "Skills",
+        title: "Paseo skills",
+        description: "Install bundled help, plugin, and orchestration skills",
         docs: "Skills",
         openDocs: "Open skills documentation",
         unavailable: "Connect to this host to manage orchestration skills",
@@ -3531,11 +4292,18 @@ export const en = {
         uninstallFailed: "Unable to uninstall orchestration skills.",
         saveSelectionFailed: "Unable to save the orchestration skills selection.",
         updateAvailable: "Update available",
+<<<<<<< HEAD
         updateTitle: "Update Fulcra skills?",
         updateFallback: "Sync bundled skills to this host.",
         uninstallTitle: "Uninstall Fulcra skills?",
         uninstallMessage:
           "Removes all Fulcra orchestration skills from ~/.agents, ~/.claude, ~/.codex on this host.",
+=======
+        updateTitle: "Update Paseo skills?",
+        uninstallTitle: "Uninstall Paseo skills?",
+        uninstallMessage:
+          "Removes all Paseo orchestration skills from ~/.agents, ~/.claude, ~/.codex, and ~/.gemini/config on this host.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
         choose: "Choose skills",
         chooseAll: "All skills",
         chooseAllHint: "Keep every bundled skill installed, including ones added later.",
@@ -3543,12 +4311,9 @@ export const en = {
         chooseEmpty: "This host bundles no skills.",
         removeTitle: "Remove deselected skills?",
         removeMessage:
-          "{{skills}} will be deleted from ~/.agents, ~/.claude, and ~/.codex on this host. Anything you added inside those skill folders is deleted too.",
+          "{{skills}} will be deleted from ~/.agents, ~/.claude, ~/.codex, and ~/.gemini/config on this host. Anything you added inside those skill folders is deleted too.",
         saveFailed: "Could not save your skill selection.",
         actions: {
-          install: "Install",
-          installing: "Installing...",
-          installed: "Installed",
           update: "Update",
           working: "Working...",
           remove: "Remove",
@@ -3563,13 +4328,44 @@ export const en = {
           delete: "Delete skill",
         },
       },
+      tools: {
+        instructionsTitle: "Instructions",
+        toolsTitle: "Agent tools",
+        pluginNote: "Tools added by plugins also follow Enable tools",
+        updateHostForGroups: "Update this host to configure individual tool groups",
+        groups: {
+          orchestration: {
+            title: "Orchestration",
+            hint: "Manage workspaces, agents, terminals, and scripts",
+          },
+          schedules: {
+            title: "Schedules",
+            hint: "Create and manage schedules and heartbeats",
+          },
+          changeRequests: {
+            title: "PR watching",
+            hint: "Watch pull requests and merge requests for updates",
+          },
+          browser: {
+            title: "Browser",
+            hint: "Control Paseo browser tabs, including logged-in state. Enable only for agents you trust.",
+          },
+        },
+      },
       orchestration: {
         title: "Orchestration",
         unavailable: "Connect to this host to manage orchestration",
         enableTools: {
+<<<<<<< HEAD
           title: "Enable Fulcra tools",
           hint: "Agents will be able to manage worktrees, agents and schedules",
           accessibilityLabel: "Inject Fulcra tools",
+=======
+          title: "Enable tools",
+          hint: "Let Paseo and plugins give tools to agents.",
+          accessibilityLabel: "Enable tools",
+          updateFailed: "Unable to update tools.",
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
         },
         systemPrompt: {
           title: "System prompt",
@@ -3628,6 +4424,8 @@ export const en = {
       },
       agentProfiles: {
         sectionTitle: "Agent profiles",
+        sectionDescription:
+          "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
         unsupported: "This host runs a daemon that does not support agent profiles yet",
         emptyState: "No profiles yet. Add one to start agents from a saved provider and model.",
@@ -3651,9 +4449,12 @@ export const en = {
         featuresLabel: "Features",
         featureCount: "{{count}} features",
         featureCountOne: "{{count}} feature",
+        systemPromptLabel: "System prompt",
+        systemPromptPlaceholder: "Focus on layout, accessibility, and design tokens.",
+        systemPromptHint: "Applies to new agents only",
         notesLabel: "When to use",
         notesPlaceholder: "Use for UI work — components, layout and design tokens.",
-        notesHint: "Helps agents choose this profile when starting another agent.",
+        notesHint: "Tells agents when to pick this profile",
         save: "Save",
         saving: "Saving...",
         remove: "Remove",
@@ -3661,8 +4462,34 @@ export const en = {
         removeConfirmMessage: 'Remove "{{name}}"?',
         moveUp: "Move up",
         moveDown: "Move down",
+        searchPlaceholder: "Search profiles",
+        clearSearch: "Clear search",
+        noSearchMatches: 'No profiles match "{{query}}"',
+        noRoutingNote: "No note",
+        duplicate: "Duplicate",
+        copyName: "{{name}} (copy)",
+        moveToTop: "Move to top",
+        profileActions: "Actions for {{name}}",
+        reorderProfile: "Reorder {{name}}",
+        previousProfile: "Previous profile",
+        nextProfile: "Next profile",
+        chooseModelPlaceholder: "Select a model",
+        searchModelsPlaceholder: "Search models",
+        chooseModelSubtitle: "Select a model",
+        customizeSettings: "Customize settings",
+        addRoutingNoteShort: "Add a note",
+        providerOptionsLabel: "{{provider}} options",
+        discardTitle: "Discard changes?",
+        discardMessage: "You have unsaved changes to this profile.",
+        discardConfirm: "Discard",
+        columns: {
+          profile: "Profile",
+          runtime: "Model & runtime",
+          whenToUse: "When to use",
+        },
       },
       daemon: {
+        runtimeTitle: "Agent runtime",
         rename: {
           editLabel: "Edit label",
           title: "Rename host",
@@ -3740,7 +4567,27 @@ export const en = {
     providers: {
       title: "Providers",
       addProvider: "Add provider",
+<<<<<<< HEAD
       refreshModels: "Refresh models",
+=======
+      list: {
+        add: "Provider",
+        updatingTo: "Updating to {{version}}...",
+      },
+      detail: {
+        backToProviders: "Back to providers",
+        notOnHost: "This provider isn't on this host",
+        enabled: "Enabled",
+        unavailableTitle: "{{name}} isn't available",
+        troubleshooting: "Troubleshooting",
+        status: "Provider status",
+        checked: "Checked {{time}}",
+        diagnosticReport: "Diagnostic report",
+        docs: "Docs",
+        dangerZone: "Danger zone",
+        removeHint: "Deletes this provider from config.json",
+      },
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
       unavailable: "Connect to this host to see providers",
@@ -3782,9 +4629,37 @@ export const en = {
         retrying: "Retrying...",
         noSearchMatches: "No models match your search",
         noneDetected: "No models detected",
-        discovered: "Discovered",
+        shownInfo: "Checked models show first in pickers. Search still finds the rest.",
+        shownCount: "Shown ({{count}})",
+        allShown: "All models shown",
+        resetShown: "Reset",
+        resetShownLabel: "Show all models in pickers",
+        shownReset: "Showing all models",
+        failedToSaveShown: "Couldn't save shown models",
+        noCustom: "No custom models",
+        title: "Models",
         custom: "Custom models",
         updated: "Updated {{time}}",
+      },
+      installation: {
+        title: "Installation",
+        version: "Version",
+        installed: "Installed",
+        notInstalled: "Not installed",
+        install: "Install",
+        checking: "Checking...",
+        failed: "Couldn't check this installation",
+        updates: "Updates",
+        upToDate: "Up to date",
+        updateAvailable: "Update available",
+        updateInstructions: "Update instructions",
+        update: "Update",
+        updating: "Updating...",
+        updated: "Updated",
+        updateFailed: "Update failed",
+        outputTruncated: "Earlier output was dropped.",
+        updatesFailed: "Couldn't check for updates",
+        installInstructions: "Install instructions",
       },
       diagnostic: {
         title: "Diagnostic",
@@ -3890,6 +4765,27 @@ export const en = {
         saving: "Saving...",
         cancel: "Cancel",
       },
+      dangerZone: "Danger zone",
+      removeHint: "Removes this project from Paseo without deleting files on disk",
+    },
+  },
+  externalProtocolPrompt: {
+    title: "Open external link",
+    message: 'Open "{{protocol}}" link in another app?',
+    destinationLabel: "Link",
+    alwaysAllow: "Always allow {{protocol}} links",
+    open: "Open",
+  },
+  workspaceSwitcher: {
+    title: "Recent workspaces",
+    empty: "No recent workspaces",
+    hints: {
+      cycleKey: "Tab",
+      cycle: "cycle",
+      jump: "jump",
+      releaseKey: "Release {{modifier}}",
+      switch: "switch",
+      cancel: "cancel",
     },
   },
 } as const;
@@ -3902,6 +4798,7 @@ type TranslationResourcesBase = WidenStringLeaves<typeof en>;
 type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other";
 type DurationPluralKey = `${"days" | "hours" | "minutes"}_${PluralCategory}`;
 type AgoPluralKey = `${"daysAgo" | "hoursAgo" | "minutesAgo"}_${PluralCategory}`;
+type HeartbeatCountPluralKey = `heartbeatCount_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -3912,4 +4809,5 @@ export type TranslationResources = TranslationResourcesBase & {
     timing: TranslationResourcesBase["providerUsage"]["timing"] &
       Partial<Record<AgoPluralKey, string>>;
   };
+  sidebar: TranslationResourcesBase["sidebar"] & Partial<Record<HeartbeatCountPluralKey, string>>;
 };

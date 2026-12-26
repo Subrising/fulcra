@@ -22,11 +22,35 @@ export function parseDaemonPermissions(values: readonly string[]): DaemonPermiss
 
 export const OWNER_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS;
 
+<<<<<<< HEAD
 // U7: accounts.manage, like command-centre.manage, is never a device default; only the owner's explicit grant adds it.
 export const RELAY_DEVICE_DEFAULT_PERMISSIONS: readonly DaemonPermission[] =
   OWNER_PERMISSIONS.filter(
     (p) => p !== "command-centre.manage" && p !== "access.manage" && p !== "accounts.manage",
   );
+=======
+export class PermissionCeilingError extends Error {
+  readonly missingPermissions: readonly DaemonPermission[];
+
+  constructor(missingPermissions: readonly DaemonPermission[], message?: string) {
+    super(message ?? `Caller lacks permission to grant: ${missingPermissions.join(", ")}`);
+    this.name = "PermissionCeilingError";
+    this.missingPermissions = missingPermissions;
+  }
+}
+
+/** Reject any requested permission that falls outside the caller's effective permission ceiling. */
+export function assertPermissionsWithinCeiling(
+  requested: readonly DaemonPermission[],
+  ceiling: readonly DaemonPermission[],
+): void {
+  const held = new Set(ceiling);
+  const missing = [...new Set(requested.filter((permission) => !held.has(permission)))];
+  if (missing.length > 0) {
+    throw new PermissionCeilingError(missing);
+  }
+}
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
 export class SessionAuthorization {
   private permissions: ReadonlySet<DaemonPermission>;
@@ -35,7 +59,7 @@ export class SessionAuthorization {
     this.permissions = new Set(permissions);
   }
 
-  allowsInbound(message: SessionInboundMessage): boolean {
+  allowsInbound(message: Pick<SessionInboundMessage, "type">): boolean {
     return this.allows(requiredPermissionForInbound(message.type));
   }
 
@@ -58,10 +82,19 @@ export class SessionAuthorization {
   private allows(requirement: PermissionRequirement): boolean {
     if (requirement === null) return true;
     if (typeof requirement === "string") return this.permissions.has(requirement);
+<<<<<<< HEAD
     if ("all" in requirement) {
       return requirement.all.every((permission) => this.permissions.has(permission));
     }
     return requirement.some((permission) => this.permissions.has(permission));
+=======
+    if (Array.isArray(requirement)) {
+      return requirement.some((permission) => this.permissions.has(permission));
+    }
+    return (requirement as { readonly all: readonly DaemonPermission[] }).all.every((permission) =>
+      this.permissions.has(permission),
+    );
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
   }
 }
 

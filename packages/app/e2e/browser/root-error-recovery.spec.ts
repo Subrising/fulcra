@@ -75,7 +75,7 @@ async function readSavedWorkspaceState(page: Page) {
 }
 async function reloadToPicker(page: Page) {
   await page.getByRole("button", { name: "Reload", exact: true }).click();
-  await expect(page).toHaveURL(`${appUrl}/open-project`);
+  await expect(page).toHaveURL(`${appUrl}/new`);
   await expect(page.getByText("Project picker", { exact: true })).toBeVisible();
   await expect(page.getByText("Fulcra ran into a problem.", { exact: true })).toHaveCount(0);
 }

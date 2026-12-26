@@ -1,5 +1,6 @@
 import pino from "pino";
 
+<<<<<<< HEAD
 import type { StreamingTranscriptionSession } from "../../speech-provider.js";
 import type { TurnDetectionSession } from "../../turn-detection-provider.js";
 import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } from "./models.js";
@@ -13,27 +14,29 @@ import {
   SherpaSileroTurnDetectionProvider,
 } from "./sherpa/silero-vad-provider.js";
 import { SileroSpeechSpanDetector } from "./sherpa/silero-speech-spans.js";
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 import type {
-  LocalSpeechWorkerConfig,
   LocalSpeechWorkerRequest,
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
-import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
+import { LocalSpeechWorkerRuntime } from "./worker-runtime.js";
 
 process.title = "Fulcra Voice";
-
-type LocalSttEngine = SherpaOfflineRecognizerEngine;
 
 const logger = pino({
   level: process.env.PASEO_LOG_LEVEL ?? "info",
 }).child({ module: "speech", component: "local-worker" });
 
+<<<<<<< HEAD
 const sttEngines = new Map<string, LocalSttEngine>();
 const sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
 const speechSpanDetectors = new Map<string, Promise<SileroSpeechSpanDetector>>();
 const ttsProviders = new Map<string, SherpaOnnxTTS>();
 const sessions = new Map<string, StreamingTranscriptionSession | TurnDetectionSession>();
 const unsubscribeBySessionId = new Map<string, Array<() => void>>();
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 let ipcClosing = false;
 
 function sendToParent(message: LocalSpeechWorkerToParentMessage): void {
@@ -51,6 +54,7 @@ function sendToParent(message: LocalSpeechWorkerToParentMessage): void {
   }
 }
 
+<<<<<<< HEAD
 function sttModelId(
   config: LocalSpeechWorkerConfig,
   model: "voice" | "dictation",
@@ -333,31 +337,18 @@ async function handleRequest(message: LocalSpeechWorkerRequest): Promise<void> {
 
   handleSessionRequest(message);
 }
+=======
+const runtime = new LocalSpeechWorkerRuntime({
+  logger,
+  sendToParent,
+});
+>>>>>>> refs/remotes/upstream/tags/v0.21.1
 
 process.on("message", (message: LocalSpeechWorkerRequest) => {
-  void handleRequest(message).catch((error: unknown) => {
-    sendToParent({
-      type: "response",
-      requestId: message.requestId,
-      ok: false,
-      error: error instanceof Error ? error.message : "Local speech worker request failed",
-    });
-  });
+  void runtime.handleMessage(message);
 });
 
 process.once("disconnect", () => {
   ipcClosing = true;
-  for (const sessionId of Array.from(sessions.keys())) {
-    cleanupSession(sessionId);
-  }
-  for (const tts of ttsProviders.values()) {
-    try {
-      tts.free();
-    } catch {
-      // ignore
-    }
-  }
-  for (const engine of sttEngines.values()) {
-    engine.free();
-  }
+  runtime.dispose();
 });
