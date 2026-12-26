@@ -1,0 +1,35 @@
+name: FU-939 proof
+# Temporary: proves the merge commands of merge-pr.yml on two scratch branches. It publishes nothing.
+on:
+  pull_request:
+    branches: [fu939-proof-target]
+permissions:
+  contents: write
+  pull-requests: read
+jobs:
+  proof:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          base=$(git rev-parse origin/fu939-proof-target)
+          tree=$(git rev-parse "$SHA^{tree}")
+          jq -n --arg message "Merge proof" --arg tree "$tree" --arg base "$base" --arg sha "$SHA" \
+            '{name: "Subrising", email: "9071774+Subrising@users.noreply.github.com"} as $owner
+            | {message: $message, tree: $tree, parents: [$base, $sha], author: $owner, committer: $owner}' > "$RUNNER_TEMP/new.json"
+          merged=$(gh api --method POST "repos/$GH_REPO/git/commits" --input "$RUNNER_TEMP/new.json" --jq .sha)
+          echo "merge commit $merged"
+          gh api --method PATCH "repos/$GH_REPO/git/refs/heads/fu939-proof-target" -f sha="$merged" -F force=false --jq .object.sha
+          gh api "repos/$GH_REPO/commits/$merged" --jq '"author " + .author.login + ", committer " + .committer.login'
+          for _ in $(seq 10); do gh api "repos/$GH_REPO/pulls/$PR" --jq '"merged " + (.merged|tostring) + " " + .merge_commit_sha'; sleep 3; done
