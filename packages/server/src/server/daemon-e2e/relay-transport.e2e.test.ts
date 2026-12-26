@@ -23,7 +23,7 @@ import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import { generateLocalPairingOffer } from "../pairing-offer.js";
@@ -85,6 +85,21 @@ async function getPairingOfferUrl(args: {
   return pairing.url;
 }
 
+/** FULCRA(pairing): what a new device shows with the one-time claim of the link. */
+function deviceAuthOf(url: string) {
+  const offer = ConnectionOfferSchema.parse(
+    JSON.parse(
+      Buffer.from(url.slice(url.indexOf("#offer=") + "#offer=".length), "base64url").toString(),
+    ),
+  );
+  return { credential: "r".repeat(43), claim: offer.pairing };
+}
+
+/** The pairing link with the daemon password, in the only scheme that accepts it. */
+function withPassword(url: string, password: string): string {
+  return url.replace("fulcra://pair#", `fulcra://pair?password=${password}#`);
+}
+
 function decodeOfferFromFragmentUrl(url: string): {
   serverId: string;
   daemonPublicKeyB64: string;
@@ -110,6 +125,7 @@ async function openUpdatedRelayClient(args: {
   daemonPublicKeyB64: string;
   clientId: string;
   minimumMode?: "protected";
+  deviceAuth: ReturnType<typeof deviceAuthOf>;
 }): Promise<{
   channel: SecureChannel;
   serverInfo: { features?: Record<string, unknown> };
@@ -206,6 +222,7 @@ async function openUpdatedRelayClient(args: {
       clientId: args.clientId,
       clientType: "cli",
       protocolVersion: 1,
+      auth: { kind: "device", ...args.deviceAuth },
     }),
   );
   const serverInfoMessage = (await waitFor(isServerInfo)) as {
@@ -446,26 +463,32 @@ async function waitForCapturedLog(
         origin = createHostClient(`127.0.0.1:${a.port}`, { clientId: crypto.randomUUID() });
         await origin.connect();
         api = createPaseoApi(origin);
+        wire = await relayWire(port);
         const offerUrl = await getPairingOfferUrl({
           paseoHome: b.paseoHome,
           relayEnabled: true,
-          relayEndpoint: b.config.relayEndpoint,
+          relayEndpoint: `127.0.0.1:${wire.port}`,
         });
-        const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
-        wire = await relayWire(port);
-        const connection = new URL(`relay://127.0.0.1:${wire.port}/${serverId}`);
-        connection.searchParams.set("key", daemonPublicKeyB64);
-        connection.searchParams.set("password", "wrong-password");
-        const saved = await api.hosts.add({ connection: connection.toString() });
+        const { serverId } = decodeOfferFromFragmentUrl(offerUrl);
+        const saved = await api.hosts.add({
+          connection: withPassword(offerUrl, "wrong-password"),
+        });
         await expect
           .poll(async () => (await api!.hosts.list()).hosts[0]?.error?.code, { timeout: 20000 })
           .toBe("authentication_failed");
         expect(JSON.stringify(await api.hosts.list())).not.toMatch(/wrong-password|relay-password/);
-        connection.searchParams.set("password", "relay-password");
-        await api.hosts.update(saved.registrationId, { connection: connection.toString() });
+        // The same link again: a wrong password did not use up its claim.
+        await api.hosts.update(saved.registrationId, {
+          connection: withPassword(offerUrl, "relay-password"),
+        });
         await expect
           .poll(async () => (await api!.hosts.list()).hosts[0]?.status, { timeout: 20000 })
           .toBe("online");
+        // The daemon asks for the password on each connection, so the saved link keeps it.
+        const file = path.join(a.paseoHome, "hosts.json");
+        expect(await readFile(file, "utf8")).toContain("password=relay-password");
+        if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+        expect(JSON.stringify(await api.hosts.list())).not.toMatch(/relay-password/);
         const admittedConnections = wire.connections();
         expect(wire.active()).toBe(1);
         remote = await api.hosts.client(serverId);
@@ -581,29 +604,44 @@ async function waitForCapturedLog(
         relayEnabled: true,
         relayEndpoint: daemon.config.relayEndpoint,
       });
-      const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
-      const connectOverRelay = (password?: string): Promise<void> => {
-        const connection = new URL(`relay://127.0.0.1:${relayPort}/${serverId}`);
-        connection.searchParams.set("key", daemonPublicKeyB64);
-        if (password) connection.searchParams.set("password", password);
-        const client = createHostClient(connection.toString(), {
+      const connectOverRelay = (connection: string, device = 1): Promise<void> => {
+        const client = createHostClient(connection, {
           clientId: crypto.randomUUID(),
+          deviceSecret: new Uint8Array(32).fill(device),
           reconnect: { enabled: false },
         });
         clients.push(client);
         return client.connect();
       };
+      const refusal = (connection: string, device?: number) =>
+        connectOverRelay(connection, device).then(
+          () => null,
+          (error: Error) => error.message,
+        );
 
       // The pairing offer alone must not grant access to a password-protected daemon.
-      const rejection = await connectOverRelay().then(
+      const rejection = await connectOverRelay(offerUrl).then(
         () => null,
         (error: unknown) => error,
       );
       expect(getDaemonAuthFailureReason(rejection)).toBe("password_required");
-      await expect(connectOverRelay("wrong-password")).rejects.toThrow("Incorrect password");
+      await expect(connectOverRelay(withPassword(offerUrl, "wrong-password"))).rejects.toThrow(
+        "Incorrect password",
+      );
 
-      await connectOverRelay("relay-password");
-      expect((await createPaseoApi(clients.at(-1)!).workspaces.list()).entries).toEqual([]);
+      // The password alone is not enough for a new device either.
+      const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
+      const uri = `relay://127.0.0.1:${relayPort}/${serverId}?key=${encodeURIComponent(daemonPublicKeyB64)}`;
+      expect(await refusal(`${uri}&password=relay-password`, 2)).toContain("device_not_paired");
+
+      // Neither refusal used up the claim.
+      await connectOverRelay(withPassword(offerUrl, "relay-password"));
+      // The claim works once: another device with the same link and password is refused.
+      expect(await refusal(withPassword(offerUrl, "relay-password"), 3)).toContain(
+        "device_not_paired",
+      );
+      const admitted = clients.at(-2)!;
+      expect((await createPaseoApi(admitted).workspaces.list()).entries).toEqual([]);
     } finally {
       try {
         await Promise.all(clients.map((client) => client.close()));
@@ -642,6 +680,7 @@ async function waitForCapturedLog(
             role: "client",
           }),
           e2ee: { enabled: true, daemonPublicKeyB64 },
+          deviceAuth: deviceAuthOf(offerUrl),
           reconnect: { baseDelayMs: 100, maxDelayMs: 100 },
         });
         await client.connect();
@@ -767,6 +806,7 @@ async function waitForCapturedLog(
           role: "client",
         }),
         e2ee: { enabled: true, daemonPublicKeyB64 },
+        deviceAuth: deviceAuthOf(offerUrl),
         reconnect: { baseDelayMs: 100, maxDelayMs: 100 },
       });
       await client.connect();
@@ -922,33 +962,36 @@ async function waitForCapturedLog(
           try {
             let pingSent = false;
             let channelRef: Awaited<ReturnType<typeof createClientChannel>> | null = null;
-            const channel = await createClientChannel(transport, daemonPublicKeyB64, {
-              onmessage: (data) => {
-                try {
-                  const payload = typeof data === "string" ? JSON.parse(data) : data;
-                  const wsMsg = WSOutboundMessageSchema.safeParse(payload);
-                  if (
-                    wsMsg.success &&
-                    wsMsg.data.type === "session" &&
-                    wsMsg.data.message.type === "status" &&
-                    wsMsg.data.message.payload?.status === "server_info"
-                  ) {
-                    if (!pingSent && channelRef) {
-                      pingSent = true;
-                      void channelRef.send(JSON.stringify({ type: "ping" }));
+            const channel = await openClientSecureChannel(transport, {
+              daemonPublicKeyB64,
+              events: {
+                onmessage: (data) => {
+                  try {
+                    const payload = typeof data === "string" ? JSON.parse(data) : data;
+                    const wsMsg = WSOutboundMessageSchema.safeParse(payload);
+                    if (
+                      wsMsg.success &&
+                      wsMsg.data.type === "session" &&
+                      wsMsg.data.message.type === "status" &&
+                      wsMsg.data.message.payload?.status === "server_info"
+                    ) {
+                      if (!pingSent && channelRef) {
+                        pingSent = true;
+                        void channelRef.send(JSON.stringify({ type: "ping" }));
+                      }
+                      return;
                     }
-                    return;
+                    if (wsMsg.success && wsMsg.data.type === "pong") {
+                      settleResolve(wsMsg.data);
+                      ws.close();
+                    }
+                  } catch (err) {
+                    settleReject(err);
                   }
-                  if (wsMsg.success && wsMsg.data.type === "pong") {
-                    settleResolve(wsMsg.data);
-                    ws.close();
-                  }
-                } catch (err) {
+                },
+                onerror: (err) => {
                   settleReject(err);
-                }
-              },
-              onerror: (err) => {
-                settleReject(err);
+                },
               },
             });
             channelRef = channel;
@@ -958,6 +1001,7 @@ async function waitForCapturedLog(
                 clientId: stableClientId,
                 clientType: "cli",
                 protocolVersion: 1,
+                auth: { kind: "device", ...deviceAuthOf(offerUrl) },
               }),
             );
           } catch (err) {
@@ -1006,6 +1050,7 @@ async function waitForCapturedLog(
         serverId,
         daemonPublicKeyB64,
         clientId: "cid_relay_protected_client",
+        deviceAuth: deviceAuthOf(offerUrl),
       });
       try {
         expect(client.channel.securityMode()).toBe("protected");
@@ -1139,6 +1184,7 @@ async function waitForCapturedLog(
         serverId,
         daemonPublicKeyB64,
         clientId: "cid_relay_protected_required",
+        deviceAuth: deviceAuthOf(offerUrl),
         minimumMode: offer.minimumSecurityMode,
       });
       try {
@@ -1372,31 +1418,34 @@ async function waitForCapturedLog(
           try {
             let pingSent = false;
             let channelRef: Awaited<ReturnType<typeof createClientChannel>> | null = null;
-            const channel = await createClientChannel(transport, daemonPublicKeyB64, {
-              onmessage: (data) => {
-                const payload = typeof data === "string" ? JSON.parse(data) : data;
-                const wsMsg = WSOutboundMessageSchema.safeParse(payload);
-                if (
-                  wsMsg.success &&
-                  wsMsg.data.type === "session" &&
-                  wsMsg.data.message.type === "status" &&
-                  wsMsg.data.message.payload?.status === "server_info"
-                ) {
-                  if (!pingSent && channelRef) {
-                    pingSent = true;
-                    void channelRef.send(JSON.stringify({ type: "ping" }));
+            const channel = await openClientSecureChannel(transport, {
+              daemonPublicKeyB64,
+              events: {
+                onmessage: (data) => {
+                  const payload = typeof data === "string" ? JSON.parse(data) : data;
+                  const wsMsg = WSOutboundMessageSchema.safeParse(payload);
+                  if (
+                    wsMsg.success &&
+                    wsMsg.data.type === "session" &&
+                    wsMsg.data.message.type === "status" &&
+                    wsMsg.data.message.payload?.status === "server_info"
+                  ) {
+                    if (!pingSent && channelRef) {
+                      pingSent = true;
+                      void channelRef.send(JSON.stringify({ type: "ping" }));
+                    }
+                    return;
                   }
-                  return;
-                }
-                if (wsMsg.success && wsMsg.data.type === "pong") {
+                  if (wsMsg.success && wsMsg.data.type === "pong") {
+                    clearTimeout(timeout);
+                    resolve(wsMsg.data);
+                    ws.close();
+                  }
+                },
+                onerror: (err) => {
                   clearTimeout(timeout);
-                  resolve(wsMsg.data);
-                  ws.close();
-                }
-              },
-              onerror: (err) => {
-                clearTimeout(timeout);
-                reject(err);
+                  reject(err);
+                },
               },
             });
             channelRef = channel;
@@ -1406,6 +1455,7 @@ async function waitForCapturedLog(
                 clientId: stableClientId,
                 clientType: "cli",
                 protocolVersion: 1,
+                auth: { kind: "device", ...deviceAuthOf(offerUrl) },
               }),
             );
           } catch (err) {
@@ -1499,6 +1549,7 @@ async function waitForCapturedLog(
                   clientId: "cid_relay_pipelined_hello",
                   clientType: "cli",
                   protocolVersion: 1,
+                  auth: { kind: "device", ...deviceAuthOf(offerUrl) },
                 }),
               ),
             ),
@@ -1525,19 +1576,7 @@ async function waitForCapturedLog(
             const parsed = WSOutboundMessageSchema.parse(
               parseEncryptedJson(sharedKey, data.toString()),
             );
-            if (
-              parsed.type === "session" &&
-              parsed.message.type === "status" &&
-              parsed.message.payload?.status === "server_info"
-            ) {
-              settleResolve({
-                type: parsed.type,
-                message: {
-                  type: parsed.message.type,
-                  payload: { status: parsed.message.payload.status },
-                },
-              });
-            }
+            settleResolve(parsed);
           } catch (error) {
             settleReject(error);
           }
@@ -1551,13 +1590,10 @@ async function waitForCapturedLog(
         });
       });
 
-      expect(received).toEqual({
-        type: "session",
-        message: {
-          type: "status",
-          payload: { status: "server_info" },
-        },
-      });
+      // The pipelined hello is read and answered. FULCRA(pairing): this old channel has no replay
+      // protection, so the daemon refuses it even with a claim. An old client reads the refusal as
+      // "incompatible_protocol".
+      expect(received).toMatchObject({ type: "hello.rejected" });
     } catch (err) {
       const tail = lines.slice(-50).join("");
       // eslint-disable-next-line no-console
@@ -1608,6 +1644,7 @@ async function waitForCapturedLog(
         clientType: "cli",
         connectTimeoutMs: 30_000,
         e2ee: { enabled: true, daemonPublicKeyB64 },
+        deviceAuth: deviceAuthOf(offerUrl),
         reconnect: { enabled: false },
       });
       await client.connect();
