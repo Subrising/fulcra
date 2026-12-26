@@ -291,24 +291,31 @@ test.describe("provider page from its URL", () => {
   });
 });
 
-test("restart recovery defaults off and persists opt-in and custom prompt", async ({ page }) => {
+const DEFAULT_RESUME_PROMPT =
+  "The daemon restarted while you were working. Check your working tree and receipts, then continue where you left off; do not repeat an external action unless you verified it did not happen.";
+
+// Fulcra: the host has this on by default, as 0.2.48 does (upstream: off).
+test("restart recovery defaults on and persists opt-out and custom prompt", async ({ page }) => {
   const serverId = getServerId();
   await gotoAppShell(page);
   await openSettings(page);
   await openSettingsHost(page, serverId);
   await openHostSection(page, serverId, "daemon");
+  await expectRestartRecoveryEnabled(page, true);
+  await setRestartRecoveryEnabled(page, false);
+  await page.reload();
   await expectRestartRecoveryEnabled(page, false);
   await setRestartRecoveryEnabled(page, true);
   await page.reload();
   await expectRestartRecoveryEnabled(page, true);
-  await expectRestartRecoveryPrompt(page, "Resume working.");
+  await expectRestartRecoveryPrompt(page, DEFAULT_RESUME_PROMPT);
   await editRestartRecoveryPrompt(page, "Continue the interrupted work.");
   await setRestartRecoveryEnabled(page, false);
   await page.reload();
   await expectRestartRecoveryEnabled(page, false);
   await setRestartRecoveryEnabled(page, true);
   await expectRestartRecoveryPrompt(page, "Continue the interrupted work.");
-  await editRestartRecoveryPrompt(page, "Resume working.");
+  await editRestartRecoveryPrompt(page, DEFAULT_RESUME_PROMPT);
 });
 
 test("sidebar Add host preserves its caller and stays closed after theme changes", async ({

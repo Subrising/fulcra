@@ -1606,8 +1606,9 @@ test("compact Changes keeps its actions compact and menu-only", async ({ page })
   }
   expect(actionsBox.width).toBe(48);
   expect(actionsBox.height).toBe(32);
-  expect(optionsBox.width).toBe(44);
-  expect(optionsBox.height).toBe(44);
+  // Fulcra: 48 is the smallest control (upstream 44).
+  expect(optionsBox.width).toBe(48);
+  expect(optionsBox.height).toBe(48);
   expect(glyphBox.width).toBe(20);
   expect(glyphBox.height).toBe(20);
 
