@@ -5,6 +5,7 @@ import { initializeEnvironmentProxy } from "./network/index.js";
 import { createPaseoDaemon, formatListenTarget } from "./bootstrap.js";
 import { loadConfig } from "./config.js";
 import { resolvePaseoHome } from "./paseo-home.js";
+import { findOtherHomeOwner, formatOtherHomeOwner } from "./home-owner-guard.js";
 import { createRootLogger } from "./logger.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
@@ -141,7 +142,19 @@ function applyCliFlagOverrides(config: ReturnType<typeof loadConfig>): void {
   }
 }
 
+/** One daemon per home: a worker whose home is locked by another live process does not start. */
+async function exitIfHomeHasOtherOwner(): Promise<void> {
+  const home = resolvePaseoHome();
+  const owner = await findOtherHomeOwner({ paseoHome: home, parentPid: process.ppid });
+  if (!owner) return;
+  const message = formatOtherHomeOwner(home, owner);
+  process.stderr.write(`${message}\n`);
+  writeWorkerLifecycleLog(home, message, { ownerPid: owner.pid, parentPid: process.ppid });
+  process.exit(1);
+}
+
 async function main() {
+  await exitIfHomeHasOtherOwner();
   const { paseoHome, logger, config } = bootstrapFromEnvironment();
   for (const variable of initializeEnvironmentProxy()) {
     writeWorkerLifecycleLog(paseoHome, "Ignoring invalid or unsupported HTTP proxy variable", {
