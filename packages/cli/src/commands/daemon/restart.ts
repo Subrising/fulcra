@@ -24,6 +24,7 @@ export function daemonRestartCommand(): Command {
       ),
     ),
   )
+    .allowExcessArguments(false)
     .option("--timeout <seconds>", "Replacement readiness deadline (default: 600)")
     .option(
       "--override-session-guard",

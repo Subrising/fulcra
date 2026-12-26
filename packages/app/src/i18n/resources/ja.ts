@@ -1,8 +1,10 @@
 import { usagePanelCopy } from "../usage-panel-copy";
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
+<<<<<<< HEAD
   plugins: {
     // Fulcra 0.2.9: English until translated; the old text gave the host-password route.
     commandCentreRelay: en.plugins.commandCentreRelay,
@@ -12,6 +14,79 @@ export const ja: TranslationResources = {
     unknownProject: "プロジェクト不明",
     reportsTo: "{{leader}} に報告",
     unknownAccessibility: "所属プロジェクトが不明です",
+=======
+  schedules: {
+    title: "スケジュール",
+    active: "有効",
+    ended: "終了",
+    empty: "有効なスケジュールはありません",
+    emptyHint: "指定した間隔でエージェントを実行できます。",
+    noEnded: "終了したスケジュールはありません",
+    loadFailed: "スケジュールを読み込めませんでした",
+    connecting: "接続中",
+    docs: "ドキュメントを見る",
+    new: "新規スケジュール",
+    edit: "スケジュールを編集",
+    editHeartbeat: "ハートビートを編集",
+    create: "スケジュールを作成",
+    save: "変更を保存",
+    name: "名前",
+    nameLabel: "スケジュール名",
+    optional: "任意",
+    prompt: "プロンプト",
+    promptHint: "毎回エージェントに実行してほしい内容を入力してください",
+    maxRuns: "最大実行回数",
+    unlimited: "無制限",
+    archive: "実行後にアーカイブ",
+    cadence: "実行間隔",
+    selectCadence: "実行間隔を選択",
+    cron: "cron 式",
+    custom: "カスタム cron",
+    minute: "毎分",
+    hour: "毎時",
+    hourAt: "毎時{{minute}}分",
+    dailyAtNine: "毎日 9:00",
+    weekdaysAtNine: "平日 9:00",
+    mondaysAtNine: "毎週月曜 9:00",
+    at: "{{day}} {{time}}（{{timezone}}）",
+    daily: "毎日",
+    weekdays: "平日",
+    weekends: "週末",
+    sunday: "毎週日曜",
+    monday: "毎週月曜",
+    tuesday: "毎週火曜",
+    wednesday: "毎週水曜",
+    thursday: "毎週木曜",
+    friday: "毎週金曜",
+    saturday: "毎週土曜",
+    selectHost: "ホストを選択",
+    selectProject: "プロジェクトを選択",
+    hostFirst: "先にホストを選択してください。",
+    searchProjects: "プロジェクトを検索...",
+    thinking: "思考レベル",
+    selectThinking: "思考レベルを選択",
+    mode: "モード",
+    selectMode: "モードを選択",
+    defaultMode: "既定のモード",
+    noModes: "このモデルで使用できるモードはありません。",
+    selectIsolation: "分離方法を選択",
+    target: "対象",
+    agentUnavailable: "エージェントを利用できません",
+    untitledAgent: "無題のエージェント",
+    noHosts: "ホストが見つかりません",
+    noProjects: "プロジェクトが見つかりません",
+    noThinking: "思考レベルが見つかりません",
+    noModeOptions: "モードが見つかりません",
+    noIsolation: "分離方法が見つかりません",
+    noCadences: "実行間隔が見つかりません",
+    retry: "再試行",
+    hostLoadFailed: "スケジュールを読み込めませんでした",
+  },
+  pluginCombobox: {
+    searching: "検索中…",
+    empty: "結果がありません",
+    failed: "検索に失敗しました: {{message}}",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
   },
   paneFind: {
     connectionFailure:
@@ -97,15 +172,41 @@ export const ja: TranslationResources = {
       close: "メニューを閉じる",
     },
     commandCenter: {
-      placeholder: "コマンド、ファイル、ワークスペース、エージェントを検索...",
+      placeholder: "ワークスペースとアクションを検索...",
       filePlaceholder: "ファイルを検索...",
+      modelPlaceholder: "モデルを検索...",
+      profilePlaceholder: "プロファイルを検索...",
+      themePlaceholder: "テーマを検索...",
+      workspacePlaceholder: "ワークスペースを検索...",
+      actionPlaceholder: "アクションを検索...",
       searchingFiles: "ファイルを検索中...",
+      searchingArchived: "アーカイブを検索中…",
+      clearSearch: "検索をクリア",
       noMatches: "一致なし",
       actions: "アクション",
+      agent: "エージェント",
       files: "ファイル",
       workspaces: "ワークスペース",
-      agents: "エージェント",
+      recentWorkspaces: "最近のワークスペース",
+      archivedWorkspaces: "アーカイブ済みのワークスペース",
+      moreArchivedAgents: "その他のアーカイブ済みエージェント",
+      moreArchivedWorkspaces: "その他のアーカイブ済みワークスペース",
+      recentlyArchived: "最近アーカイブ済み",
+      showAllArchived: "アーカイブ済みをすべて表示",
+      showAllArchivedAgents: "アーカイブ済みエージェントをすべて表示",
+      archivedPlaceholder: "アーカイブを検索...",
+      noArchivedWorkspaces: "アーカイブ済みのワークスペースはありません",
+      tabs: {
+        all: "すべて",
+        workspaces: "ワークスペース",
+        archived: "アーカイブ済み",
+        actions: "アクション",
+      },
       newAgent: "新しいエージェント",
+      searchFiles: "ファイルを検索",
+      switchModel: "モデルを切り替え",
+      applyProfile: "プロファイルを適用",
+      changeTheme: "テーマを変更",
       open: "{{name}}を開く",
       openInSidePane: "{{name}}をサイドパネルで開く",
       openInFocusedPane: "{{name}}をフォーカス中のペインで開く",
@@ -113,8 +214,12 @@ export const ja: TranslationResources = {
       home: "ホーム",
       groupByProject: "プロジェクトでグループ化",
       groupByStatus: "ステータスでグループ化",
+      copyBrowserHostName: "ブラウザホスト名をコピー",
+      profileGroupLabel: "プロファイル",
+      profileSearchKeywords: "プロファイル プロファイルを適用 エージェントプロファイル プリセット",
       modelGroupLabel: "モデル",
       modelSearchKeywords: "モデルを切り替え モデルを変更 モデルを設定 モデルを選択",
+      themeSearchKeywords: "テーマ テーマを変更 テーマを切り替え 外観 カラー",
       thinkingGroupLabel: "思考",
       thinkingSearchKeywords: "推論 思考レベル 考える",
       modeGroupLabel: "モード",
@@ -168,6 +273,26 @@ export const ja: TranslationResources = {
       dictation: "音声入力",
       interruptBeforeVoice: "音声モードを開始する前にエージェントを中断してください",
     },
+    queue: {
+      title: "キュー内のメッセージ",
+      edit: "キュー内のメッセージを編集",
+      sendNow: "キュー内のメッセージを今すぐ送信",
+      cancel: "キュー内のメッセージを取り消す",
+      paused: "メッセージを送信するまでキューは一時停止します",
+      sentBy: "{{title}} から送信",
+      agentFinished: "{{title}} が完了",
+      agentErrored: "{{title}} でエラー",
+      agentNeedsPermission: "{{title}} に許可が必要",
+      agentClosed: "{{title}} が終了",
+      changeRequestUpdate: "PR の更新",
+      changeRequestUpdate_mr: "MR の更新",
+      switchesTo: "{{provider}} に切り替え",
+      attachmentCount_one: "添付 {{count}} 件",
+      attachmentCount_other: "添付 {{count}} 件",
+      alreadySending: "メッセージはすでに送信中です",
+      loadFailed: "キューを読み込めませんでした",
+      retry: "再試行",
+    },
     attachments: {
       addImage: "画像を追加",
       choosePhoto: "写真を選択",
@@ -176,11 +301,11 @@ export const ja: TranslationResources = {
       addFile: "ファイルをアップロード",
       addIssueOrPr: "イシューまたはPRを追加",
       addIssueOrPr_mr: "イシューまたはMRを追加",
+      attachPluginSource: "{{source}}を添付",
       dropImagesHere: "ここに画像をドロップ",
       dropFilesHere: "ここにファイルをドロップ",
-      editQueuedMessage: "キューに入れたメッセージを編集",
-      sendQueuedMessageNow: "キューに入れたメッセージを今すぐ送信",
       openImage: "画像添付ファイルを開く",
+      removeAttachment: "添付を削除",
       removeImage: "画像添付ファイルを削除",
       removeFile: "ファイル添付ファイルを削除",
       openGithub: "{{kind}} {{number}}を開く",
@@ -190,10 +315,19 @@ export const ja: TranslationResources = {
       removeBrowserElement: "ブラウザ要素の添付ファイルを削除",
       openReview: "レビュー添付ファイルを開く",
       removeReview: "レビュー添付ファイルを削除",
+      kindImage_one: "画像 {{count}} 件",
+      kindImage_other: "画像 {{count}} 件",
+      untitledImage: "画像",
     },
     errors: {
+<<<<<<< HEAD
       confirmationPending: "メッセージの確認待ちです。再接続して配信を確認してください。",
+=======
+      removePluginCommandAttachments: "/{{command}} を実行するには添付ファイルを削除してください。",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
       failedToSend: "メッセージの送信に失敗しました",
+      sendConnectionLost:
+        "接続が切断されました。Paseo はメッセージが送信されたことを確認できませんでした。",
       failedToCreateAgent: "エージェントの作成に失敗しました",
       noHostSelected: "ホストが選択されていません",
       initialPromptRequired: "初期プロンプトが必要です",
@@ -203,6 +337,10 @@ export const ja: TranslationResources = {
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
+    },
+    providerSwitch: {
+      switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
+      switchingAfterTurn: "このターン終了後に {{provider}} に切り替えます",
     },
     clientCommands: {
       archiveAgent: "現在のエージェントをアーカイブ",
@@ -243,6 +381,9 @@ export const ja: TranslationResources = {
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
     },
+    sheet: {
+      title: "エージェント設定",
+    },
     hints: {
       thinking: "思考モード",
       model: "モデルを変更",
@@ -274,8 +415,10 @@ export const ja: TranslationResources = {
     states: {
       notFound: "エージェントが見つかりません",
       failedToLoad: "エージェントの読み込みに失敗しました",
-      reconnecting: "ホストに再接続中",
+      reconnecting: "再接続中",
       updating: "メッセージを更新中",
+      loadingAgent: "エージェントを読み込み中",
+      loadingHistory: "エージェントの履歴を読み込み中",
       timelineSyncFailed: "エージェントの履歴を更新できませんでした。",
       timelineSyncRetrying: "再試行しています…",
       archivingTitle: "エージェントをアーカイブ中...",
@@ -298,8 +441,10 @@ export const ja: TranslationResources = {
     archived: {
       callout: "このエージェントはアーカイブされています",
       unarchive: "アーカイブ解除",
+      unarchiving: "アーカイブ解除中...",
     },
   },
+<<<<<<< HEAD
   sessions: {
     title: "履歴",
     empty: "セッションがまだありません",
@@ -312,33 +457,19 @@ export const ja: TranslationResources = {
       loadMore: "さらに読み込む",
       clearSearch: "検索をクリア",
     },
+=======
+  archivedAgents: {
+    title: "アーカイブ済みのエージェント",
+    empty: "アーカイブ済みのエージェントはありません",
+    showAll: "すべて表示",
+    loading: "読み込み中...",
+    loadFailed: "アーカイブ済みのエージェントを読み込めませんでした: {{message}}",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
   },
   agentList: {
     fallbackTitle: "新しいセッション",
-    dateSections: {
-      recent: "最近",
-      today: "今日",
-      yesterday: "昨日",
-      thisWeek: "今週",
-      thisMonth: "今月",
-      older: "以前",
-    },
-    status: {
-      initializing: "起動中",
-      idle: "アイドル",
-      running: "実行中",
-      error: "エラー",
-      closed: "クローズ",
-    },
     badges: {
       archived: "アーカイブ済み",
-      pending: "{{count}}件保留中",
-      attention: "注意",
-    },
-    archiveSheet: {
-      hostOffline: "ホストオフライン",
-      runningAgent: "このエージェントはまだ実行中です。アーカイブするとエージェントが停止します。",
-      archive: "アーカイブ",
     },
   },
   message: {
@@ -352,10 +483,12 @@ export const ja: TranslationResources = {
       viewDiagram: "図を表示",
     },
     actions: {
+      copyQuote: "引用をコピー",
       copyCode: "コードをコピー",
       copyTurn: "ターンをコピー",
       copyMessage: "メッセージをコピー",
       forkMenu: "メッセージをフォーク",
+      turnStats: "ターンの統計",
       forkInNewTab: "新しいタブにフォーク",
       forkInNewWorkspace: "新しいワークスペースにフォーク",
       forkUnavailable: "これを使用するにはホストを更新してください。",
@@ -385,6 +518,11 @@ export const ja: TranslationResources = {
       details: "詳細",
     },
     dictation: {
+      insecureContext: "マイクを使用するには、HTTPS または localhost で Paseo を開いてください。",
+      unsupported: "このブラウザーでは音声入力を利用できません。",
+      noMicrophone: "マイクを接続して、もう一度お試しください。",
+      permissionDenied: "マイクへのアクセスを許可して、もう一度お試しください。",
+      startFailed: "音声入力を開始できませんでした。もう一度お試しください。",
       paused: "マイクが中断されました。再開を待っています…",
       start: "音声入力を開始",
       cancel: "音声入力をキャンセル",
@@ -401,6 +539,36 @@ export const ja: TranslationResources = {
       answerPlaceholder: "回答を入力...",
       otherPlaceholder: "その他...",
     },
+    waitingOnAgents: "エージェントを待機中",
+    agentHeartbeats: {
+      title: "ハートビート",
+      pillOne: "ハートビート 1 件",
+      pillMany: "ハートビート {{count}} 件",
+      next: "次回 {{time}}",
+      paused: "一時停止中",
+      runNow: "今すぐ実行",
+      pause: "一時停止",
+      resume: "再開",
+      manage: "ハートビートを管理",
+    },
+    backgroundWork: {
+      pillOne: "バックグラウンドタスク1件",
+      pillMany: "バックグラウンドタスク{{count}}件",
+      notRunning: "実行は終了しました",
+      dismiss: "閉じる",
+      stop: "停止",
+      stopping: "停止中…",
+      stopError: "停止を確認できませんでした。",
+      label: "バックグラウンド",
+      title: "バックグラウンド作業",
+      waiting: "作業の詳細を待っています",
+      error: "バックグラウンド作業を読み込めませんでした",
+      retry: "再試行",
+      running: "バックグラウンド作業を実行中",
+      shell: "シェル",
+      monitor: "監視",
+      other: "その他の作業",
+    },
     todo: {
       title: "タスク",
       empty: "タスクがまだありません。",
@@ -414,6 +582,13 @@ export const ja: TranslationResources = {
     },
     turnFooter: {
       workedFor: "作業時間 {{duration}}",
+    },
+    providerSwitch: {
+      switched: "{{from}} から {{to}} に切り替えました",
+      contextSummary: "{{count}} 件を引き継ぎました ({{chars}} / {{budget}} 文字)",
+      trimmed: "省略: {{reasons}}",
+      reasonTailWindow: "ウィンドウ外の古い履歴",
+      reasonCharBudget: "文字数上限",
     },
     compaction: {
       loading: "コンテキストを圧縮中...",
@@ -468,20 +643,14 @@ export const ja: TranslationResources = {
       hostOffline: "{{hostName}}はオフラインです",
       cannotReachHost: "{{hostName}}に到達できません",
       hostStatus: "ホストの状態: {{status}}",
-      needsHostUpgrade: "このワークスペースを復元するにはホストを更新してください",
+      needsHostUpgrade: "このワークスペースのアーカイブを解除するにはホストを更新してください",
       manageHost: "ホストを管理",
       recovery: {
-        archivedTitle: "ワークスペースはアーカイブ済みです",
-        restoreDescription:
-          "{{workspaceName}} を復元してエージェントに戻ります。worktree ではブランチ {{branch}} を使用します。",
-        restoreWithoutBranchDescription:
-          "{{workspaceName}} を復元してエージェントに戻ります。保存されたベース、またはリポジトリのデフォルトブランチから新しいブランチを作成します。",
-        unarchiveDescription:
-          "{{workspaceName}} はアーカイブされています。再度開くにはアーカイブを解除してください。",
-        restoreAction: "復元",
+        archived: "アーカイブ済み",
+        archivedAgo: "アーカイブ: {{time}}",
+        branch: "ブランチ",
         unarchiveAction: "アーカイブを解除",
-        restoringTitle: "ワークスペースを復元中",
-        restoringAction: "復元中...",
+        unarchivingAction: "アーカイブを解除中...",
         unavailableTitle: "ワークスペースを利用できません",
         checkFailedTitle: "ワークスペースを確認できませんでした",
       },
@@ -492,7 +661,22 @@ export const ja: TranslationResources = {
       copyBranchName: "ブランチ名をコピー",
       copied: "コピーしました",
     },
+    linkActions: {
+      openInPaseo: "Paseo で開く",
+      openInDefaultBrowser: "既定のブラウザで開く",
+      openInExternalApp: "外部アプリで開く",
+      copyLink: "リンクをコピー",
+      linkCopiedLabel: "リンク",
+      openFailed: "リンクを開けませんでした",
+    },
     fileActions: {
+      revealInFiles: "ファイル一覧で表示",
+      openInDefaultApp: "既定のアプリで開く",
+      pathCopiedLabel: "パス",
+      relativePathCopiedLabel: "相対パス",
+      openInDefaultAppFailed: "既定のアプリでファイルを開けませんでした",
+      outsideWorkspace: "このファイルはワークスペースの外にあります",
+      notFoundInFiles: "ファイル一覧にファイルが見つかりません",
       openFile: "ファイルを開く",
       openIn: "{{target}}で開く",
       openToSide: "横に開く",
@@ -525,6 +709,12 @@ export const ja: TranslationResources = {
       },
     },
     fileExplorer: {
+      filter: {
+        placeholder: "ファイルを検索",
+        clear: "検索をクリア",
+        loading: "ファイルを検索中...",
+        empty: "一致するファイルはありません",
+      },
       sort: {
         name: "名前",
         modified: "更新日時",
@@ -604,6 +794,21 @@ export const ja: TranslationResources = {
         subtitle: "組み込みブラウザを使用するには、このワークスペースをElectronで開いてください。",
       },
       session: "ブラウザセッション{{browserId}}",
+      profiles: {
+        default: "デフォルト",
+        label: "ブラウザープロファイル: {{profile}}",
+        newProfile: "新しいプロファイル",
+        createProfile: "プロファイルを作成",
+        namePlaceholder: "プロファイル名",
+        creating: "作成中...",
+        create: "作成",
+        duplicateName: "この名前のプロファイルはすでに存在します。",
+        reservedName: "この名前は予約されています。別の名前を選んでください。",
+        invalidName: "80文字以内の名前を入力してください。",
+        notFound: "このプロファイルはもう存在しません。",
+        saveFailed: "プロファイルを保存できませんでした。もう一度お試しください。",
+        attachFailed: "このタブを該当のブラウザープロファイルで開けませんでした。",
+      },
       controls: {
         back: "戻る",
         forward: "進む",
@@ -635,6 +840,22 @@ export const ja: TranslationResources = {
         failedToLoad: "ページの読み込みに失敗しました",
         invalidUrl: "無効なブラウザURL",
         unsupportedProtocol: "サポートされていないブラウザURLをブロック: {{protocol}}",
+      },
+      routing: {
+        tooltipHost: "{{hostName}} 経由で閲覧中。クリックしてローカルで閲覧。",
+        tooltipLocal: "ローカルで閲覧中。クリックして {{hostName}} 経由で閲覧。",
+        switchToLocal: "ブラウザルーティングを {{hostName}} からローカルに切り替え",
+        switchToHost: "ブラウザルーティングをローカルから {{hostName}} に切り替え",
+      },
+      proxy: {
+        connecting: "{{hostName}} に接続中...",
+        reconnecting: "{{hostName}} に再接続中...",
+        updateTitle: "このホスト経由で閲覧するには {{hostName}} を更新してください",
+        updateDescription: "このホストはまだブラウザプロキシに対応していません。",
+        offlineTitle: "{{hostName}} はオフラインです",
+        offlineDescription: "ホストの再接続を待つか、ローカルで閲覧してください。",
+        errorTitle: "ブラウザプロキシに接続できませんでした",
+        browseLocally: "ローカルで閲覧",
       },
     },
     terminal: {
@@ -694,6 +915,7 @@ export const ja: TranslationResources = {
         preparingTerminal: "ターミナルタブを準備中",
         preparingTerminalTooltip: "ターミナルを準備中...",
         newBrowser: "新しいブラウザ",
+        reopenClosedTab: "閉じたタブを開く",
         maximizePane: "ペインを最大化",
         restorePane: "ペインを元に戻す",
         closePane: "ペインを閉じる",
@@ -718,13 +940,17 @@ export const ja: TranslationResources = {
         agentIdCopiedLabel: "エージェントID",
         terminalIdCopiedLabel: "ターミナルID",
         resumeCommandCopiedLabel: "再開コマンド",
-        filePathCopiedLabel: "ファイルパス",
         resumeIdUnavailable: "再開IDが利用できません",
         resumeCommandUnavailable: "再開コマンドが利用できません",
         reloadingAgent: "エージェントを再読み込み中...",
         reloadedAgent: "エージェントを再読み込みしました",
+        reloadedAgentHistoryDiverged:
+          "エージェントを再読み込みしましたが、プロバイダーの履歴がこのチャットと一致しないため同期しませんでした",
         failedToReloadAgent: "エージェントの再読み込みに失敗しました",
         failedToCloseAgent: "エージェントを閉じられませんでした",
+        agentArchived: "エージェントをアーカイブしました",
+        agentsArchivedCount: "{{count}}件のエージェントをアーカイブしました",
+        undoArchive: "元に戻す",
       },
       confirmations: {
         unsavedTitle: "未保存の変更",
@@ -780,7 +1006,6 @@ export const ja: TranslationResources = {
     scripts: {
       title: "スクリプト",
       actions: {
-        chooseUrl: "URLを選択",
         copyUrl: "URLをコピー",
         openService: "サービスを表示",
         restart: "再起動",
@@ -796,13 +1021,24 @@ export const ja: TranslationResources = {
         stopScript: "{{scriptName}}を停止",
         restartScript: "{{scriptName}}を再起動",
         copyUrl: "{{scriptName}}のURLをコピー",
-        chooseUrl: "{{scriptName}}のURLを選択",
+        openTunnelUrl: "{{scriptName}}のトンネルURLを開く",
+        copyTunnelUrl: "{{scriptName}}のトンネルURLをコピー",
+        stopTunnel: "{{scriptName}}のトンネルを停止",
+        tunnel: "{{scriptName}}のトンネル",
         script: "{{scriptName}}スクリプト",
       },
-      routes: {
-        public: "リバースプロキシ",
-        paseo: "Memorable",
-        direct: "直接接続",
+      tunnel: {
+        title: "トンネル",
+        connecting: "接続中...",
+        reconnecting: "再接続中...",
+        ephemeralNote: "一時URL",
+        openUrl: "トンネルURLを開く",
+        copyUrl: "トンネルURLをコピー",
+        stop: "トンネルを停止",
+        providersLoadFailed: "トンネルプロバイダーの読み込みに失敗しました。",
+        openFailed: "{{scriptName}}のトンネル開始に失敗しました",
+        stopFailed: "{{scriptName}}のトンネル停止に失敗しました",
+        errorFallback: "トンネルエラーが発生しました。",
       },
       states: {
         exitCode: "終了コード: {{code}}",
@@ -897,6 +1133,8 @@ export const ja: TranslationResources = {
             "このブランチはまだリモートに接続されていないため、プッシュはここでは利用できません",
           pushBehind: "取り込む必要がある新しい変更があるため、まだプッシュは利用できません",
           pushNothing: "プッシュする変更がないため、プッシュは利用できません",
+          pushUpstreamGone:
+            "このブランチが追跡しているブランチが存在しないため、プッシュは利用できません",
           pullAndPushNoRemote:
             "このブランチはまだリモートに接続されていないため、プル＆プッシュはここでは利用できません",
           pullAndPushDirty:
@@ -947,6 +1185,8 @@ export const ja: TranslationResources = {
         },
         archiveWarning: {
           title: '"{{workspaceName}}"をアーカイブしますか？',
+          bulkTitle: "{{count}}件のワークスペースをアーカイブしますか？",
+          bulkWorkspaceReason: "{{workspaceName}}：{{reason}}",
           confirm: "アーカイブ",
           cancel: "キャンセル",
           uncommittedChanges: "未コミットの変更",
@@ -957,9 +1197,23 @@ export const ja: TranslationResources = {
           deletedLines: "{{count}}行削除",
           unpushedCommit: "{{count}}件の未プッシュコミット",
           unpushedCommits: "{{count}}件の未プッシュコミット",
+          runningAgent:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          runningAgents:
+            "実行中のエージェント{{count}}件が停止されます（取り消しても停止したターンは再開されません）",
+          uncommittedFileDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          uncommittedFilesDeleted: "未コミットのファイル{{count}}件が完全に削除されます",
+          reasonWithDiffStat: "{{reason}}（{{diffStat}}）",
+          folderItemDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
+          folderItemsDeleted: "フォルダ内の{{count}}項目が完全に削除されます",
+          checkFailed: "このワークスペースを確認できませんでした: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
+        baseBranch: {
+          title: "ベースブランチ",
+        },
         openChangesTab: "変更タブを開く",
         openDiffTab: "差分タブを開く",
         closeChangesTab: "変更タブを閉じる",
@@ -1181,6 +1435,8 @@ export const ja: TranslationResources = {
     title: "新着情報",
     installed: "インストール済み",
     showMore: "もっと見る",
+    showAllChanges: "すべての変更を表示",
+    hideAllChanges: "すべての変更を非表示",
     openWebsite: "変更履歴をすべて表示",
     error: {
       title: "変更履歴を読み込めません",
@@ -1413,12 +1669,23 @@ export const ja: TranslationResources = {
     },
   },
   sidebar: {
+    view: {
+      failed: "サイドバーのビューを読み込めませんでした。",
+      useDefault: "デフォルトのビューを使用",
+      readFailed: "サイドバーのビュー設定を読み込めませんでした。",
+      agentUnavailable: "このエージェントは利用できなくなりました",
+      terminalUnavailable: "このターミナルは利用できなくなりました",
+      projectUnavailable: "このプロジェクトは利用できなくなりました",
+    },
     statusGroupAccessibility: "{{label}} グループ",
+    heartbeatCount_one: "ハートビート {{count}} 件",
+    heartbeatCount_other: "ハートビート {{count}} 件",
     statusBucket: {
       needsInput: "入力待ち",
       failed: "失敗",
       readyToReview: "レビュー待ち",
       working: "実行中",
+      waiting: "待機中",
       done: "完了",
     },
     display: {
@@ -1430,12 +1697,15 @@ export const ja: TranslationResources = {
         created: "作成日時",
         manual: "手動",
         lastPrompt: "最後のプロンプト",
+        status: "ステータス",
+        statusChange: "ステータス変更",
         updateHost: "ワークスペースを並べ替えるにはホストを更新してください",
       },
       grouping: {
         label: "グループ化",
         project: "プロジェクト",
         status: "ステータス",
+        none: "なし",
         labels: "ラベル",
       },
       titleSource: {
@@ -1452,6 +1722,8 @@ export const ja: TranslationResources = {
         checks: "チェック",
         services: "サービス",
         labels: "ラベル",
+        waitingCount: "待機数",
+        heartbeats: "ハートビート",
         diff: "差分統計",
         timestamp: "最終アクティビティ",
       },
@@ -1471,12 +1743,26 @@ export const ja: TranslationResources = {
     },
     filterEmpty: {
       title: "一致するワークスペースがありません",
-      description:
-        "ワークスペースを表示するにはサイドバーのフィルターを変更またはクリアしてください。",
       clear: "フィルターをクリア",
+    },
+    archived: {
+      title: "アーカイブ済み",
+      unarchive: "アーカイブを解除",
+      unarchiving: "アーカイブを解除中",
+      showAll: "すべて表示",
     },
     pinned: {
       title: "固定済み",
+    },
+    noProject: {
+      title: "プロジェクトなし",
+      createWorkspace: "プロジェクトなしで新しいワークスペースを作成",
+    },
+    plugins: {
+      title: "プラグイン",
+    },
+    workspaces: {
+      title: "ワークスペース",
     },
     host: {
       noHost: "ホストなし",
@@ -1489,6 +1775,8 @@ export const ja: TranslationResources = {
       hosts: "ホスト",
       settings: "設定",
       closeSidebar: "サイドバーを閉じる",
+      more: "その他",
+      moreActions: "その他のアクション",
     },
     footer: {
       usage: "使用状況",
@@ -1505,7 +1793,6 @@ export const ja: TranslationResources = {
       appName: "Fulcra",
     },
     sections: {
-      sessions: "履歴",
       search: "検索",
       schedules: "スケジュール",
       insights: "インサイト",
@@ -1531,7 +1818,24 @@ export const ja: TranslationResources = {
       confirmations: {
         removeTitle: "プロジェクトを削除しますか？",
         removeMessage:
-          '"{{projectName}}"をサイドバーから削除しますか？\n\nディスク上のファイルは変更されません。',
+          '"{{projectName}}"を削除しますか？\n\nプロジェクトが Paseo から削除されます。ディスク上のファイルは変更されません。',
+        removeMessageWithWorkspaces:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じます。ディスク上のファイルは変更されません。',
+        removeMessageWithRunningAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、{{runningAgents}}を停止します（{{agents}}をアーカイブし、ターミナルを閉じます）。ディスク上のファイルは変更されません。',
+        removeMessageDisposingWorktrees:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}をアーカイブし、ターミナルを閉じ、Paseo の worktree を削除します。プロジェクトフォルダは変更されません。',
+        removeMessageDisposingWorktreesWithAgents:
+          '"{{projectName}}"を削除しますか？\n\n{{workspaces}}と{{agents}}をアーカイブし、ターミナルを閉じ、Paseo の worktree を削除します。プロジェクトフォルダは変更されません。',
+        removeMessageWithWarnings: '"{{projectName}}"を削除しますか？\n\n{{warnings}}',
+        workspaceCount_one: "{{count}}件のワークスペース",
+        workspaceCount_other: "{{count}}件のワークスペース",
+        agentCount_one: "{{count}}件のエージェント",
+        agentCount_other: "{{count}}件のエージェント",
+        runningAgentCount_one: "実行中のエージェント{{count}}件",
+        runningAgentCount_other: "実行中のエージェント{{count}}件",
         removeConfirm: "削除",
         cancel: "キャンセル",
       },
@@ -1542,7 +1846,8 @@ export const ja: TranslationResources = {
       },
       empty: {
         title: "プロジェクトがまだありません",
-        description: "始めるにはプロジェクトを追加してください",
+        addProjectDescription: "フォルダまたはリポジトリを開く",
+        importSessionDescription: "過去のエージェントセッションを続行",
       },
     },
     workspace: {
@@ -1563,6 +1868,7 @@ export const ja: TranslationResources = {
         menu: "ワークスペースアクション",
         newWorkspace: "新しいワークスペース",
         showMore: "さらに表示",
+        showMoreCount: "さらに {{count}} 件表示",
         showLess: "表示を減らす",
         createWorkspaceFor: "{{projectName}}の新しいワークスペースを作成",
         copyPath: "パスをコピー",
@@ -1570,8 +1876,11 @@ export const ja: TranslationResources = {
         rename: "ワークスペースの名前を変更",
         pin: "上部に固定",
         unpin: "固定解除",
+        select: "選択",
         archive: "アーカイブ",
         archiveWorkspace: "ワークスペースをアーカイブ",
+        markAsRead: "既読にする",
+        markAsUnread: "未読にする",
         hideFromSidebar: "サイドバーから非表示",
         archiving: "アーカイブ中...",
         hiding: "非表示にしています...",
@@ -1588,6 +1897,10 @@ export const ja: TranslationResources = {
         submit: "名前を変更",
         invalidBranchName: "無効なブランチ名",
       },
+      selection: {
+        count: "{{count}}件選択中",
+        exit: "選択を終了",
+      },
       toasts: {
         workspacePathUnavailable: "ワークスペースパスが利用できません",
         pathCopied: "パスをコピーしました",
@@ -1595,6 +1908,13 @@ export const ja: TranslationResources = {
         hostDisconnected: "ホストが接続されていません",
         hideFailed: "ワークスペースの非表示に失敗しました",
         archiveFailed: "ワークスペースのアーカイブに失敗しました",
+        archiveMultipleFailed: "{{count}}件のワークスペースのアーカイブに失敗しました",
+        archived: "ワークスペースをアーカイブしました",
+        archivedCount: "{{count}}件のワークスペースをアーカイブしました",
+        undoArchive: "元に戻す",
+        undoArchiveFailed: "アーカイブを元に戻せませんでした",
+        archivedDirectoryLeftBehind:
+          "ワークスペースをアーカイブしました。フォルダーはディスクに残っています: {{path}}",
       },
     },
   },
@@ -1602,8 +1922,9 @@ export const ja: TranslationResources = {
     title: "新しいワークスペース",
     create: "作成",
     isolation: {
-      local: "ローカル",
+      local: "プロジェクトディレクトリ",
       worktree: "新しいワークツリー",
+      existing: "既存のワークツリー",
       label: "分離方法",
     },
     fields: {
@@ -1611,6 +1932,7 @@ export const ja: TranslationResources = {
       branch: "ブランチ",
       baseNotApplicable: "該当なし",
       host: "ホスト",
+      noProject: "プロジェクトなし",
     },
     titlePlaceholder: "タイトル（任意）",
     errors: {
@@ -1618,12 +1940,19 @@ export const ja: TranslationResources = {
       createWorktreeFailed: "ワークツリーの作成に失敗しました",
       composerStateRequired: "コンポーザーの状態が必要です",
       selectModel: "モデルを選択してください",
+      branchInProjectDirectory:
+        "{{branch}} はプロジェクトディレクトリでチェックアウト済みです。そこで作業するにはプロジェクトディレクトリを選ぶか、そこから新しいブランチを作成してください。",
+      branchInWorktree:
+        "{{branch}} は {{path}} でチェックアウト済みです。既存のワークツリーでそのワークツリーを選ぶか、そこから新しいブランチを作成してください。",
+      noProjectUnsupported:
+        "プロジェクトなしでワークスペースを始めるには、ホストを更新してください。",
     },
     tooltips: {
       project: "Choose the project",
       host: "Choose the host",
       isolation: "Choose the isolation level",
       startingRef: "開始点を選択",
+      worktree: "作業するワークツリーを選択",
       launch: "Choose what to launch",
     },
     refPicker: {
@@ -1631,8 +1960,31 @@ export const ja: TranslationResources = {
       intoBase: "{{baseRef}}に",
       searching: "検索中...",
       noMatchingRefs: "一致するRefがありません。",
-      searchPlaceholder: "ブランチとPRを検索",
+      searchBranches: "ブランチを検索",
+      searchPullRequests: "プルリクエストを検索",
+      searchPullRequests_mr: "MRを検索",
+      branches: "ブランチ",
+      pullRequests: "プルリクエスト",
+      pullRequests_mr: "マージリクエスト",
+      pullRequestsShort: "PR",
+      pullRequestsShort_mr: "MR",
+      branchOff: "新しいブランチ",
+      checkout: "チェックアウト",
+      branchOffHint: "ここから新しいブランチを作成します",
+      checkoutHint: "直接作業します",
+      base: "ベース",
+      from: "起点",
+      branch: "ブランチ",
+      pullRequest: "プルリクエスト",
+      pullRequest_mr: "マージリクエスト",
+      inProjectDirectory: "プロジェクトディレクトリ内",
+      inWorktree: "ワークツリー内",
       title: "開始点",
+    },
+    worktreePicker: {
+      title: "ワークツリー",
+      searchPlaceholder: "ワークツリーを検索",
+      empty: "一致するワークツリーがありません。",
     },
     launch: {
       title: "What to launch",
@@ -1710,6 +2062,8 @@ export const ja: TranslationResources = {
       status: {
         checking: "アプリの更新を確認中...",
         installing: "アプリの更新をインストール中...",
+        downloadingVersionProgress: "{{version}} をダウンロード中... {{percent}}%",
+        downloadingProgress: "アプリの更新をダウンロード中... {{percent}}%",
         upToDate: "アプリは最新です。",
         upToDateWithLastChecked: "最新の状態です。最終確認: {{time}}。",
         pending: "更新の準備ができたらお知らせします。",
@@ -1717,6 +2071,15 @@ export const ja: TranslationResources = {
         pendingWithVersion: "更新が見つかりました: {{version}}。ダウンロード中...",
         pendingWithVersionAndLastChecked:
           "更新が見つかりました: {{version}}。ダウンロード中... 最終確認: {{time}}。",
+        pendingWithVersionProgress:
+          "更新が見つかりました: {{version}}。ダウンロード中... {{percent}}%",
+        pendingWithVersionProgressAndLastChecked:
+          "更新が見つかりました: {{version}}。ダウンロード中... {{percent}}% 最終確認: {{time}}。",
+        downloadAvailableWithVersion: "利用可能な更新: {{version}}",
+        downloadAvailableWithVersionAndLastChecked:
+          "利用可能な更新: {{version}}。最終確認: {{time}}。",
+        downloadAvailable: "アプリの更新が利用可能です。",
+        downloadAvailableWithLastChecked: "アプリの更新が利用可能です。最終確認: {{time}}。",
         availableWithVersion: "更新の準備ができました: {{version}}",
         availableWithVersionAndLastChecked:
           "更新の準備ができました: {{version}}。最終確認: {{time}}。",
@@ -1728,14 +2091,21 @@ export const ja: TranslationResources = {
       },
       installError: "デスクトップアプリの更新をインストールできません。",
       callout: {
+        downloadingTitle: "更新をダウンロード中",
         installingTitle: "更新をインストール中",
         failedTitle: "更新に失敗しました",
         availableTitle: "更新が利用可能",
         genericError: "問題が発生しました。",
         whatsNew: "新機能",
+        downloadingAction: "ダウンロード中...",
         installingAction: "インストール中...",
+        downloadAndRestart: "ダウンロード",
         installAndRestart: "インストールして再起動",
+        downloadingVersionDescription: "{{version}} をダウンロード中... {{percent}}%",
+        downloadingDescription: "更新をダウンロード中... {{percent}}%",
         installingDescription: "インストールして再起動中...",
+        versionAvailable: "{{version}} をダウンロードできます。",
+        newVersionAvailable: "新しいバージョンをダウンロードできます。",
         versionReady: "{{version}}のインストール準備ができました。",
         newVersionReady: "新しいバージョンのインストール準備ができました。",
         restartWarning:
@@ -1800,7 +2170,14 @@ export const ja: TranslationResources = {
     integrations: {
       cli: {
         statusFailed: "CLIのインストール状態を確認できません。",
+<<<<<<< HEAD
         installFailed: "Fulcra CLIをインストールできません。",
+=======
+        installFailed: "Paseo CLIをインストールできません。",
+        uninstallFailed: "Paseo CLI をアンインストールできません。",
+        keptForeign:
+          "Paseoがインストールしていないpaseoコマンドは残しました。アンインストールするには手動で削除してください。",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
       },
     },
   },
@@ -1819,26 +2196,6 @@ export const ja: TranslationResources = {
       loadFailed: "デーモンログの読み込みに失敗しました: {{message}}",
     },
   },
-  openProject: {
-    tiles: {
-      addProject: {
-        title: "プロジェクトを追加",
-        description: "マシン上のフォルダを開く",
-      },
-      importSession: {
-        title: "セッションをインポート",
-        description: "最近の外部CLIセッションを取り込む",
-      },
-      setupProviders: {
-        title: "プロバイダーをセットアップ",
-        description: "Claude Code、Codexなどを設定",
-      },
-      pairDevice: {
-        title: "デバイスをペアリング",
-        description: "このデーモンにスマートフォンを接続",
-      },
-    },
-  },
   projectPicker: {
     placeholder: "入力して検索...",
     browse: "参照…",
@@ -1852,6 +2209,7 @@ export const ja: TranslationResources = {
     openPath: "パスを開く",
   },
   branchSwitcher: {
+    failedToLoad: "ブランチを読み込めませんでした。選択画面を開き直してお試しください。",
     triggerTooltip: "ワークスペースのブランチを切り替え",
     currentBranch: "現在のブランチ: {{branchName}}。押してブランチを切り替えてください。",
     placeholder: "ブランチを切り替え...",
@@ -1875,10 +2233,18 @@ export const ja: TranslationResources = {
     loadingCommands: "コマンドを読み込み中...",
     noFiles: "ファイルまたはディレクトリが見つかりません",
     noCommands: "コマンドが見つかりません",
+<<<<<<< HEAD
     accountUnavailable:
       "このコンピューターではアカウントコマンドをまだ利用できません。{{host}} の Fulcra を更新してください。",
     thisComputer: "このコンピューター",
     failedToLoad: "読み込みに失敗しました",
+=======
+    loadingProviderCommands: "{{provider}} のコマンドを読み込み中...",
+    commandsFailed: "コマンドを読み込めませんでした",
+    providerCommandsFailed: "{{provider}} のコマンドを読み込めませんでした",
+    filesFailed: "ファイルを検索できませんでした",
+    skillTag: "スキル",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
     chooseProjectForCommands: "コマンドを表示するにはプロジェクトを選択してください",
     chooseModelForCommands: "コマンドを表示するにはモデルを選択してください",
   },
@@ -1916,7 +2282,60 @@ export const ja: TranslationResources = {
     },
   },
   onboarding: {
+<<<<<<< HEAD
     title: "Fulcraへようこそ",
+=======
+    setup: {
+      title: "Paseo",
+      stepCounter: "ステップ {{current}}/{{total}}",
+      skip: "セットアップをスキップ",
+      continue: "続ける",
+      finish: "完了",
+      steps: {
+        appearance: {
+          label: "外観",
+          title: "Paseo へようこそ",
+          description: "まずは外観を選びましょう",
+        },
+        providers: {
+          label: "プロバイダー",
+          title: "プロバイダー",
+          description: "Paseo はこのコンピューターにインストール済みのエージェント CLI を使います",
+        },
+        projects: {
+          label: "プロジェクト",
+          title: "プロジェクトを追加",
+          description: "エージェントにどこで作業させますか",
+          addProject: "プロジェクトを追加",
+          added: "追加済み",
+          suggestions: {
+            loading: "作業したフォルダーを探しています",
+            empty: "最近のプロジェクトは見つかりませんでした",
+            lastUsed: "最終使用 {{time}}",
+            addSelected_one: "{{count}} 件のプロジェクトを追加",
+            addSelected_other: "{{count}} 件のプロジェクトを追加",
+            adding: "追加しています…",
+            addFailed: "このフォルダーを追加できませんでした",
+          },
+        },
+        orchestration: {
+          label: "オーケストレーション",
+          title: "エージェントに Paseo を使わせる",
+          description:
+            "エージェントがワークスペースを作成し、ほかのエージェントとやり取りできるようにします",
+        },
+        phone: {
+          label: "モバイル",
+          title: "エージェントを持ち歩く",
+          description:
+            "フル機能のネイティブモバイルアプリで、スマートフォンからどの Paseo コンピューターでも操作できます",
+          appStore: "App Store",
+          googlePlay: "Google Play",
+        },
+      },
+    },
+    title: "Paseoへようこそ",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
     subtitle: "始めるにはコンピューターに接続してください",
     actions: {
       settings: "設定",
@@ -1935,11 +2354,15 @@ export const ja: TranslationResources = {
     defaultModel: "デフォルト",
     profiles: "プロファイル",
     providers: "プロバイダー",
+    models: "モデル",
     model: "モデル",
     editProfiles: "編集",
     editProfilesLabel: "エージェントプロファイルを編集",
     createProfile: "プロファイルを作成",
     createProfileFromModel: "このモデルからプロファイルを作成",
+    profileSaved: "「{{name}}」を保存しました",
+    undo: "元に戻す",
+    undoProfileSave: "プロファイル保存を取り消す",
     editProfileLabel: "{{name}}を編集",
     editProfilesCount: "プロファイルを編集（{{count}}）",
     modelCount: "{{count}}つのモデル",
@@ -1952,6 +2375,11 @@ export const ja: TranslationResources = {
     searchAllPlaceholder: "すべてのモデルを検索...",
     searchPlaceholder: "モデルを検索...",
     openProviderSettings: "{{provider}}の設定を開く",
+    searchModelsAndProfilesPlaceholder: "モデルとプロファイルを検索...",
+    olderModels: "以前のモデル ({{count}})",
+    allModels: "すべてのモデル ({{count}})",
+    olderTag: "以前",
+    allModelsTag: "すべてのモデル",
   },
   providerCatalog: {
     title: "プロバイダーを追加",
@@ -1990,6 +2418,208 @@ export const ja: TranslationResources = {
       hostDisconnected: "ホストが接続されていません",
     },
   },
+  devices: {
+    title: "デバイス",
+    waysToConnect: "接続方法",
+    docs: "ドキュメント",
+    docsAccessibility: "接続のドキュメントを開く",
+    relay: { title: "リレー", hint: "設定不要、エンドツーエンド暗号化、QR コードをスキャン" },
+    tailscale: {
+      hint: "tailnet 経由で直接接続、アドレスを入力",
+      unavailable: "このホストで Tailscale が動作していません",
+      install: "Tailscale を入手",
+      refresh: "更新",
+      refreshing: "更新中...",
+      waiting: "このホストで Tailscale が起動するのを待っています",
+      alwaysOn: "常にオン。このホストはすでに Tailscale からの接続を受け付けています",
+      socket: "オフ。このホストはローカルソケットで待ち受けています",
+      launch: "このホストを起動するコマンドで制御されています",
+      update: "Tailscale を使うにはこのホストを更新してください",
+      updateDocs: "更新方法",
+      address: "Tailscale を使うスマートフォンで、このアドレスのホストを追加してください",
+      statusError: "Tailscale を確認できませんでした",
+      turnOnError: "Tailscale をオンにできませんでした",
+      turnOffError: "Tailscale をオフにできませんでした",
+      confirmTitle: "Tailscale をオフにしますか？",
+      confirmMessage: "このデバイスは Tailscale 経由で接続しているため、ホストとの接続が切れます。",
+      confirmAction: "オフにする",
+    },
+    access: {
+      title: "アクセス",
+      passwordLabel: "パスワード",
+      passwordNotSetSummary: "未設定",
+      passwordNotSetHint: "ペアリングリンクを知る誰でも接続できます",
+      passwordSetSummary: "設定済み",
+      passwordSetHint: "リモート接続に必須",
+      passwordEnvSummary: "環境変数で設定",
+      passwordEnvHint: "このホストの PASEO_PASSWORD で管理されています",
+    },
+    password: {
+      setTitle: "パスワードを設定",
+      changeTitle: "パスワードを変更",
+      removeTitle: "パスワードを削除",
+      setAction: "パスワードを設定",
+      setting: "設定中...",
+      saveAction: "パスワードを保存",
+      saving: "保存中...",
+      removeAction: "パスワードを削除",
+      removing: "削除中...",
+      show: "パスワードを表示",
+      hide: "パスワードを隠す",
+      setInfo:
+        "他のリモートデバイスは即座に切断され、このパスワードが必要になります。このデバイスは接続を維持します。",
+      changeInfo:
+        "他のリモートデバイスは即座に切断され、新しいパスワードが必要になります。このデバイスは接続を維持します。",
+      removeWarning:
+        "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
+      fields: {
+        current: "現在のパスワード",
+        new: "新しいパスワード",
+        confirm: "パスワードの確認",
+        confirmNew: "新しいパスワードの確認",
+      },
+      errors: {
+        currentRequired: "現在のパスワードを入力してください。",
+        currentIncorrect: "現在のパスワードが正しくありません。",
+        tooShort: "8文字以上入力してください。",
+        tooLong: "パスワードは72バイト以下にしてください。",
+        mismatch: "パスワードが一致しません。",
+      },
+      toast: {
+        set: "パスワードを設定しました。",
+        setDisconnectedOne: "パスワードを設定しました。他の1台のデバイスを切断しました。",
+        setDisconnectedOther: "パスワードを設定しました。他の{{count}}台のデバイスを切断しました。",
+        updated: "パスワードを更新しました。",
+        updatedDisconnectedOne: "パスワードを更新しました。他の1台のデバイスを切断しました。",
+        updatedDisconnectedOther:
+          "パスワードを更新しました。他の{{count}}台のデバイスを切断しました。",
+        removed: "パスワードを削除しました。",
+      },
+    },
+    connected: {
+      title: "デバイス",
+      thisDevice: "このデバイス",
+      loading: "デバイスを読み込み中...",
+      empty: "接続中のデバイスはありません",
+      unavailable: "デバイスを読み込めません",
+      updateTitle: "接続中のデバイスを表示するにはこのホストを更新してください",
+      updateHint: "このホストはまだ接続中のデバイスの報告に対応していません",
+      permissionTitle: "アクセス管理権限が必要です",
+      permissionHint: "このセッションには接続中のデバイスを表示する権限がありません",
+      errorTitle: "デバイスを読み込めませんでした",
+    },
+    hosts: {
+      title: "接続されたホスト",
+      inbound: "インバウンド",
+      outbound: "アウトバウンド",
+      unnamed: "接続されたホスト",
+      routedCount: "{{count}} 件のルート",
+      routedSession: "ルーティング済みセッション",
+    },
+    scopes: {
+      fullAccess: "フルアクセス",
+      readOnly: "読み取り専用",
+      countOne: "1 スコープ",
+      countOther: "{{count}} スコープ",
+      none: "なし",
+    },
+    transport: {
+      local: "ローカル",
+      tailscale: "Tailscale",
+      relay: "リレー",
+      hub: "Hub",
+      via: "{{host}} 経由",
+      viaHost: "ホスト経由",
+      direct: "ダイレクト",
+    },
+    kind: {
+      desktop: "デスクトップ",
+      web: "Web",
+      mobile: "モバイル",
+      hub: "Hub",
+      plugin: "プラグイン",
+      client: "クライアント",
+      host: "ホスト",
+    },
+    auth: {
+      localMachine: "ローカルマシン",
+      password: "パスワード",
+      openAccess: "オープンアクセス",
+      hub: "Hub",
+    },
+    details: {
+      device: "デバイス",
+      app: "アプリ",
+      connection: "接続",
+      ipAddress: "IPアドレス",
+      auth: "認証",
+      access: "アクセス",
+      permissions: "権限",
+      connected: "接続時間",
+      lastSeen: "最終オンライン",
+      status: "ステータス",
+      version: "バージョン",
+      error: "エラー",
+    },
+    status: {
+      connecting: "接続中",
+      reconnecting: "再接続中",
+      offline: "オフライン",
+      disabled: "無効",
+      error: "エラー",
+    },
+    time: {
+      justNow: "たった今",
+      minutesAgo: "{{count}}分前",
+      hoursAgo: "{{count}}時間前",
+      daysAgo: "{{count}}日前",
+    },
+  },
+  hostRefusal: {
+    passwordRequired: {
+      title: "パスワードが必要です",
+      description: "接続するにはこのホストのパスワードを入力してください。",
+    },
+    incorrectPassword: {
+      title: "パスワードが正しくありません",
+      description: "保存されたパスワードがこのホストによって拒否されました。",
+    },
+    updateRequired: {
+      title: "接続するにはPaseoを更新してください",
+      incompatibleDescription: "このホストには新しいバージョンのPaseoが必要です。",
+      unsupportedAuthDescription:
+        "このホストには、このバージョンのPaseoでサポートされていないサインイン方法が必要です。",
+    },
+    pairingRequired: {
+      title: "ペアリングが必要です",
+      description: "接続するには、このデバイスをホストと再度ペアリングしてください。",
+    },
+    refusedByHost: {
+      title: "{{hostName}} によって接続が拒否されました",
+      description: "このホストの設定を確認して、もう一度お試しください。",
+    },
+    messageFromHost: "{{hostName}} からのメッセージ: 「{{message}}」",
+    shortStatus: {
+      passwordRequired: "パスワードが必要",
+      updateRequired: "更新が必要",
+      pairingRequired: "ペアリングが必要",
+      refused: "拒否されました",
+    },
+    actions: {
+      enterPassword: "パスワードを入力",
+      pairLink: "ペアリングリンクを貼り付け",
+      scanQr: "QRコードをスキャン",
+      checkForUpdates: "アップデートを確認",
+    },
+    passwordSheet: {
+      title: "{{hostName}} のパスワード",
+      label: "パスワード",
+      placeholder: "ホストのパスワードを入力",
+      connect: "接続",
+      connecting: "接続中...",
+      requiredError: "続行するにはパスワードを入力してください。",
+    },
+  },
   pairing: {
     hostPassword: {
       title: "{{host}} のパスワード",
@@ -2005,6 +2635,17 @@ export const ja: TranslationResources = {
       fingerprintLabel: "鍵のフィンガープリント",
       relayLabel: "リレー",
       connect: "接続",
+      savedHostLabel: "保存済みのホスト",
+      keyChanged: {
+        title: "ホストの識別情報が変わりました",
+        description:
+          "このリンクは「{{label}}」と同じホスト ID を使っていますが、暗号化キーが異なります。そのマシンで Paseo をリセットした場合や、誰かがあなたのホストになりすまそうとしている場合に起こります。",
+        passwordNote:
+          "識別情報を置き換えると、このホストに保存されたパスワードは消去されます。自分でこのホストをリセットした場合のみ続行してください。",
+        savedKeyLabel: "保存済みのキー",
+        newKeyLabel: "新しいキー",
+        replace: "ホストの識別情報を置き換える",
+      },
     },
     connectionMethods: {
       title: "接続を追加",
@@ -2027,7 +2668,10 @@ export const ja: TranslationResources = {
     },
     direct: {
       title: "直接接続",
+<<<<<<< HEAD
       helper: "Fulcraサーバーのアドレスを入力してください。",
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
       fields: {
         host: "ホスト",
         port: "ポート",
@@ -2036,10 +2680,10 @@ export const ja: TranslationResources = {
         useSsl: "SSLを使用",
         connectionUri: "接続URI",
       },
-      advanced: {
-        label: "詳細設定",
-        show: "詳細設定を表示",
-        hide: "詳細設定を非表示",
+      modes: {
+        form: "フォーム",
+        uri: "URI",
+        uriOnlyLink: "ペアリングリンクはURIでのみ使用できます",
       },
       passwordVisibility: {
         show: "パスワードを表示",
@@ -2160,11 +2804,19 @@ export const ja: TranslationResources = {
       notNow: "今はしない",
       directConnectionHint:
         "リレーを使わない場合は、TCP、Tailscale、または別の VPN で直接接続してください。QR コードは作成されません。",
+<<<<<<< HEAD
       updateRequired: "Fulcra Desktop からリレーを有効にするにはホストを更新してください。",
+=======
+      tailscaleDocs: "Tailscale を設定",
+      tailscaleDocsAccessibility: "Tailscale で接続する方法を読む",
+      updateRequired: "Paseo Desktop からリレーを有効にするにはホストを更新してください。",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
       unavailable: "ペアリングオファーが利用できません。",
       hint: "スマートフォンのFulcraでこのQRコードをスキャンするか、以下のリンクをコピーしてください。",
       securityWarning:
         "このペアリングリンクはパスワードと同様に扱ってください。リンクを知っている人は誰でもこのデーモンにアクセスできます。",
+      passwordProtected:
+        "パスワードが必要です。このコードをスキャンしたデバイスはこのホストのパスワードを入力します。",
       qrUnavailable: "QRコードが利用できません。",
       qrAccessibility: "ペアリング QR コード",
       retry: "再試行",
@@ -2206,6 +2858,7 @@ export const ja: TranslationResources = {
     hostUnavailable: "ダウンロードホストが利用できません。",
     cancelled: "ダウンロードがキャンセルされました。",
     failed: "ファイルのダウンロードに失敗しました。",
+    httpFailed: "ファイルのダウンロードに失敗しました (HTTP {{status}}).",
     shareFile: "ファイルを共有",
     shareFileNamed: "{{fileName}}を共有",
   },
@@ -2223,6 +2876,7 @@ export const ja: TranslationResources = {
     pillLabelOne: "サブエージェント 1 件",
     pillLabelMany: "サブエージェント {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
+    pillLabelWaiting: "{{count}} 件待機中",
     pillLabelFailed: "{{count}} 件失敗",
     pillLabelNeedsInputOne: "1 件が入力待ち",
     pillLabelNeedsInputMany: "{{count}} 件が入力待ち",
@@ -2235,6 +2889,9 @@ export const ja: TranslationResources = {
     archiveFinishedRetry: "再試行 ({{failed}}/{{total}})",
   },
   panels: {
+    renderError: {
+      title: "このパネルを表示できません",
+    },
     draft: {
       newAgent: "新しいエージェント",
       creatingAgent: "エージェントを作成中",
@@ -2664,7 +3321,9 @@ export const ja: TranslationResources = {
     turnOn: "オンにする",
 
     options: "設定",
+    host: "ホスト",
     refreshFailed: "使用状況を更新できません",
+    notFetched: "まだ確認していません。{{source}} の使用状況は、更新したときだけ更新されます。",
     noHosts: "接続中のホストがありません",
     agentError: "使用状況を読み込めません: {{reason}}",
     pin: "ピン留め",
@@ -2680,6 +3339,12 @@ export const ja: TranslationResources = {
     loginExpired: "ログインは{{relativeTime}}に期限切れになりました。{{remedy}}",
     title: "プラン使用量",
     refresh: "更新",
+    reorderCard: "{{source}} を並べ替え",
+    sources: "ソース",
+    sourcesCount: "{{shown}} / {{total}}",
+    providerInactive: "プロバイダー無効",
+    allSourcesHidden: "表示中の使用量ソースはありません",
+    chooseSources: "ソースを選択",
     refreshAll: "すべて更新",
     refreshing: "更新中...",
     loading: "使用状況を読み込み中...",
@@ -2718,10 +3383,13 @@ export const ja: TranslationResources = {
       resetTimePassed: "リセット時刻を過ぎています",
       resettingNow: "まもなくリセット",
       resetsIn: "{{duration}}後にリセット",
+      retryingIn: "{{duration}}後に再試行",
+      deferredRetry: "レート制限中 · {{duration}}後に再試行",
       resetsAtWeekday: "{{weekday}} {{time}}",
       resetsAtDate: "{{date}} {{time}}",
-      runsOutNow: "まもなく上限に到達",
-      runsOutIn: "{{duration}}後に上限に到達",
+      limitReached: "上限に達しました",
+      mayHaveRunOut: "上限に達した可能性があります",
+      runsOutAt: "{{time}}に上限に到達",
       justNow: "たった今",
       daysAgo: "{{value}}日前",
       hoursAgo: "{{value}}時間前",
@@ -2732,8 +3400,9 @@ export const ja: TranslationResources = {
   settings: {
     title: "設定",
     loading: "設定を読み込み中...",
+    loadFailed: "設定を読み込めませんでした",
     groups: {
-      app: "アプリ",
+      app: "このデバイス",
       host: "ホスト",
     },
     menu: en.settings.menu,
@@ -2743,6 +3412,7 @@ export const ja: TranslationResources = {
     },
     backToWorkspace: "戻る",
     addHost: "ホストを追加",
+    manageHosts: "ホストを管理",
     enableBuiltInDaemon: "組み込みデーモンを有効にする",
     projects: "プロジェクト",
     projectList: {
@@ -2752,7 +3422,9 @@ export const ja: TranslationResources = {
     groupInfo: "{{title}}について",
     sections: {
       general: "一般",
+      hosts: "ホスト",
       chat: "チャット",
+      chatAndPanes: "チャットとペイン",
       appearance: "外観",
       sidebar: "サイドバー",
       terminal: "ターミナル",
@@ -2766,6 +3438,16 @@ export const ja: TranslationResources = {
       diagnostics: "診断",
       about: "アプリ情報",
       licenses: "ライセンス",
+    },
+    clientHosts: {
+      title: "保存済みホスト",
+      info: "このデバイスが接続するホストです。ここでの名前、アイコン、バッジ、経路はこのデバイスにのみ反映されます。",
+      backToHosts: "ホスト一覧に戻る",
+      routesTitle: "このデバイスの接続経路",
+      routesInfo:
+        "このデバイスがこのホストに到達するために保存された経路です。Paseoは利用可能な最速の経路を選びます。",
+      addRoute: "経路を追加",
+      activeRoute: "接続中",
     },
     layout: en.settings.layout,
     editor: {
@@ -2783,6 +3465,48 @@ export const ja: TranslationResources = {
     },
     notifications: {
       title: "通知",
+      enabled: {
+        label: "通知を有効にする",
+        description: "このデバイスでエージェント、ターミナル、プラグインからの通知を受け取ります",
+        pausedDescription: "プラグインを含むすべての通知がこのデバイスで一時停止されています",
+      },
+      events: {
+        title: "イベント",
+        agentPermission: {
+          label: "エージェントが権限を要求",
+          description: "承認、プラン、質問",
+        },
+        agentError: {
+          label: "エージェントのエラー",
+          description: "エージェントがエラーで停止したとき",
+        },
+        agentFinished: {
+          label: "エージェントが完了",
+          description: "エージェントがターンを完了したとき",
+        },
+        terminalNeedsInput: {
+          label: "ターミナルが入力を待機",
+          description: "ターミナルコマンドが入力を待っているとき",
+        },
+        terminalFinished: {
+          label: "ターミナルが完了",
+          description: "ターミナルコマンドが完了したとき",
+        },
+      },
+      plugins: {
+        title: "プラグイン",
+        enabled: {
+          label: "プラグイン通知",
+          description: "インストール済みプラグインによる通知の送信を許可します",
+        },
+        empty: "インストールされたプラグインがここに表示され、個別にミュートできます",
+      },
+      legacyHostTitle: "プッシュ通知設定にはホストの更新が必要です",
+      legacyHostHint:
+        "このデバイスのカスタムプッシュ通知設定を同期するには、接続中のホストを更新してください",
+      desktop: {
+        title: "システム",
+      },
       permission: "通知の権限",
       refreshAccessibility: "通知の権限を更新",
       playSound: "サウンドを再生",
@@ -2805,6 +3529,8 @@ export const ja: TranslationResources = {
       projects: "プロジェクト",
       connections: "接続",
       agents: "エージェント",
+      tools: "ツールとプロンプト",
+      agentProfiles: "エージェントプロファイル",
       metadata: "メタデータ",
       voice: "音声",
       workspaces: "ワークスペース",
@@ -2813,20 +3539,29 @@ export const ja: TranslationResources = {
       terminals: "ターミナル",
       plugins: "プラグイン",
       host: "概要",
+      daemon: "デーモン",
     },
     plugins: pluginSettings.ja,
     metadataGeneration: {
       title: "メタデータ生成",
       description:
-        "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルを選択します",
+        "ワークスペースのタイトル、ブランチ名、コミットメッセージ、プルリクエストの下書きに使用するモデルと指示を選択します",
       selection: "モデル選択",
       automatic: "自動",
       preferred: "手動",
       automaticHint: "Fulcra が利用可能な高速モデルを選択します",
       preferredHint: "Fulcra が使用するモデルを選択します",
       model: "モデル",
+<<<<<<< HEAD
       fallbackHint: "利用できない場合、Fulcra は別の利用可能なモデルを使用します",
       modelHint: "このモデルのみを使用します。失敗しても、Fulcra は別のモデルを試しません",
+=======
+      modelHint: "このモデルのみを使用します。失敗しても、Paseo は別のモデルを試しません",
+      instructions: "指示",
+      instructionsHint: "このホストで生成されるすべてのメタデータに適用されます",
+      instructionsPlaceholder:
+        "例：日本語で書く。タイトルとコミットメッセージの表現を統一する。全角ダッシュを使わない。",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
       docs: "ドキュメント",
       saveError: "メタデータ生成を更新できません",
     },
@@ -2896,16 +3631,60 @@ export const ja: TranslationResources = {
     general: {
       title: "一般",
       sending: "送信",
+      setup: {
+        label: "セットアップ",
+        description: "ようこそガイドをもう一度開く",
+        action: "表示",
+      },
+      pluginExecutionBypass: {
+        label: "確認せずにプラグインを実行",
+        description:
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、他のホストにアクセスできます",
+        confirmTitle: "確認せずにプラグインを実行しますか？",
+        confirmMessage:
+          "接続中のどのホストも Paseo 内でプラグインコードを実行し、接続中の他のホストにアクセスできます。接続するすべてのホストを信頼する場合にのみオンにしてください。",
+        confirmAction: "オンにする",
+      },
+      externalAppLinks: {
+        label: "外部アプリリンク",
+        empty: "カスタムアプリリンクを開く前に確認する",
+        allowed: "常に許可: {{schemes}}",
+        reset: "リセット",
+        resetSuccess: "外部アプリリンクの許可をリセットしました",
+        loadFailed: "許可された外部アプリリンクを読み込めませんでした",
+        resetFailed: "許可された外部アプリリンクをリセットできませんでした",
+      },
       browserData: {
         title: "ブラウザーデータ",
+        profilesTitle: "ブラウザープロファイル",
         siteData: "Cookie とサイトデータ",
-        description: "ブラウザータブ間でログイン情報とサイトデータが共有されます。",
+        description: "同じプロファイルを使うタブはログイン状態とサイトデータを共有します。",
+        defaultHint: "新しいブラウザータブで使用されます",
+        defaultWithTabsHint: "新しいブラウザータブで使用されます · {{count}}件開いています",
+        openTabs: "{{count}}件開いています",
         clear: "ブラウザーデータを消去",
+        clearData: "データを消去",
         clearing: "消去中...",
+        profileActions: "{{name}}の操作",
+        edit: "編集",
+        remove: "削除",
+        editProfileTitle: "ブラウザープロファイルを編集",
+        nameLabel: "名前",
+        colorLabel: "色",
         confirmTitle: "ブラウザーデータを消去しますか？",
-        confirmMessage: "サイトからログアウトし、開いているブラウザータブを再読み込みします。",
+        confirmMessage:
+          "サイトからサインアウトされ、開いているブラウザータブが再読み込みされます。",
+        confirmProfileClearTitle: "{{name}}のデータを消去しますか？",
+        confirmProfileClearMessage:
+          "サイトからサインアウトされ、{{name}}を使用している開いたタブが再読み込みされます。",
+        confirmRemoveTitle: "プロファイル「{{name}}」を削除しますか？",
+        confirmRemoveMessage: "Cookie、キャッシュ、サイトデータがディスクから完全に削除されます。",
+        confirmRemoveWithTabsMessage:
+          "Cookie、キャッシュ、サイトデータがディスクから完全に削除されます。使用中の{{count}}個のタブは閉じられます。",
         success: "ブラウザーデータを消去しました。",
         error: "ブラウザーデータを消去できませんでした。",
+        removeSuccess: "プロファイル「{{name}}」を削除しました。",
+        removeError: "ブラウザープロファイルを削除できませんでした。",
       },
       defaultSend: {
         label: "デフォルトの送信",
@@ -3017,13 +3796,40 @@ export const ja: TranslationResources = {
       versionDiffers: "このデバイスとバージョンが異なります",
       releaseChannel: {
         label: "リリースチャンネル",
-        description: "ベータに切り替えると早期に更新を取得してフィードバックを提供できます",
+        description: "Nightly は main に変更があった日にビルドされます",
+        nightlyDescription: "main に変更があった日にビルドされます。不具合が起きる場合があります。",
+        leavingNightly: "安定版が追いつくまで、この Nightly はインストールされたままです",
         stable: "安定版",
-        beta: "ベータ",
+        nightly: "Nightly",
+        reportIssue: "問題を報告",
+        viewChanges: "変更を見る",
+        confirmTitle: "Nightly に切り替えますか？",
+        confirmMessage:
+          "Nightly は main に変更があった日に新しくビルドされます。不具合が起きる場合があります。日常の作業で Paseo を使うなら安定版を選んでください。",
+        confirmLabel: "Nightly を使う",
+      },
+      autoUpdate: {
+        label: "自動更新",
+        options: {
+          automatic: "自動",
+          notify: "通知のみ",
+          off: "オフ",
+        },
+        descriptions: {
+          automatic: "バックグラウンドで更新を確認してダウンロードします",
+          notify: "更新を確認しますが、選択したときだけダウンロードします",
+          off: "自動で更新を確認しません。「確認」をクリックしたときだけ確認します",
+        },
       },
       updates: {
         label: "アプリの更新",
         readyToInstall: "インストール準備完了: {{version}}",
+        downloadTitle: "デスクトップの更新をダウンロード",
+        downloadMessage: "このコンピューターにPaseoの更新をダウンロードしてインストールします",
+        downloadConfirm: "ダウンロードしてインストール",
+        download: "ダウンロード",
+        downloadTo: "{{version}}をダウンロード",
+        downloading: "ダウンロード中...",
         installTitle: "デスクトップの更新をインストール",
         installMessage: "このコンピューターのFulcraを更新します",
         installConfirm: "更新をインストール",
@@ -3047,6 +3853,7 @@ export const ja: TranslationResources = {
           midnight: "Midnight",
           claude: "Claude",
           ghostty: "Ghostty",
+          nikus: "Nikus",
           pureBlack: "ピュアブラック",
           auto: "システム",
         },
@@ -3059,6 +3866,13 @@ export const ja: TranslationResources = {
         description: "プロンプト間を移動するためのアウトラインを表示します",
       },
       sidebar: {
+        view: {
+          title: "サイドバーのビュー",
+          label: "ビュー",
+          default: "デフォルトのビュー",
+          unavailable:
+            "選択したビューは利用できないか無効です。デフォルトのビューを表示しています。",
+        },
         header: {
           title: "ヘッダー",
           description: "サイドバー上部に表示する項目とその順序を選択します",
@@ -3067,6 +3881,12 @@ export const ja: TranslationResources = {
           title: "フッター",
           description:
             "サイドバー下部に表示する行とその順序を選択します。プロジェクトを追加とアイコンの行は常に表示されます",
+        },
+        plugins: {
+          title: "プラグイン",
+        },
+        more: {
+          title: "「その他」メニュー",
         },
         moveUp: "上に移動",
         moveDown: "下に移動",
@@ -3095,10 +3915,11 @@ export const ja: TranslationResources = {
       layout: {
         title: "レイアウト",
         contentWidth: "コンテンツ幅",
-        contentWidthHint: "ワイド画面でのチャットと Markdown ファイルの最大幅",
-        contentWidthAccessibility: "コンテンツ幅 (ピクセル)",
-        reset: "リセット",
-        resetAccessibility: "コンテンツ幅をデフォルトに戻す",
+        contentWidthHint: "チャット、入力欄、Markdown プレビューの幅",
+        contentWidthDefault: "標準",
+        contentWidthWide: "ワイド",
+        contentWidthFull: "全幅",
+        contentWidthCustom: "カスタム幅 · {{width}} px",
       },
       syntax: {
         title: "構文ハイライト",
@@ -3116,6 +3937,8 @@ export const ja: TranslationResources = {
       unavailableOnMobile: "キーボードショートカットはデスクトップでのみ利用できます",
       capturePrompt: "ショートカットを押してください...",
       captureIndexPrompt: "最後に1〜9の数字を入力してください。",
+      captureRefused: "このショートカットは入力中に使うため、Ctrl、Cmd、Altのいずれかが必要です。",
+      collidesWith: "{{actions}} でも使われています",
       unassigned: "未設定",
       actions: {
         menu: "{{name}} のアクション",
@@ -3141,7 +3964,10 @@ export const ja: TranslationResources = {
         archiveWorkspace: "ワークスペースをアーカイブ",
         newTab: "新しいタブ",
         closeCurrentTab: "現在のタブを閉じる",
+        reopenClosedTab: "閉じたタブを開く",
         jumpToWorkspace: "ワークスペースにジャンプ",
+        switchRecentWorkspace: "最近のワークスペースを切り替え",
+        switchRecentWorkspaceReverse: "最近のワークスペースを切り替え（逆順）",
         jumpToTab: "タブにジャンプ",
         previousWorkspace: "前のワークスペース",
         nextWorkspace: "次のワークスペース",
@@ -3161,6 +3987,7 @@ export const ja: TranslationResources = {
         newTerminal: "新しいターミナル",
         searchFiles: "ファイルを検索",
         toggleCommandCenter: "コマンドセンターを切り替え",
+        showArchived: "アーカイブ済みを表示",
         showKeyboardShortcuts: "キーボードショートカットを表示",
         toggleLeftSidebar: "左サイドバーを切り替え",
         toggleRightSidebar: "サイドパネルを切り替え",
@@ -3169,6 +3996,8 @@ export const ja: TranslationResources = {
         toggleFocusMode: "フォーカスモードを切り替え",
         cycleTheme: "テーマを順に切り替え",
         focusMessageInput: "メッセージ入力にフォーカス",
+        toggleModelPicker: "モデル選択を開く／閉じる",
+        cycleEffort: "推論の強度を順に切り替え",
         cycleAgentMode: "エージェントモードを順に切り替え",
         toggleVoiceMode: "音声モードを切り替え",
         startStopDictation: "音声入力を開始/停止",
@@ -3192,11 +4021,7 @@ export const ja: TranslationResources = {
       commandLine: {
         title: "コマンドライン",
         description: "ターミナルからエージェントを制御し、スクリプトで操作",
-      },
-      actions: {
-        install: "インストール",
-        installing: "インストール中...",
-        installed: "インストール済み",
+        accessibilityLabel: "Paseo CLI をインストール",
       },
     },
     permissions: {
@@ -3220,6 +4045,23 @@ export const ja: TranslationResources = {
         title: "外観",
         name: {
           label: "名前",
+        },
+        icon: {
+          label: "アイコン",
+          accessibilityLabel: "アイコン、{{value}}",
+          auto: "自動",
+          autoDetected: "自動 ({{icon}})",
+          options: {
+            server: "サーバー",
+            laptop: "ノート PC",
+            desktop: "デスクトップ",
+            mini: "ミニ PC",
+            workstation: "ワークステーション",
+            cloud: "クラウド",
+            container: "コンテナ",
+            board: "シングルボード PC",
+            terminal: "ターミナル",
+          },
         },
         color: {
           label: "色",
@@ -3256,6 +4098,18 @@ export const ja: TranslationResources = {
         relay: "リレー",
         local: "ローカル",
         remoteSsh: "リモート SSH",
+        routedVia: "{{origin}} 経由",
+      },
+      connectionKinds: {
+        local: "ローカル",
+        localSocket: "ローカルソケット",
+        localPipe: "ローカルパイプ",
+        localhost: "ローカルホスト",
+        relay: "リレー",
+        tailscale: "Tailscale",
+        ssh: "SSH",
+        direct: "ダイレクト",
+        routed: "経由",
       },
       connections: {
         title: "接続",
@@ -3267,21 +4121,26 @@ export const ja: TranslationResources = {
         timeout: "タイムアウト",
       },
       pairDevices: {
-        title: "デバイスをペアリング",
         rowTitle: "デバイスをペアリング",
-        rowHint: "QRコードをスキャンするかリンクをコピーしてスマートフォンをこのホストに接続",
       },
       skills: {
         ...en.settings.host.skills,
         sectionTitle: "オーケストレーションスキル",
         title: "オーケストレーションスキル",
-        description: "エージェントがCLI経由でオーケストレーションできるようにします。",
+        description: "エージェントに Paseo ツールの使い方を教えます",
         updateAvailable: "更新が利用可能",
+<<<<<<< HEAD
         updateTitle: "Fulcraスキルを更新しますか？",
         updateFallback: "バンドルされたスキルをマシンに同期します。",
         uninstallTitle: "Fulcraスキルをアンインストールしますか？",
         uninstallMessage:
           "~/.agents、~/.claude、~/.codexからすべてのFulcraオーケストレーションスキルを削除します。",
+=======
+        updateTitle: "Paseoスキルを更新しますか？",
+        uninstallTitle: "Paseoスキルをアンインストールしますか？",
+        uninstallMessage:
+          "~/.agents、~/.claude、~/.codex、~/.gemini/configからすべてのPaseoオーケストレーションスキルを削除します。",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
         choose: "スキルを選択",
         chooseAll: "すべてのスキル",
         chooseAllHint:
@@ -3290,16 +4149,13 @@ export const ja: TranslationResources = {
         chooseEmpty: "このビルドにはスキルが含まれていません。",
         removeTitle: "選択を外したスキルを削除しますか？",
         removeMessage:
-          "{{skills}} を ~/.agents、~/.claude、~/.codex から削除します。それらのスキルフォルダー内に追加したものもすべて削除されます。",
+          "{{skills}} を ~/.agents、~/.claude、~/.codex、~/.gemini/config から削除します。それらのスキルフォルダー内に追加したものもすべて削除されます。",
         saveFailed: "スキルの選択を保存できませんでした。",
         statusFailed: "オーケストレーションスキルのステータスを確認できません。",
         updateFailed: "オーケストレーションスキルを更新できません。",
         uninstallFailed: "オーケストレーションスキルをアンインストールできません。",
         saveSelectionFailed: "オーケストレーションスキルの選択を保存できません。",
         actions: {
-          install: "インストール",
-          installing: "インストール中...",
-          installed: "インストール済み",
           update: "更新",
           working: "処理中...",
           remove: "削除",
@@ -3314,13 +4170,44 @@ export const ja: TranslationResources = {
           delete: "スキルを削除",
         },
       },
+      tools: {
+        instructionsTitle: "指示",
+        toolsTitle: "エージェントツール",
+        pluginNote: "プラグインが追加するツールもこのスイッチに従います",
+        updateHostForGroups: "ツールグループを個別に設定するにはホストを更新してください",
+        groups: {
+          orchestration: {
+            title: "オーケストレーション",
+            hint: "ワークスペース、エージェント、ターミナル、スクリプトを管理します",
+          },
+          schedules: {
+            title: "スケジュール",
+            hint: "スケジュールとハートビートを作成・管理します",
+          },
+          changeRequests: {
+            title: "PRの監視",
+            hint: "プルリクエストやマージリクエストの更新を監視します",
+          },
+          browser: {
+            title: "ブラウザ",
+            hint: "ログイン状態を含む Paseo のブラウザタブを操作します。信頼できるエージェントにのみ有効にしてください。",
+          },
+        },
+      },
       orchestration: {
         title: "オーケストレーション",
         unavailable: "オーケストレーションを管理するにはこのホストに接続してください",
         enableTools: {
+<<<<<<< HEAD
           title: "Fulcraツールを有効にする",
           hint: "エージェントがワークツリー、エージェント、スケジュールを管理できるようになります",
           accessibilityLabel: "Fulcraツールを有効にする",
+=======
+          title: "ツールを有効にする",
+          hint: "Paseo とプラグインからエージェントへツールを提供します。",
+          accessibilityLabel: "ツールを有効にする",
+          updateFailed: "ツールを更新できませんでした。",
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
         },
         systemPrompt: {
           title: "システムプロンプト",
@@ -3351,8 +4238,10 @@ export const ja: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "ワークスペースを管理するにはこのホストに接続してください",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "ターミナルプロファイルを管理するにはこのホストに接続してください",
         sectionTitle: "ターミナルプロファイル",
@@ -3380,6 +4269,8 @@ export const ja: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "エージェントプロファイル",
+        sectionDescription:
+          "素早く選べるエージェント設定を保存します。エージェントが作業を委任するときにも使えます",
         unavailable: "エージェントプロファイルを管理するにはこのホストに接続してください",
         unsupported: "このホストで動作するデーモンはまだエージェントプロファイルに対応していません",
         emptyState:
@@ -3404,6 +4295,10 @@ export const ja: TranslationResources = {
         featuresLabel: "機能",
         featureCount: "{{count}}個の機能",
         featureCountOne: "{{count}}個の機能",
+        systemPromptLabel: "システムプロンプト",
+        systemPromptPlaceholder:
+          "レイアウト、アクセシビリティ、デザイントークンに集中してください。",
+        systemPromptHint: "新しいエージェントにのみ適用されます",
         notesLabel: "使用する場面",
         notesPlaceholder: "UI作業に使用 — コンポーネント、レイアウト、デザイントークンなど。",
         notesHint: "別のエージェントを起動するとき、このプロファイルを選ぶために使用されます。",
@@ -3414,8 +4309,34 @@ export const ja: TranslationResources = {
         removeConfirmMessage: '"{{name}}"を削除しますか？',
         moveUp: "上に移動",
         moveDown: "下に移動",
+        searchPlaceholder: "プロファイルを検索",
+        clearSearch: "検索をクリア",
+        noSearchMatches: "「{{query}}」に一致するプロファイルはありません",
+        noRoutingNote: "メモなし",
+        duplicate: "複製",
+        copyName: "{{name}}（コピー）",
+        moveToTop: "一番上に移動",
+        profileActions: "{{name}} の操作",
+        reorderProfile: "{{name}} を並べ替え",
+        previousProfile: "前のプロファイル",
+        nextProfile: "次のプロファイル",
+        chooseModelPlaceholder: "モデルを選択",
+        searchModelsPlaceholder: "モデルを検索",
+        chooseModelSubtitle: "モデルを選択",
+        customizeSettings: "設定をカスタマイズ",
+        addRoutingNoteShort: "メモを追加",
+        providerOptionsLabel: "{{provider}} オプション",
+        discardTitle: "変更を破棄しますか？",
+        discardMessage: "このプロファイルに未保存の変更があります。",
+        discardConfirm: "破棄",
+        columns: {
+          profile: "プロファイル",
+          runtime: "モデルと実行",
+          whenToUse: "使用場面",
+        },
       },
       daemon: {
+        runtimeTitle: "エージェントランタイム",
         rename: {
           editLabel: "ラベルを編集",
           title: "ホストの名前を変更",
@@ -3494,7 +4415,27 @@ export const ja: TranslationResources = {
     providers: {
       title: "プロバイダー",
       addProvider: "プロバイダーを追加",
+<<<<<<< HEAD
       refreshModels: "モデルを更新",
+=======
+      list: {
+        add: "プロバイダー",
+        updatingTo: "{{version}} に更新中...",
+      },
+      detail: {
+        backToProviders: "プロバイダーに戻る",
+        notOnHost: "このホストにはこのプロバイダーがありません",
+        enabled: "有効",
+        unavailableTitle: "{{name}} は利用できません",
+        troubleshooting: "トラブルシューティング",
+        status: "プロバイダーの状態",
+        checked: "{{time}}に確認",
+        diagnosticReport: "診断レポート",
+        docs: "ドキュメント",
+        dangerZone: "危険な操作",
+        removeHint: "このプロバイダーを config.json から削除します",
+      },
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
       providerDetails: "{{name}}プロバイダーの詳細",
       enableProvider: "{{name}}を有効にする",
       unavailable: "プロバイダーを見るにはこのホストに接続してください",
@@ -3536,9 +4477,37 @@ export const ja: TranslationResources = {
         retrying: "再試行中...",
         noSearchMatches: "検索に一致するモデルがありません",
         noneDetected: "モデルが検出されませんでした",
-        discovered: "検出済み",
+        shownInfo: "チェックしたモデルが選択肢の先頭に表示されます。残りも検索で見つかります。",
+        shownCount: "表示中 ({{count}})",
+        allShown: "すべてのモデルを表示中",
+        resetShown: "リセット",
+        resetShownLabel: "選択肢にすべてのモデルを表示",
+        shownReset: "すべてのモデルを表示しています",
+        failedToSaveShown: "表示するモデルを保存できませんでした",
+        noCustom: "カスタムモデルはありません",
+        title: "モデル",
         custom: "カスタムモデル",
         updated: "{{time}}に更新",
+      },
+      installation: {
+        title: "インストール",
+        version: "バージョン",
+        installed: "インストール済み",
+        notInstalled: "未インストール",
+        install: "インストール",
+        checking: "確認中...",
+        failed: "インストールを確認できませんでした",
+        updates: "アップデート",
+        upToDate: "最新です",
+        updateAvailable: "アップデートがあります",
+        updateInstructions: "アップデート手順",
+        update: "アップデート",
+        updating: "アップデート中...",
+        updated: "アップデート済み",
+        updateFailed: "アップデートに失敗しました",
+        outputTruncated: "以前の出力は破棄されました。",
+        updatesFailed: "アップデートを確認できませんでした",
+        installInstructions: "インストール手順",
       },
       diagnostic: {
         title: "診断",
@@ -3644,6 +4613,34 @@ export const ja: TranslationResources = {
         saving: "保存中...",
         cancel: "キャンセル",
       },
+      dangerZone: "危険な操作",
+      removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
     },
   },
+  externalProtocolPrompt: {
+    title: "外部リンクを開く",
+    message: "「{{protocol}}」リンクを別のアプリで開きますか？",
+    destinationLabel: "リンク",
+    alwaysAllow: "{{protocol}} リンクを常に許可する",
+    open: "開く",
+  },
+  workspaceSwitcher: {
+    title: "最近のワークスペース",
+    empty: "最近のワークスペースはありません",
+    hints: {
+      cycleKey: "Tab",
+      cycle: "移動",
+      jump: "ジャンプ",
+      releaseKey: "{{modifier}}を離す",
+      switch: "切り替え",
+      cancel: "キャンセル",
+    },
+  },
+  tunnels: {
+    unavailable: "利用不可",
+    loadingProviders: "トンネルプロバイダーを確認中...",
+    noProviders: "利用可能なトンネルプロバイダーがありません。",
+    retry: "再試行",
+  },
+  mcpServer: mcpServer.ja,
 } as const;

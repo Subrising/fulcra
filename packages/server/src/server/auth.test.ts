@@ -1,16 +1,16 @@
 import { describe, expect, test } from "vitest";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-
 import {
+  createRequireBearerMiddleware,
   extractHttpBearerToken,
   extractWsBearerProtocol,
   extractWsBearerToken,
   hashDaemonPassword,
-  isAgentMcpRequestAuthorized,
   isBearerTokenValidAsync,
+<<<<<<< HEAD
   selectDaemonProtocol,
+=======
+  resolveAgentMcpCaller,
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
   shouldBypassBearerAuth,
 } from "./auth.js";
 import {
@@ -19,12 +19,6 @@ import {
   daemonAuthProtocols,
 } from "@getpaseo/protocol/daemon-credential";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
-import {
-  deleteLocalCredential,
-  readLocalCredentialForTarget,
-  writeLocalCredential,
-} from "./local-credential.js";
-
 const CORRECT_PASSWORD_HASH = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
 
 describe("daemon bearer validator", () => {
@@ -73,15 +67,48 @@ describe("daemon bearer validator", () => {
     expect(shouldBypassBearerAuth("GET", "/api/health")).toBe(true);
     // Guarded by its own single-use download token, not the daemon password.
     expect(shouldBypassBearerAuth("GET", "/api/files/download")).toBe(true);
-    // Guarded by its own per-daemon-run capability token (see
-    // isAgentMcpRequestAuthorized), not the daemon password.
-    expect(shouldBypassBearerAuth("POST", "/mcp/agents")).toBe(true);
+    // Guarded by its own per-agent capability tokens and owner credentials
+    // (see resolveAgentMcpCaller), not the global daemon password middleware.
+    expect(shouldBypassBearerAuth("POST", "/_internal/mcp/agents")).toBe(true);
     // Everything else stays behind the daemon password.
     expect(shouldBypassBearerAuth("GET", "/api/status")).toBe(false);
     expect(shouldBypassBearerAuth("POST", "/api/files/upload")).toBe(false);
   });
+
+  test("returns 429 from HTTP bearer middleware when password verification is throttled", async () => {
+    const middleware = createRequireBearerMiddleware({
+      getPasswordHash: () => CORRECT_PASSWORD_HASH,
+      verifyPassword: async () => ({ ok: false, throttled: true }),
+    });
+    const req = {
+      method: "GET",
+      path: "/api/status",
+      header: (name: string) =>
+        name.toLowerCase() === "authorization" ? "Bearer guess" : undefined,
+    } as Parameters<typeof middleware>[0];
+    let statusCode: number | undefined;
+    let body: unknown;
+    const settled = new Promise<void>((resolve) => {
+      const res = {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          body = payload;
+          resolve();
+          return this;
+        },
+      } as unknown as Parameters<typeof middleware>[1];
+      middleware(req, res, () => resolve());
+    });
+    await settled;
+    expect(statusCode).toBe(429);
+    expect(body).toEqual({ error: "Too many authentication attempts" });
+  });
 });
 
+<<<<<<< HEAD
 describe("encoded credentials (F01)", () => {
   test("reads the password from the current and legacy subprotocols and from an encoded header", () => {
     const password = "a b,c/d\"e'f🔐";
@@ -102,56 +129,142 @@ describe("encoded credentials (F01)", () => {
 
 describe("agent MCP request authorizer", () => {
   const CAPABILITY_TOKEN = "cap-token-abc123";
+=======
+describe("agent MCP caller resolver", () => {
+  const AGENT_TOKEN = "agent-cap-token-abc123";
+  const resolveAgentToken = (token: string) => (token === AGENT_TOKEN ? "agent-1" : null);
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
 
-  test("allows any request when no daemon password is configured", async () => {
+  test("fails closed when Authorization is missing or unknown even on passwordless daemons", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: undefined,
-        capabilityToken: CAPABILITY_TOKEN,
+      await resolveAgentMcpCaller({
         authorizationHeader: undefined,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        passwordHash: undefined,
       }),
-    ).toBe(true);
+    ).toEqual({ kind: "unauthorized" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Basic dXNlcjpwYXNz",
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "unauthorized" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Bearer unknown-token",
+        queryCallerAgentId: "agent-1",
+        resolveAgentToken,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "unauthorized" });
   });
 
-  test("accepts the injected capability token", async () => {
+  test("resolves a valid per-agent capability token to its bound agentId", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
-        authorizationHeader: `Bearer ${CAPABILITY_TOKEN}`,
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        passwordHash: undefined,
       }),
-    ).toBe(true);
+    ).toEqual({ kind: "agent", agentId: "agent-1" });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: "agent-1",
+        resolveAgentToken,
+        passwordHash: CORRECT_PASSWORD_HASH,
+      }),
+    ).toEqual({ kind: "agent", agentId: "agent-1" });
   });
 
-  test("still accepts a valid daemon-password bearer", async () => {
+  test("forbids a per-agent capability token when query callerAgentId does not match", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        passwordHash: undefined,
+      }),
+    ).toEqual({
+      kind: "forbidden",
+      reason: "callerAgentId does not match token",
+    });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: `Bearer ${AGENT_TOKEN}`,
+        queryCallerAgentId: "",
+        resolveAgentToken,
+        passwordHash: undefined,
+      }),
+    ).toEqual({
+      kind: "forbidden",
+      reason: "callerAgentId does not match token",
+    });
+  });
+
+  test("authenticates IPC as owner on both passwordless and password-protected daemons", async () => {
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: undefined,
+        localIpc: true,
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        passwordHash: undefined,
+      }),
+    ).toEqual({ kind: "owner", callerAgentId: undefined });
+
+    expect(
+      await resolveAgentMcpCaller({
+        authorizationHeader: undefined,
+        localIpc: true,
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        passwordHash: CORRECT_PASSWORD_HASH,
+      }),
+    ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
+  });
+
+  test("authenticates daemon password as owner and surfaces throttled verification", async () => {
+    expect(
+      await resolveAgentMcpCaller({
         authorizationHeader: "Bearer correct-password",
+        queryCallerAgentId: "agent-2",
+        resolveAgentToken,
+        passwordHash: CORRECT_PASSWORD_HASH,
       }),
-    ).toBe(true);
-  });
+    ).toEqual({ kind: "owner", callerAgentId: "agent-2" });
 
-  test("rejects requests presenting neither the token nor a valid password", async () => {
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
-        authorizationHeader: undefined,
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Bearer wrong-password",
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        passwordHash: CORRECT_PASSWORD_HASH,
       }),
-    ).toBe(false);
+    ).toEqual({ kind: "unauthorized" });
+
     expect(
-      await isAgentMcpRequestAuthorized({
-        password: CORRECT_PASSWORD_HASH,
-        capabilityToken: CAPABILITY_TOKEN,
-        authorizationHeader: "Bearer wrong-token",
+      await resolveAgentMcpCaller({
+        authorizationHeader: "Bearer guess",
+        queryCallerAgentId: undefined,
+        resolveAgentToken,
+        passwordHash: CORRECT_PASSWORD_HASH,
+        verifyPassword: async () => ({ ok: false, throttled: true }),
       }),
-    ).toBe(false);
+    ).toEqual({ kind: "throttled" });
   });
 });
 
 describe("hello admission", () => {
+<<<<<<< HEAD
   test("never promotes an unpaired relay hello to owner authority", async () => {
     for (const credential of [
       undefined,
@@ -170,10 +283,14 @@ describe("hello admission", () => {
   });
 
   test("admits a stale local credential when no password is configured", async () => {
+=======
+  test("admits a stale local credential as unprotected when no password is configured", async () => {
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
     expect(
       await resolveSessionAdmission({
         credential: { kind: "localCredential", token: "stale" },
         passwordHash: undefined,
+<<<<<<< HEAD
         localCredential: "current",
         transport: "direct",
       }),
@@ -230,26 +347,19 @@ describe("hello admission", () => {
       await deleteLocalCredential(home);
       await rm(home, { recursive: true, force: true });
     }
+=======
+      }),
+    ).toMatchObject({ admission: { principalId: "owner", authMethod: "unprotected" } });
+>>>>>>> refs/remotes/upstream/tags/v0.22.0
   });
 
-  test("writes a private rotating credential and reads it only for the matching target", async () => {
-    const home = await mkdtemp(join(tmpdir(), "paseo-local-file-"));
-    try {
-      await writeFile(join(home, "paseo.pid"), JSON.stringify({ listen: "127.0.0.1:6767" }));
-      const first = await writeLocalCredential(home);
-      if (process.platform !== "win32") {
-        expect((await stat(join(home, "local-credential"))).mode & 0o777).toBe(0o600);
-      }
-      expect(readLocalCredentialForTarget(home, "tcp://localhost:6767")).toBe(first);
-      expect(readLocalCredentialForTarget(home, "tcp://remote.example:6767")).toBeNull();
-      const second = await writeLocalCredential(home);
-      expect(second).not.toBe(first);
-      expect((await readFile(join(home, "local-credential"), "utf8")).trim()).toBe(second);
-      await deleteLocalCredential(home);
-      expect(readLocalCredentialForTarget(home, "localhost:6767")).toBeNull();
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
+  test("rejects a replayed localCredential", async () => {
+    expect(
+      await resolveSessionAdmission({
+        credential: { kind: "localCredential", token: "current" },
+        passwordHash: CORRECT_PASSWORD_HASH,
+      }),
+    ).toMatchObject({ rejection: "incorrect_password" });
   });
 });
 
