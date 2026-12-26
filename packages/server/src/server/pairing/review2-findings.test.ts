@@ -270,7 +270,8 @@ describe("a write while a reader holds the file (Windows)", () => {
     const second = await pairDevice(home, B);
     busyRenames.left = 3;
     await revokePairedDevice(home, first);
-    expect(listPairedDevices(home, one).map((device) => device.deviceId)).toEqual([second]);
+    const { devices } = listPairedDevices(home, () => false);
+    expect(devices.map((device) => device.deviceId)).toEqual([second]);
     busyRenames.left = 1000;
     await expect(revokePairedDevice(home, second)).rejects.toThrow(/NOT saved/);
     expect(1000 - busyRenames.left).toBeLessThanOrEqual(30);
