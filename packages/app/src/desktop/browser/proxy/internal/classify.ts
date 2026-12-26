@@ -144,6 +144,20 @@ function findMatchingHostConnection(
   return null;
 }
 
+/** A paired-device route has no address to hand on: the pinned relay route of the same host stands in. */
+function dialable(
+  connection: HostConnection,
+  connections: readonly HostConnection[],
+): HostConnection {
+  if (connection.type !== "directTcp" || !connection.daemonPublicKeyB64) return connection;
+  return (
+    connections.find(
+      (other) =>
+        other.type === "relay" && other.daemonPublicKeyB64 === connection.daemonPublicKeyB64,
+    ) ?? connection
+  );
+}
+
 function unavailableWhileDisconnected(host: BrowserRoutingHost): UnsupportedRouting | null {
   if (host.connectionStatus === "connecting" || host.connectionStatus === "idle") {
     return { kind: "remote", support: "host_connecting" };
@@ -161,7 +175,9 @@ function originConnectionOf(origin: BrowserRoutingHost): string | null {
     origin.activeConnectionId,
     origin.activeConnection,
   );
-  return connection ? hostConnectionUri(connection, origin.serverId) : null;
+  return connection
+    ? hostConnectionUri(dialable(connection, origin.connections), origin.serverId)
+    : null;
 }
 
 function classifyRoutedHost(
@@ -236,7 +252,9 @@ export function classifyHostBrowserRouting(
     activeConnectionId,
     activeConnection,
   );
-  const target = matchedConnection ? extractBrowserProxyTarget(serverId, matchedConnection) : null;
+  const target = matchedConnection
+    ? extractBrowserProxyTarget(serverId, dialable(matchedConnection, connections))
+    : null;
   if (!target) {
     return { kind: "remote", support: "host_offline" };
   }

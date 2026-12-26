@@ -4,6 +4,7 @@ import { selectBestConnection } from "@/utils/connection-selection";
 import {
   canLearnDirectRoutesFrom,
   isDirectDeviceConnection,
+  hostConnectionUri,
   normalizeStoredHostProfile,
   withLearnedDirectDeviceRoutes,
   type HostConnection,
@@ -200,6 +201,14 @@ describe("route order: direct first, relay as fallback", () => {
       ["directDevice:10.0.0.5:1", { status: "unavailable" as const, latencyMs: null }],
     ]);
     expect(selectBestConnection({ candidates, probeByConnectionId: probes })).toBe(relay.id);
+  });
+});
+
+describe("a device route as a plain address", () => {
+  it("has none, so no password or unpinned dial goes to a learned address", () => {
+    const next = withLearnedDirectDeviceRoutes(host([relay]), [{ endpoint: "10.0.0.5:1" }], true);
+    const route = next.connections.find(isDirectDeviceConnection)!;
+    expect(hostConnectionUri(route, "srv")).toBeNull();
   });
 });
 

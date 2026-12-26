@@ -614,6 +614,8 @@ export function connectionFromListen(listen: string): HostConnection | null {
 export function hostConnectionUri(connection: HostConnection, serverId: string): string | null {
   switch (connection.type) {
     case "directTcp":
+      // A paired-device route signs in with the device key and a pinned host key. A plain address does neither.
+      if (connection.daemonPublicKeyB64) return null;
       return serializeConnectionUri({
         ...parseHostPort(connection.endpoint),
         useTls: connection.useTls ?? false,
