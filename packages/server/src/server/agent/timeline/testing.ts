@@ -75,6 +75,8 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
   readonly appends: TimelineEntry[][] = [];
   readRowsCalls = 0;
   failNextAppend = false;
+  /** The cause of that failure; "disk full" when unset. */
+  appendError?: Error;
   failNextRetire = false;
   failNextStampTurnMetrics = false;
 
@@ -101,7 +103,7 @@ export class DeferredTimelineBackend implements AgentTimelineBackend {
     return this.defer(async () => {
       if (this.failNextAppend) {
         this.failNextAppend = false;
-        throw new Error("disk full");
+        throw this.appendError ?? new Error("disk full");
       }
       const result = await this.inner.append(scope, entries);
       this.appends.push([...entries]);

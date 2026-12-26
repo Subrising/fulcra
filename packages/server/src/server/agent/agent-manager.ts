@@ -5227,6 +5227,13 @@ export class AgentManager {
         ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
         archivedAt: null,
         updatedAt: new Date().toISOString(),
+        // Startup recovery leaves archived records as they are. A restored chat must not continue
+        // by itself at a later start, so the old restart intent is removed here.
+        resumeOnStartup: false,
+        interruptedTurn: null,
+        ...(record.lastStatus === "running" || record.lastStatus === "initializing"
+          ? { lastStatus: "closed" as const }
+          : {}),
       };
       await registry.upsert(nextRecord);
     } catch (error) {
@@ -5626,6 +5633,8 @@ export class AgentManager {
       throw new Error("This prompt already has a receipt.");
   }
 
+  // Fulcra additions to an upstream method: the start steps share one failure path. A split would make each upstream merge harder.
+  // oxlint-disable-next-line complexity
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -8406,7 +8415,7 @@ export class AgentManager {
       type: "turn_failed",
       provider: event.provider,
       turnId: event.turnId,
-      error: "The daemon could not save the turn.",
+      error: agent.historySaveError,
     };
   }
 
@@ -8624,6 +8633,8 @@ export class AgentManager {
       this.logger.warn({ agentId: agent.id }, "Stopped repeated work without a tool action");
   }
 
+  // Fulcra additions to an upstream method: one switch over the event types. A split would make each upstream merge harder.
+  // oxlint-disable-next-line complexity
   private dispatchStreamEventByType(params: StreamEventDispatch): Promise<void> | undefined {
     const { agent, event, options, isForegroundEvent, eventTurnId, terminalDisposition, flags } =
       params;
@@ -9192,7 +9203,10 @@ export class AgentManager {
   private reportHistorySaveFailure(agentId: string, err: unknown): void {
     const agent = this.agents.get(agentId);
     if (!agent) return;
-    const reason = err instanceof Error ? err.message : String(err);
+    // The text reaches clients and finish notices, so a file path in the cause is left out.
+    const reason = (err instanceof Error ? err.message : String(err))
+      .replace(/(["'])[^"']*[\\/][^"']*\1/g, "<path>")
+      .replace(/(?:[A-Za-z]:)?(?:[\\/][^\s"',:)]+){2,}/g, "<path>");
     agent.historySaveError = `${HISTORY_SAVE_ERROR_PREFIX}: ${reason}`;
     agent.lastError = agent.historySaveError;
     if (agent.lifecycle === "idle") {
@@ -9812,6 +9826,8 @@ export class AgentManager {
       : next;
   }
 
+  // Fulcra additions to an upstream method: one place collects the launch options. A split would make each upstream merge harder.
+  // oxlint-disable-next-line complexity
   private async buildLaunchContext(
     agentId: string,
     client: AgentClient,

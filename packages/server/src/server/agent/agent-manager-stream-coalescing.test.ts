@@ -1347,11 +1347,15 @@ describe("target coalesced behavior", () => {
       session.pushEvent(assistant("final chunk", "codex", "turn"));
       session.pushEvent(terminalEvent("turn_completed", "turn"));
 
-      const completions = () =>
+      // The turn whose chunk was not saved ends as failed, with the saved reason.
+      const failures = () =>
         getStreamEvents(harness.events, agentId).filter(
-          (event) => event.type === "agent_stream" && event.event.type === "turn_completed",
+          (event) =>
+            event.type === "agent_stream" &&
+            event.event.type === "turn_failed" &&
+            event.event.error === "Conversation history could not be saved: disk full",
         );
-      await expect.poll(completions).toHaveLength(2);
+      await expect.poll(failures).toHaveLength(1);
       await harness.manager.flush();
       expect(harness.manager.getAgent(agentId)).toMatchObject({
         lifecycle: "error",

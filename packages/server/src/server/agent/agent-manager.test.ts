@@ -892,7 +892,7 @@ test("live tail review: first receipt replay precedes the provider start timeout
   }).then(async (result) => {
     if (result.disposition !== "turn_started") throw new Error("Turn missing");
     timerStarted = true;
-    await waitForAgentRunStartWithTimeout(manager, id, result.started);
+    return waitForAgentRunStartWithTimeout(manager, id, result.started);
   });
   await entered.promise;
   const waiting = [session.startCount, timerStarted];
@@ -1329,7 +1329,10 @@ test("an accepted prompt the timeline fails to commit surfaces a history error",
     await manager.appendTimelineItem(agent.id, earlier);
     await manager.flush();
     backend.failNextAppend = true;
-    await manager.runAgent(agent.id, "hello", { clientMessageId: "hello-client" });
+    // A turn that was not saved never reports success, and it says why.
+    await expect(
+      manager.runAgent(agent.id, "hello", { clientMessageId: "hello-client" }),
+    ).rejects.toThrow("Conversation history could not be saved: disk full");
     await manager.flush();
 
     expect(manager.getAgent(agent.id)).toMatchObject({
@@ -21860,5 +21863,34 @@ test("activity reads drop a closed parent while a later batch is pending", async
   } finally {
     resume.resolve();
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+  }
+});
+
+test("a history save error leaves file paths out of the agent error", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-history-path-"));
+  const backend = new DeferredTimelineBackend();
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    timeline: new AgentTimeline(backend),
+    logger: createTestLogger(),
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    backend.appendError = new Error(
+      "ENOSPC: no space left on device, write '/private/some one/paseo.db' (C:\\data\\paseo.db)",
+    );
+    backend.failNextAppend = true;
+    await expect(
+      manager.runAgent(agent.id, "hello", { clientMessageId: "hello-client" }),
+    ).rejects.toThrow(/no space left/);
+    const lastError = manager.getAgent(agent.id)?.lastError ?? "";
+    expect(lastError).toContain("<path>");
+    expect(lastError).not.toContain("some one");
+    expect(lastError).not.toContain("data");
+    await manager.closeAgent(agent.id);
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

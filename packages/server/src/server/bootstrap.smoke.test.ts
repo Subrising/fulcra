@@ -1688,7 +1688,8 @@ test("disabled recovery closes stale active records without resuming sessions", 
   const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
   try {
     const expected = records.map((record) =>
-      record.lastStatus === "running" || record.lastStatus === "initializing"
+      !record.archivedAt &&
+      (record.lastStatus === "running" || record.lastStatus === "initializing")
         ? { ...record, resumeOnStartup: false, lastStatus: "closed" as const }
         : record,
     );

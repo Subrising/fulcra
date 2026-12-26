@@ -1,3 +1,4 @@
+import { INTERRUPTED_RESUME_PROMPT } from "../limit-resume/service.js";
 import { AgentStorage } from "../agent/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -203,10 +204,12 @@ test.each([false, true])(
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line));
-      expect(recoveredPrompts.filter((entry) => entry.prompt === "Resume working.")).toHaveLength(
-        1,
-      );
-      const restored = recoveredPrompts.find((entry) => entry.prompt === "Resume working.").config;
+      expect(
+        recoveredPrompts.filter((entry) => entry.prompt === INTERRUPTED_RESUME_PROMPT),
+      ).toHaveLength(1);
+      const restored = recoveredPrompts.find(
+        (entry) => entry.prompt === INTERRUPTED_RESUME_PROMPT,
+      ).config;
       const original = recoveredPrompts.find((entry) =>
         String(entry.prompt).includes("HOLD_CHILD"),
       ).config;
@@ -368,7 +371,7 @@ test("a provider that is slow to reopen does not hold daemon startup", async () 
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line).prompt)
-          .filter((prompt) => prompt === "Resume working."),
+          .filter((prompt) => prompt === INTERRUPTED_RESUME_PROMPT),
       )
       .toHaveLength(1);
   } finally {
@@ -695,3 +698,62 @@ test("a message the saved timeline holds is not sent again after a crash mid-dis
     expect((await restarted.fetchAgent(agent.id))?.agent.status).toBe("closed");
   });
 }, 60000);
+
+test.each([false, true])(
+  "a chat archived while it runs gets no prompt after a restart and a restore (stale record=%s)",
+  async (stale) => {
+    const root = await mkdtemp(path.join(tmpdir(), "resume-archived-process-"));
+    const processes: ChildProcess[] = [];
+    let client: DaemonClient | undefined;
+    const settings = { resumeOnStartup: true };
+    try {
+      const first = await restartFixture(root, settings);
+      processes.push(first.child);
+      client = await connectClient(first.port);
+      const agentId = await createBusyAgent(client, first.paseoHome, first.cwd);
+      await client.archiveAgent(agentId);
+      await client.close();
+      await stopFixture(first.child, true);
+      if (stale) {
+        // What a crash between the last state write and the archive write leaves, and 0.2.48 data.
+        const storage = new AgentStorage(path.join(first.paseoHome, "agents"), createTestLogger());
+        const record = (await storage.get(agentId))!;
+        await storage.upsert({ ...record, lastStatus: "running", resumeOnStartup: true });
+      }
+
+      const second = await restartFixture(root, settings);
+      processes.push(second.child);
+      client = await connectClient(second.port);
+      await client.unarchiveAgent(agentId);
+      await client.close();
+      await stopFixture(second.child, false);
+
+      const third = await restartFixture(root, settings);
+      processes.push(third.child);
+      client = await connectClient(third.port);
+      // A second agent that is cut off proves that the recovery pass of a later start did run.
+      const control = await createBusyAgent(client, third.paseoHome, third.cwd);
+      await client.close();
+      await stopFixture(third.child, false);
+      const fourth = await restartFixture(root, settings);
+      processes.push(fourth.child);
+      client = await connectClient(fourth.port);
+      await expect
+        .poll(() => promptsContaining(root, INTERRUPTED_RESUME_PROMPT), SETTLE)
+        .toHaveLength(1);
+      expect(control).not.toBe(agentId);
+      const record = await new AgentStorage(
+        path.join(fourth.paseoHome, "agents"),
+        createTestLogger(),
+      ).get(agentId);
+      expect(record).toMatchObject({ lastStatus: "closed", resumeOnStartup: false });
+      const timeline = await client.fetchAgentTimeline(agentId, { direction: "tail" });
+      expect(JSON.stringify(timeline.entries)).toContain("HOLD_CHILD");
+    } finally {
+      await client?.close();
+      for (const child of processes.toReversed()) await stopFixture(child, true);
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  90000,
+);

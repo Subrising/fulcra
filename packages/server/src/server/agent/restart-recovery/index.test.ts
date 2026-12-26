@@ -248,12 +248,13 @@ test("startup recovery rewrites only records whose recovery state changes", asyn
       report: () => {},
     });
     await recovery.prepareStartup();
-    expect(written.sort()).toEqual(["initializing", "running", "stale-intent"]);
+    expect(written.sort()).toEqual(["initializing", "running"]);
     expect((await storage.get("running"))?.lastStatus).toBe("closed");
     expect((await storage.get("running"))?.resumeOnStartup).toBe(true);
     expect((await storage.get("initializing"))?.lastStatus).toBe("closed");
     expect((await storage.get("pending-closed"))?.resumeOnStartup).toBe(true);
-    expect((await storage.get("stale-intent"))?.resumeOnStartup).toBe(false);
+    // An archived record is not rewritten at boot. Unarchive removes its old intent.
+    expect((await storage.get("stale-intent"))?.resumeOnStartup).toBe(true);
     recovery.resumePending();
     const signal = new AbortController().signal;
     await recovery.waitForResume("pending-closed", signal);
