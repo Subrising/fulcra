@@ -134,7 +134,7 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
       cleanup: false,
     });
 
-    let staticDir1: string | null = daemon1.staticDir;
+    let staticDir1: string | null = daemon1.workDir;
     let staticDir2: string | null = null;
 
     try {
@@ -161,7 +161,7 @@ describe("ConnectionOfferV3 (daemon E2E)", () => {
         paseoHomeRoot: tempHomeRoot,
         cleanup: false,
       });
-      staticDir2 = daemon2.staticDir;
+      staticDir2 = daemon2.workDir;
 
       try {
         const offerUrl2 = await getPairingOfferUrl({
