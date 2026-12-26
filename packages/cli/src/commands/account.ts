@@ -8,6 +8,7 @@ import {
   switchSession,
 } from "@getpaseo/server/fulcra-accounts";
 import { connectToDaemon } from "../utils/client.js";
+import { terminalSafe } from "../utils/terminal-text.js";
 import { selectDaemonTarget } from "../utils/daemon-target.js";
 import { resolveAgentEntry } from "../utils/agent-directory.js";
 import { addJsonAndDaemonHostOptions } from "../utils/command-options.js";
@@ -121,7 +122,7 @@ export async function switchAccountSession(
   force: boolean,
 ) {
   // FU-496: the switch restarts the session's process. Ask first, so a refusal changes nothing.
-  const work = await client.checkAgentReload(session.id);
+  const work = (await client.checkAgentReload(session.id)).map(terminalSafe);
   if (work.length > 0 && !force) {
     throw new Error(
       `This session has background work that a switch ends: ${work.join(", ")}. Wait until it ends, stop it, or use --force.`,

@@ -102,6 +102,13 @@ test("refuses a switch while the session has background work, and changes nothin
   expect(await pinned(root)).toBe("Work");
 });
 
+test("control characters from the daemon do not reach the terminal", async () => {
+  const root = madeUpPool(two);
+  const fake = madeUpClient(['shell "a\u001b[2Jb\u009bc"']);
+  const { message } = await switchAccountSession(fake.client, root, session, "Other", true);
+  expect(message).not.toMatch(/\p{Cc}/u);
+});
+
 test("switches with --force and says what ended", async () => {
   const root = madeUpPool(two);
   const fake = madeUpClient(['shell "npm test"']);

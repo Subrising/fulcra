@@ -1,4 +1,4 @@
-import { listWorkEndedByReload } from "./agent/reload-work.js";
+import { listWorkEndedByReload, ReloadRefusedError } from "./agent/reload-work.js";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -6393,10 +6393,17 @@ export class Session {
 
   private async assertReloadEndsNoWork(agentId: string): Promise<void> {
     const work = await listWorkEndedByReload(this.agentManager, agentId);
-    if (work.length === 0) return;
-    throw new Error(
-      `This session has background work that a reload ends: ${work.join(", ")}. Wait until it ends, stop it, or use --force.`,
-    );
+    if (work.length > 0) throw new ReloadRefusedError(work);
+  }
+
+  private logRefreshFailure(error: unknown, agentId: string): string {
+    if (error instanceof ReloadRefusedError) {
+      const workCount = error.work.length;
+      this.sessionLogger.info({ agentId, workCount }, "Refused a reload: background work runs");
+      return error.detail;
+    }
+    this.sessionLogger.error({ err: error, agentId }, `Failed to refresh agent ${agentId}`);
+    return getErrorMessage(error);
   }
 
   private async handleRefreshAgentRequest(
@@ -6453,8 +6460,7 @@ export class Session {
         });
       }
     } catch (error) {
-      const message = getErrorMessage(error);
-      this.sessionLogger.error({ err: error, agentId }, `Failed to refresh agent ${agentId}`);
+      const message = this.logRefreshFailure(error, agentId);
       if (requestId) {
         this.emit({
           type: "rpc_error",

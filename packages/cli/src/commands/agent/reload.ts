@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
+import { terminalSafe } from "../../utils/terminal-text.js";
 import { resolveAgentEntry, type AgentLookupClient } from "../../utils/agent-directory.js";
 import type {
   CommandOptions,
@@ -92,7 +93,7 @@ export async function reloadAgent(
       options.force ? { force: true } : {},
     );
     if (ended.length > 0) {
-      process.stderr.write(`Ended by the reload: ${ended.join(", ")}.\n`);
+      process.stderr.write(`Ended by the reload: ${ended.map(terminalSafe).join(", ")}.\n`);
     }
 
     await client.close();
