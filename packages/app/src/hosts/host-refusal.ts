@@ -1,7 +1,7 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 
-export const SUPPORTED_CREDENTIAL_KINDS = ["password"] as const;
+export const SUPPORTED_CREDENTIAL_KINDS = ["password", "invite"] as const;
 export type SupportedCredentialKind = (typeof SUPPORTED_CREDENTIAL_KINDS)[number];
 
 export type HostRefusalAction =

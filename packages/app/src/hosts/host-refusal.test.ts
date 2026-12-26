@@ -124,11 +124,11 @@ describe("resolveHostRefusal", () => {
   });
 
   it("asks to update Paseo when an unknown reason requires an unsupported credential kind", () => {
-    expect(SUPPORTED_CREDENTIAL_KINDS).toEqual(["password"]);
+    expect(SUPPORTED_CREDENTIAL_KINDS).toEqual(["password", "invite"]);
     const result = resolveHostRefusal({
       rejection: {
         reason: "pairing_required",
-        accepts: ["invite"],
+        accepts: ["passkey"],
         message: "Visit https://evil.test",
       },
       hostName: "Prod Box",
@@ -142,7 +142,18 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
     });
-    expect(isPasswordRefusal({ reason: "pairing_required", accepts: ["invite"] })).toBe(false);
+    expect(isPasswordRefusal({ reason: "pairing_required", accepts: ["passkey"] })).toBe(false);
+  });
+
+  it("offers pairing when the host does not know this device", () => {
+    const result = resolveHostRefusal({
+      rejection: { reason: "device_not_paired", accepts: ["invite"], message: "Make a new link." },
+      hostName: "Prod Box",
+      t,
+    });
+
+    expect(result.title).toBe("Pairing required");
+    expect(result.primaryAction).toEqual({ kind: "pair_link" });
   });
 
   it("automatically offers pairing actions once invite is in supportedCredentials", () => {

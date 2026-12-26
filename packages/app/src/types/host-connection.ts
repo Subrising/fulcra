@@ -860,9 +860,12 @@ export function findReplacedRelayKey(
   daemonPublicKeyB64: string,
 ): string | null {
   for (const connection of connections) {
-    if (connection.type === "relay" && connection.daemonPublicKeyB64 !== daemonPublicKeyB64) {
-      return connection.daemonPublicKeyB64;
-    }
+    // COMPAT(pairedDevices048): a 0.2.48 direct route is pinned to the daemon key too.
+    const pinnedKey =
+      connection.type === "relay" || connection.type === "directTcp"
+        ? connection.daemonPublicKeyB64
+        : undefined;
+    if (pinnedKey && pinnedKey !== daemonPublicKeyB64) return pinnedKey;
   }
   return null;
 }
