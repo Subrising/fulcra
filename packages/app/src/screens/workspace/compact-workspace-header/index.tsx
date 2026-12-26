@@ -75,6 +75,8 @@ export function CompactWorkspaceHeader({
           inDesktopTitlebar={inDesktopTitlebar}
           title={title}
           titleTestID="workspace-header-title"
+          // A project name that only repeats the title leaves room for a long title to wrap.
+          titleLines={isSubtitleDistinct ? 1 : 2}
           subtitle={projectRow}
           loading={isLoading}
           actions={actionsInBar ? undefined : actions}

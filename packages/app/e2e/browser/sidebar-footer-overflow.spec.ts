@@ -31,7 +31,7 @@ test.beforeEach(async ({ page }) => {
   await seedSidebarFooterPreferences(page, [{ key: "usage", visible: false }]);
 });
 
-const TOUCH_CONTROL = 44;
+const TOUCH_CONTROL = 48;
 const MIN_SIDEBAR_WIDTH = 200;
 const ALL_INLINE = [
   "sidebar-add-project",
@@ -42,13 +42,8 @@ const ALL_INLINE = [
   "sidebar-help",
   "sidebar-settings",
 ];
-// Seven 44pt buttons and the row's padding need 324pt; 200pt holds three and the caret.
-const NARROW_TOUCH_LINE = [
-  "sidebar-add-project",
-  "sidebar-hosts-trigger",
-  "sidebar-footer-overflow",
-  "sidebar-settings",
-];
+// Seven 48pt buttons and the row's padding need 353pt; 200pt holds two and the caret.
+const NARROW_TOUCH_LINE = ["sidebar-add-project", "sidebar-footer-overflow", "sidebar-settings"];
 
 test.describe("Sidebar footer on a touch screen", () => {
   test.use({ viewport: { width: 1280, height: 800 }, hasTouch: true });
@@ -66,6 +61,7 @@ test.describe("Sidebar footer on a touch screen", () => {
       await openFooterOverflow(page);
       await expectFooterOverflowActions(page, [
         "Usage",
+        "Hosts",
         "Schedules",
         "Archived",
         "Help and support",
@@ -97,7 +93,7 @@ test.describe("Sidebar footer on a touch screen", () => {
   });
 
   test("a wide-enough sidebar keeps all seven actions inline", async ({ page }) => {
-    await seedDockedSidebarWidth(page, 326);
+    await seedDockedSidebarWidth(page, 356);
     await gotoAppShell(page);
     await expectFooterLine(page, { testIDs: ALL_INLINE, controlSize: TOUCH_CONTROL });
   });

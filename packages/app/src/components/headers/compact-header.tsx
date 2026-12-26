@@ -1,4 +1,4 @@
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
@@ -19,7 +19,7 @@ import {
   HEADER_TOP_PADDING_MOBILE,
 } from "@/constants/layout";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
-import { WindowChromeSafeArea } from "@/utils/desktop-window";
+import { useHasOwnedWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { useTopBand } from "@/window-layout";
 
@@ -35,6 +35,8 @@ interface CompactHeaderProps {
   onBack?: () => void;
   title?: string;
   titleTestID?: string;
+  /** How many lines the title may take. */
+  titleLines?: number;
   /** A line under the title. */
   subtitle?: ReactNode;
   /** Show a placeholder instead of the title while it loads. */
@@ -59,6 +61,7 @@ export function CompactHeader({
   onBack,
   title,
   titleTestID,
+  titleLines = 1,
   subtitle,
   loading = false,
   actions,
@@ -67,7 +70,10 @@ export function CompactHeader({
   const insets = useSafeAreaInsets();
   const { fontScale } = useViewportSnapshot();
   const inTopBand = useTopBand() !== null;
-  const usesTitlebarHeight = inTopBand || inDesktopTitlebar;
+  // Fulcra: a narrow desktop window has window buttons at the top left. Beside them the title has no
+  // room, so the whole header goes below them and gets the full width, as on a phone.
+  const belowWindowButtons = useHasOwnedWindowChromeObstruction("top-left") && !inTopBand;
+  const usesTitlebarHeight = inTopBand || (inDesktopTitlebar && !belowWindowButtons);
   const rootStyle = useMemo(
     () => [
       styles.root,
@@ -83,14 +89,15 @@ export function CompactHeader({
   return (
     <IconButtonChromeProvider value="header-island">
       <TitlebarDragSurface style={styles.chromeContainer}>
-        <WindowChromeSafeArea placement="inline">
+        {belowWindowButtons ? <WindowChromeSafeArea placement="below" /> : null}
+        <HeaderSideArea beside={!belowWindowButtons}>
           <View style={rootStyle} testID={testID}>
             <View
               style={[
                 usesTitlebarHeight
                   ? styles.titlebarRow
                   : [styles.row, { height: compactHeaderInnerHeight(fontScale) }],
-                inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
+                usesTitlebarHeight && inDesktopTitlebar && styles.desktopTitlebarDividerSpace,
               ]}
             >
               <View style={styles.island}>
@@ -101,24 +108,32 @@ export function CompactHeader({
                   loading={loading}
                   title={title}
                   titleTestID={titleTestID}
+                  titleLines={titleLines}
                   subtitle={subtitle}
                 />
               </View>
               {actions ? <View style={styles.actionsIsland}>{actions}</View> : null}
             </View>
           </View>
-        </WindowChromeSafeArea>
+        </HeaderSideArea>
       </TitlebarDragSurface>
     </IconButtonChromeProvider>
   );
+}
+
+/** Keeps the header clear of window buttons that sit beside it. */
+function HeaderSideArea({ beside, children }: { beside: boolean; children: ReactElement }) {
+  if (!beside) return children;
+  return <WindowChromeSafeArea placement="inline">{children}</WindowChromeSafeArea>;
 }
 
 function CompactHeaderTitle({
   loading,
   title,
   titleTestID,
+  titleLines,
   subtitle,
-}: Pick<CompactHeaderProps, "title" | "titleTestID" | "subtitle"> & {
+}: Pick<CompactHeaderProps, "title" | "titleTestID" | "titleLines" | "subtitle"> & {
   loading: boolean;
 }) {
   if (loading) {
@@ -129,7 +144,7 @@ function CompactHeaderTitle({
       {title ? (
         <Text
           style={subtitle ? styles.title : styles.singleLineTitle}
-          numberOfLines={1}
+          numberOfLines={titleLines}
           testID={titleTestID}
         >
           {title}

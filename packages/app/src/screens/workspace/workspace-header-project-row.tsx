@@ -25,12 +25,13 @@ export function WorkspaceHeaderProjectRow({
 }) {
   const isCompact = useIsCompactFormFactor();
   const hostBadge = useHostBadges({ enabled: isCompact }).get(serverId) ?? null;
-  const showProject = subtitle !== null && (isSubtitleDistinct || isCompact);
+  // Fulcra: a name the title already shows gives its room to the machine, so that neither is cut.
+  const showProject = subtitle !== null && (isSubtitleDistinct || (isCompact && !hostBadge));
   if (!showProject && !hostBadge) {
     return null;
   }
   return (
-    <View style={[styles.row, isCompact && styles.rowCompact]}>
+    <View style={styles.row}>
       {showProject ? (
         <Text
           testID="workspace-header-subtitle"
@@ -40,7 +41,7 @@ export function WorkspaceHeaderProjectRow({
           {subtitle}
         </Text>
       ) : null}
-      {showProject && hostBadge && !isCompact ? <Text style={styles.separator}>·</Text> : null}
+      {showProject && hostBadge ? <Text style={styles.separator}>·</Text> : null}
       {hostBadge ? <HostBadge badge={hostBadge} /> : null}
     </View>
   );
@@ -55,11 +56,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1.5],
     minWidth: 0,
     flexShrink: 1,
-  },
-  // A phone has no room for both names side by side: the machine goes to a second line.
-  rowCompact: {
-    flexWrap: "wrap",
-    rowGap: 0,
   },
   project: {
     color: theme.colors.foregroundMuted,
