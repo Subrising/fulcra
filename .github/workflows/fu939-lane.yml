@@ -1,0 +1,81 @@
+name: FU-939 lane proof
+# Temporary: runs the merge step of merge-pr.yml under a copy of the rules of main. It publishes nothing.
+on:
+  pull_request:
+    branches: [test/lane-base]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  ci-passed:
+    name: ci-passed
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+  merge:
+    needs: ci-passed
+    if: ${{ !cancelled() && github.actor == github.repository_owner }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      PR: ${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: test/lane-base
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          git fetch --no-tags origin "$SHA"
+          gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+      - name: New merge step
+        id: merge
+        run: |
+          set -euo pipefail
+          title=$(jq -r --arg pr "$PR" '"Fulcra " + .title + " (#" + $pr + ")"' "$RUNNER_TEMP/pr.json")
+          base=$(git rev-parse origin/test/lane-base)
+          tree=$(git rev-parse "$SHA^{tree}")
+          jq -n --arg message "$title" --arg tree "$tree" --arg base "$base" --arg sha "$SHA" \
+            '{name: "Subrising", email: "9071774+Subrising@users.noreply.github.com"} as $owner
+            | {message: $message, tree: $tree, parents: [$base, $sha], author: $owner, committer: $owner}' \
+            > "$RUNNER_TEMP/new-commit.json"
+          refuse() {
+            reason=$(jq -r '.message // empty' "$1" 2>/dev/null | tr '\r\n' '  ' || true)
+            echo "::error title=Merge refused::$2 PR #$PR is not merged. GitHub says: ${reason:-no reason given}"
+            exit 1
+          }
+          # This commit object belongs to no branch until the update of main below.
+          gh api --method POST "repos/$GH_REPO/git/commits" --input "$RUNNER_TEMP/new-commit.json" > "$RUNNER_TEMP/created.json" ||
+            refuse "$RUNNER_TEMP/created.json" "GitHub did not make the merge commit. main is unchanged."
+          merged=$(jq -er '.sha' "$RUNNER_TEMP/created.json")
+          [[ "$merged" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          # The update is one step: main moves to the merge commit, or it does not move.
+          gh api --method PATCH "repos/$GH_REPO/git/refs/heads/test/lane-base" -f sha="$merged" -F force=false > "$RUNNER_TEMP/ref.json" || true
+          if ! jq -e --arg sha "$merged" '.object.sha == $sha' "$RUNNER_TEMP/ref.json"; then
+            # No good answer: read main. A lost answer after a good update must not look like a refusal.
+            now=$(gh api "repos/$GH_REPO/git/ref/heads/test/lane-base" | jq -er '.object.sha')
+            if [ "$now" != "$merged" ]; then
+              refuse "$RUNNER_TEMP/ref.json" "GitHub refused to move main to the merge commit. main is at ${now:0:12}."
+            fi
+          fi
+          echo "sha=$merged" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the merged state
+        env:
+          MERGED: ${{ steps.merge.outputs.sha }}
+        run: |
+          set -euo pipefail
+          for _ in $(seq 20); do
+            gh api "repos/$GH_REPO/pulls/$PR" > "$RUNNER_TEMP/merged-pr.json"
+            if jq -e --arg sha "$MERGED" '.merged == true and .merge_commit_sha == $sha' "$RUNNER_TEMP/merged-pr.json"; then exit 0; fi
+            sleep "${MERGE_POLL_SECONDS:-3}"
+          done
+          echo "::error title=PR state not read::main has the merge commit ${MERGED:0:12}, but GitHub does not show PR #$PR as merged. Do not start this merge again. The ci-passed record on main is missing."
+          exit 1
+
+      - name: Pulls merge way of today, only after a refusal
+        if: ${{ failure() && steps.merge.outcome == 'failure' }}
+        run: |
+          gh api --method PUT "repos/$GH_REPO/pulls/$PR/merge" -f sha="$SHA" -f merge_method=merge || true
