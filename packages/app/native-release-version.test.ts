@@ -19,7 +19,7 @@ const MANAGED_ENV_KEYS = [
   "PASEO_NIGHTLY_VERSION",
   "PASEO_NIGHTLY_COMMIT",
   "GOOGLE_SERVICES_FILE_PROD",
-  "GOOGLE_SERVICES_FILE_NIGHTLY",
+  "ORCA_GOOGLE_SERVICES_FILE_NIGHTLY",
 ] as const;
 
 const originalEnv = Object.fromEntries(MANAGED_ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -159,7 +159,7 @@ describe("native release version", () => {
     expect(nightly.android.versionCode).toBeUndefined();
   });
 
-  it("builds iOS Nightly app.config.js with pinned 0.999.0 version, YYYYMMDDNN build number, and shared sh.paseo bundle ID", () => {
+  it("builds iOS Nightly app.config.js with pinned 0.999.0 version, YYYYMMDDNN build number, and shared Fulcra bundle ID", () => {
     withEnv({
       PASEO_IOS_NIGHTLY: "1",
       PASEO_NIGHTLY_VERSION: "0.21.4-nightly.20261214.2",
@@ -167,9 +167,9 @@ describe("native release version", () => {
     });
 
     const iosNightly = loadAppConfig({ config: { version: "0.21.3" } });
-    expect(iosNightly.name).toBe("Paseo");
+    expect(iosNightly.name).toBe("Fulcra");
     expect(iosNightly.version).toBe("0.999.0");
-    expect(iosNightly.ios.bundleIdentifier).toBe("sh.paseo");
+    expect(iosNightly.ios.bundleIdentifier).toBe("dev.orca.workspace");
     expect(iosNightly.ios.buildNumber).toBe("2026121402");
     expect(iosNightly.android.versionCode).toBeUndefined();
     expect(iosNightly.extra.nightlyVersion).toBe("0.21.4-nightly.20261214.2");
@@ -189,26 +189,26 @@ describe("native release version", () => {
     expect(iosNightly.extra.nightlyVersion).toBe("0.21.4-nightly.20261214.3");
   });
 
-  it("builds Android Nightly app.config.js with sh.paseo.nightly, Paseo Nightly name, YYYYMMDDNN versionCode, and optional Firebase file", () => {
+  it("builds Android Nightly app.config.js with dev.orca.workspace.nightly, Fulcra Nightly name, YYYYMMDDNN versionCode, and optional Firebase file", () => {
     withEnv({
       PASEO_ANDROID_NIGHTLY: "1",
       PASEO_NIGHTLY_VERSION: "0.21.4-nightly.20261214.1",
       PASEO_NIGHTLY_COMMIT: "428d938735f8",
       GOOGLE_SERVICES_FILE_PROD: "/tmp/prod-google-services.json",
-      GOOGLE_SERVICES_FILE_NIGHTLY: undefined,
+      ORCA_GOOGLE_SERVICES_FILE_NIGHTLY: undefined,
     });
 
     const withoutFirebase = loadAppConfig({ config: { version: "0.21.3" } });
-    expect(withoutFirebase.name).toBe("Paseo Nightly");
+    expect(withoutFirebase.name).toBe("Fulcra Nightly");
     expect(withoutFirebase.version).toBe("0.21.4-nightly.20261214.1");
-    expect(withoutFirebase.android.package).toBe("sh.paseo.nightly");
+    expect(withoutFirebase.android.package).toBe("dev.orca.workspace.nightly");
     expect(withoutFirebase.android.versionCode).toBe(2026121401);
     expect(withoutFirebase.android.googleServicesFile).toBeUndefined();
     expect(withoutFirebase.ios.buildNumber).toBeUndefined();
     expect(withoutFirebase.extra.nightlyVersion).toBe("0.21.4-nightly.20261214.1");
     expect(withoutFirebase.extra.nightlyCommit).toBe("428d938735f8");
 
-    withEnv({ GOOGLE_SERVICES_FILE_NIGHTLY: "/tmp/nightly-google-services.json" });
+    withEnv({ ORCA_GOOGLE_SERVICES_FILE_NIGHTLY: "/tmp/nightly-google-services.json" });
     const withFirebase = loadAppConfig({ config: { version: "0.21.3" } });
     expect(withFirebase.android.googleServicesFile).toBe("/tmp/nightly-google-services.json");
   });
@@ -233,7 +233,7 @@ describe("native release version", () => {
     withEnv({ PASEO_FDROID_BUILD: "1" });
     const fdroid = loadAppConfig({ config: { version: "0.21.4" } });
     expect(fdroid.version).toBe("0.21.4");
-    expect(fdroid.android.package).toBe("sh.paseo");
+    expect(fdroid.android.package).toBe("dev.orca.workspace");
     expect(fdroid.android.versionCode).toBe(21004);
     expect(fdroid.extra.fdroidBuild).toBe(true);
   });

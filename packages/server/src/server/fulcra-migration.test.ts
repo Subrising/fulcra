@@ -1,5 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -8,6 +7,7 @@ import {
   readPersistedConfig,
 } from "./persisted-config.js";
 import { AgentStorage, parseStoredAgentRecord } from "./agent/agent-storage.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 
@@ -16,27 +16,21 @@ const legacy = {
   idleLeadNudgeMinIntervalMinutes: 45,
 };
 function copy(config: unknown) {
-  const home = mkdtempSync(join(tmpdir(), "fulcra-migrate-"));
+  const home = createTempDirSync("fulcra-migrate-");
   const file = join(home, "config.json");
   writeFileSync(file, JSON.stringify(config));
   return { home, read: () => readFileSync(file, "utf8") };
 }
 it.each([loadPersistedConfig, loadPersistedConfigAsync])(
-  "Fulcra migration validates then saves once with %s",
+  "Fulcra migration reads the old places and leaves config.json as it was, with %s",
   async (load) => {
     const data = { app: { baseUrl: null }, daemon: { ...legacy, listen: "127.0.0.1:12345" } };
     const { home, read } = copy(data);
+    const before = read();
     expect(readPersistedConfig(home)).toMatchObject({ fulcra: legacy });
-    expect(JSON.parse(read())).toEqual(data);
-    await load(home);
-    const persisted = read();
-    expect(JSON.parse(persisted)).toEqual({
-      app: {},
-      daemon: { listen: data.daemon.listen },
-      fulcra: legacy,
-    });
-    await load(home);
-    expect(read()).toBe(persisted);
+    expect(await load(home)).toMatchObject({ fulcra: legacy });
+    expect(read()).toBe(before);
+    expect(readFileSync(join(home, "config.json.before-0222"), "utf8")).toBe(before);
   },
 );
 it.each([
@@ -65,7 +59,7 @@ it("Fulcra migration uses explicit settings before old values and retains an app
   });
 });
 it("Fulcra migration only resumes the same interrupted turn once and leaves archived records untouched", async () => {
-  const home = mkdtempSync(join(tmpdir(), "fulcra-resume-"));
+  const home = createTempDirSync("fulcra-resume-");
   const storage = new AgentStorage(home, createTestLogger());
   const now = new Date().toISOString();
   const interruptedTurn = {
