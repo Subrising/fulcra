@@ -21,6 +21,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)
 RESOURCES_DIR=$(CDPATH= cd -- "${SCRIPT_DIR}/.." && pwd)
 
 MACOS_DIR="${RESOURCES_DIR}/../MacOS"
+<<<<<<< HEAD
 
 # electron-builder names the packaged executable, the Helper app and the Linux
 # launcher after productName, which is Fulcra now, was Orca before that and Paseo
@@ -32,11 +33,16 @@ MACOS_DIR="${RESOURCES_DIR}/../MacOS"
 # "not found relative to /opt/Orca/resources".
 APP_NAMES="Fulcra Orca Paseo"
 APP_EXECUTABLE=""
+=======
+MACOS_HELPER_EXECUTABLE="${RESOURCES_DIR}/../Frameworks/Paseo Helper (Plugin).app/Contents/MacOS/Paseo Helper (Plugin)"
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
 
-# macOS CLI invocations must enter Electron through the agent Helper. Launching
-# the main APPL executable here makes later daemon supervision inherit app UI
-# lifecycle behavior.
+# macOS CLI invocations must enter Electron through the Plugin Helper: it runs
+# as an LSUIElement agent (avoiding main APPL Dock/UI lifecycle inheritance)
+# and is the only helper signed with disable-library-validation so daemon and
+# forked plugin workers can load third-party native .node addons.
 if [ -d "${MACOS_DIR}" ]; then
+<<<<<<< HEAD
   for APP_NAME in ${APP_NAMES}; do
     CANDIDATE="${RESOURCES_DIR}/../Frameworks/${APP_NAME} Helper.app/Contents/MacOS/${APP_NAME} Helper"
     if [ -x "${CANDIDATE}" ]; then
@@ -46,6 +52,10 @@ if [ -d "${MACOS_DIR}" ]; then
   done
   if [ -z "${APP_EXECUTABLE}" ]; then
     echo "Bundled Helper executable not found under ${RESOURCES_DIR}/../Frameworks (tried: ${APP_NAMES})" >&2
+=======
+  if [ ! -x "${MACOS_HELPER_EXECUTABLE}" ]; then
+    echo "Bundled Paseo Helper (Plugin) executable not found at ${MACOS_HELPER_EXECUTABLE}" >&2
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
     exit 1
   fi
 else

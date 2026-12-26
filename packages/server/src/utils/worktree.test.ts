@@ -3,8 +3,13 @@ import {
   createWorktree as createWorktreePrimitive,
   deriveWorktreeProjectHash,
   deletePaseoWorktree,
+<<<<<<< HEAD
   finishInterruptedWorktreeAdd,
+=======
+  readWorktreeHead,
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
   isPaseoOwnedWorktreeCwd,
+  listPaseoWorktrees,
   mapWorkspaceCwdToWorktree,
   runWorktreeTeardownCommands,
   slugify,
@@ -62,7 +67,12 @@ function createLegacyWorktreeForTest(
 // A remote that accepts connections and never answers, like a VPN-only host while off the VPN.
 async function startSilentRemote(): Promise<{ url: string; close: () => Promise<void> }> {
   const connections = new Set<Socket>();
-  const server = createServer((socket) => connections.add(socket));
+  const server = createServer((socket) => {
+    connections.add(socket);
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNRESET") throw error;
+    });
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo;
   return {
@@ -100,6 +110,14 @@ describe("paseo worktree manager", () => {
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
+
+  function cloneBareRepository(): string {
+    const bareRepo = join(tempDir, "bare.git");
+    execFileSync("git", ["clone", "--bare", "-q", repoDir, bareRepo]);
+    // A bare clone does not copy the checkout's local config; its linked worktrees share this one.
+    execFileSync("git", ["--git-dir", bareRepo, "config", "core.autocrlf", "false"]);
+    return bareRepo;
+  }
 
   it.each([
     { existing: [], preferred: "main/patch-1", expected: "main-1/patch-1" },
@@ -194,6 +212,7 @@ describe("paseo worktree manager", () => {
     });
   });
 
+<<<<<<< HEAD
   // FU-372: a slow disk made `git worktree add` outlive its limit. The kill left a locked worktree, an index.lock
   // and a partial file set, and no agent was created.
   it("finishes a worktree checkout that a timeout killed part-way", async () => {
@@ -307,6 +326,100 @@ describe("paseo worktree manager", () => {
         cause,
       }),
     ).rejects.toBe(cause);
+=======
+  it("retains bounded diagnostic text per teardown output stream", async () => {
+    const limit = 1024 * 1024;
+    writeFileSync(
+      join(repoDir, "paseo.json"),
+      JSON.stringify({
+        worktree: {
+          teardown: `node -e "process.stdout.write('x'.repeat(${2 * limit})); process.stderr.write('y'.repeat(${2 * limit}))"`,
+        },
+      }),
+    );
+
+    const [result] = await runWorktreeTeardownCommands({
+      worktreePath: repoDir,
+      repoRootPath: repoDir,
+      branchName: "main",
+    });
+
+    expect({
+      exitCode: result.exitCode,
+      stdoutLength: result.stdout.length,
+      stderrLength: result.stderr.length,
+    }).toEqual({ exitCode: 0, stdoutLength: limit, stderrLength: limit });
+  });
+
+  it("stops teardown at its deadline while a plugin hook is pending, without starting the command", async () => {
+    writeFileSync(
+      join(repoDir, "paseo.json"),
+      JSON.stringify({
+        worktree: {
+          teardown: `node -e "require('fs').writeFileSync('ran.txt', 'ran')"`,
+          teardownTimeoutMs: 100,
+        },
+      }),
+    );
+    let hookDone!: () => void;
+    const hookSettled = new Promise<void>((resolve) => {
+      hookDone = resolve;
+    });
+
+    const startedAt = Date.now();
+    await expect(
+      runWorktreeTeardownCommands({
+        worktreePath: repoDir,
+        repoRootPath: repoDir,
+        branchName: "main",
+        prepareCommand: async ({ env }) => {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          hookDone();
+          return { env };
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "WorktreeTeardownError",
+      message: `Worktree teardown command failed: node -e "require('fs').writeFileSync('ran.txt', 'ran')"\nTimed out after 0.1s`,
+      results: [],
+    });
+    expect(Date.now() - startedAt).toBeLessThan(900);
+    // The hook answering after the deadline does not start the command.
+    await hookSettled;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(existsSync(join(repoDir, "ran.txt"))).toBe(false);
+  });
+
+  it("keeps a deleted worktree separate from the Paseo worktree that holds its daemon home", async () => {
+    const outer = await createLegacyWorktreeForTest({
+      branchName: "outer-branch",
+      cwd: repoDir,
+      baseBranch: "main",
+      worktreeSlug: "outer",
+      paseoHome,
+    });
+    const nestedPaseoHome = join(outer.worktreePath, ".dev-home");
+    const inner = await createLegacyWorktreeForTest({
+      branchName: "inner-branch",
+      cwd: repoDir,
+      baseBranch: "main",
+      worktreeSlug: "inner",
+      paseoHome: nestedPaseoHome,
+    });
+    rmSync(inner.worktreePath, { recursive: true, force: true });
+    execFileSync("git", ["worktree", "prune"], { cwd: repoDir });
+
+    await expect(
+      isPaseoOwnedWorktreeCwd(inner.worktreePath, { paseoHome: nestedPaseoHome }),
+    ).resolves.toMatchObject({ allowed: true, worktreePath: inner.worktreePath });
+
+    await deletePaseoWorktree({
+      cwd: repoDir,
+      worktreePath: inner.worktreePath,
+      paseoHome: nestedPaseoHome,
+    });
+    expect(existsSync(join(outer.worktreePath, "file.txt"))).toBe(true);
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
   });
 
   it("rejects paths that are not under the paseo worktrees root", async () => {
@@ -398,7 +511,99 @@ describe("paseo worktree manager", () => {
     });
   });
 
+<<<<<<< HEAD
   it("keeps a worktree whose Git admin directory is missing", async () => {
+=======
+  it("creates and removes a worktree from a bare repository with no linked checkouts", async () => {
+    const bareRepo = cloneBareRepository();
+
+    const created = await createLegacyWorktreeForTest({
+      branchName: "from-bare",
+      cwd: bareRepo,
+      baseBranch: "main",
+      worktreeSlug: "from-bare",
+      paseoHome,
+    });
+    expect(readFileSync(join(created.worktreePath, "file.txt"), "utf8")).toBe("hello\n");
+
+    await deletePaseoWorktree({ cwd: bareRepo, worktreePath: created.worktreePath, paseoHome });
+    expect(existsSync(created.worktreePath)).toBe(false);
+    expect(
+      execFileSync("git", ["--git-dir", bareRepo, "worktree", "list", "--porcelain"], {
+        encoding: "utf8",
+      }),
+    ).not.toContain(created.worktreePath);
+  });
+
+  it("lists the worktrees of a bare repository that only Paseo checkouts use", async () => {
+    const bareRepo = cloneBareRepository();
+    const created = await createLegacyWorktreeForTest({
+      branchName: "listed",
+      cwd: bareRepo,
+      baseBranch: "main",
+      worktreeSlug: "listed",
+      paseoHome,
+    });
+
+    const worktrees = await listPaseoWorktrees({ cwd: bareRepo, paseoHome });
+
+    expect(worktrees.map((entry) => [entry.path, entry.branchName])).toEqual([
+      [realpathSync.native(created.worktreePath), "listed"],
+    ]);
+  });
+
+  it.each([false, true])(
+    "archives a worktree with an initialized submodule (dirty: %s)",
+    async (dirty) => {
+      const submoduleRepo = join(tempDir, "submodule-source");
+      execFileSync("git", ["clone", "--local", repoDir, submoduleRepo], {
+        stdio: "pipe",
+      });
+      execFileSync(
+        "git",
+        ["-c", "protocol.file.allow=always", "submodule", "add", submoduleRepo, "submodule"],
+        {
+          cwd: repoDir,
+          stdio: "pipe",
+        },
+      );
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "Add submodule"], {
+        cwd: repoDir,
+        stdio: "pipe",
+      });
+      const { worktreePath } = await createLegacyWorktreeForTest({
+        branchName: "with-submodule",
+        cwd: repoDir,
+        baseBranch: "main",
+        worktreeSlug: "with-submodule",
+        paseoHome,
+      });
+      execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "update", "--init"], {
+        cwd: worktreePath,
+        stdio: "pipe",
+      });
+
+      const remove = () =>
+        deletePaseoWorktree({
+          cwd: repoDir,
+          worktreePath,
+          paseoHome,
+          force: false,
+        });
+      if (dirty) {
+        const untracked = join(worktreePath, "submodule", "keep.txt");
+        writeFileSync(untracked, "keep");
+        await expect(remove()).rejects.toThrow("The worktree has uncommitted changes.");
+        expect(readFileSync(untracked, "utf8")).toBe("keep");
+      } else {
+        await remove();
+        expect(existsSync(worktreePath)).toBe(false);
+      }
+    },
+  );
+
+  it("deletes a worktree whose .git admin dir has already been removed", async () => {
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
     const created = await createLegacyWorktreeForTest({
       branchName: "orphan-delete-branch",
       cwd: repoDir,
@@ -422,7 +627,34 @@ describe("paseo worktree manager", () => {
     expect(existsSync(created.worktreePath)).toBe(true);
   });
 
+<<<<<<< HEAD
   it("accepts a worktree when Git reports its source through native and long path spellings", async () => {
+=======
+  it("does not read a parent repository's HEAD when the worktree has no .git", async () => {
+    const directory = join(repoDir, "missing-worktree");
+    mkdirSync(directory);
+    await expect(readWorktreeHead(directory)).resolves.toBeNull();
+  });
+
+  it("keeps a worktree when writing its retention ref fails", async () => {
+    const created = await createLegacyWorktreeForTest({
+      branchName: "ref-write-failure",
+      cwd: repoDir,
+      baseBranch: "main",
+      worktreeSlug: "ref-write-failure",
+      paseoHome,
+    });
+    mkdirSync(join(repoDir, ".git", "refs", "paseo"), { recursive: true });
+    writeFileSync(join(repoDir, ".git", "refs", "paseo", "kept-commits"), "blocked\n");
+
+    await expect(
+      deletePaseoWorktree({ cwd: repoDir, worktreePath: created.worktreePath, paseoHome }),
+    ).rejects.toThrow();
+    expect(existsSync(created.worktreePath)).toBe(true);
+  });
+
+  it("deletes a worktree when Git reports its source through native and long path spellings", async () => {
+>>>>>>> refs/remotes/upstream/tags/v0.20.2
     const created = await createLegacyWorktreeForTest({
       branchName: "identity-delete",
       cwd: repoDir,
