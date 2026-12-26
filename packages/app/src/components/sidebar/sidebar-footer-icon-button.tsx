@@ -2,11 +2,11 @@ import { useMemo, type ComponentProps, type ReactNode, type RefObject } from "re
 // oxlint-disable-next-line paseo/no-raw-pressable -- Sidebar footer buttons draw their own interaction highlight.
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { FOOTER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { useShortcutKeys } from "@/keyboard";
-import { density } from "@/styles/density";
 import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
 
 export function FooterIconButton({
@@ -88,8 +88,8 @@ export function IconTooltipContent({
 
 const styles = StyleSheet.create((theme) => ({
   footerIconButton: {
-    width: density.iconButton,
-    height: density.iconButton,
+    width: FOOTER_CONTROL_HEIGHT,
+    height: FOOTER_CONTROL_HEIGHT,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: theme.spacing[1],

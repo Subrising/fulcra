@@ -7,7 +7,7 @@ import {
 import {
   controlSizingForLayout,
   resolveControlSizing,
-  TOOLBAR_CONTROL_SIZES,
+  FOOTER_CONTROL_SIZES,
 } from "@/components/ui/control-geometry";
 import {
   BAR_HEIGHT,
@@ -386,7 +386,7 @@ function resolveLeadingFooter(input: {
     input.leadingWidth - input.leadingInsets.left - input.leadingInsets.right - leadingBorderWidth,
   );
   const footerControlSize =
-    TOOLBAR_CONTROL_SIZES[
+    FOOTER_CONTROL_SIZES[
       resolveSizing({
         compact: !input.canDockSidebars,
         touchPrimaryPointer: input.touchPrimaryPointer,

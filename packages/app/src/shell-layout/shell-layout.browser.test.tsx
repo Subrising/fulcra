@@ -357,10 +357,11 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       root.render(<SidebarFooterHarness queryClient={queryClient} />);
     });
 
-    // At 200px wide on touch (44px controls, 1px right border -> 199px), Frame 1 immediately
-    // renders add-project, hosts, overflow trigger, and settings without waiting for onLayout.
+    // At 200px wide on touch (48px controls, 1px right border -> 199px), Frame 1 immediately
+    // renders add-project, overflow trigger, and settings without waiting for onLayout. Hosts is in
+    // the overflow menu at this smallest width.
     expect(container.querySelector('[data-testid="sidebar-add-project"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-footer-overflow"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-settings"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-usage-icon"]')).toBeNull();

@@ -2,10 +2,10 @@ import type { ReactElement, RefObject } from "react";
 import { Text, View } from "react-native";
 import type { LucideIcon } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { FOOTER_CONTROL_HEIGHT } from "@/components/ui/control-geometry";
 import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { density } from "@/styles/density";
 import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
 
 /**
@@ -57,8 +57,8 @@ export function SidebarFooterMenuTrigger({
 
 const styles = StyleSheet.create((theme) => ({
   trigger: {
-    width: density.iconButton,
-    height: density.iconButton,
+    width: FOOTER_CONTROL_HEIGHT,
+    height: FOOTER_CONTROL_HEIGHT,
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: theme.spacing[1],

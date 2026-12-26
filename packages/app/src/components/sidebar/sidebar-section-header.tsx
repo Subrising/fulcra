@@ -126,7 +126,13 @@ export function SidebarSectionHeader({
   return (
     <PressRow
       // A bar under its body is a dock's, which its own edge sets apart.
-      style={[headerStyle, opens === "down" && collapsed && !peek && styles.foldedTail]}
+      style={[
+        headerStyle,
+        // Fulcra: on the web the press target is that much taller than the bar. Without this room
+        // it lies over the rows above and below.
+        isWeb ? { marginTop: hitSlop.top, marginBottom: hitSlop.bottom } : null,
+        opens === "down" && collapsed && !peek && styles.foldedTail,
+      ]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={accessibilityState}

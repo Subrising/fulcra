@@ -1,4 +1,3 @@
-import { sectionHeaderHitSlop } from "@/components/sidebar/sidebar-metrics";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -1132,10 +1131,9 @@ describe("Phone sidebar usage strip", () => {
       '[data-testid="sidebar-workspaces-section-header"]',
     )!;
     expect(workspacesHeader.getBoundingClientRect().top).toBeCloseTo(
-      // The header's press area reaches above its drawn bar, to a full 48.
+      // The header keeps room for its press area, so that it does not cover the line above.
       leadingLine.getBoundingClientRect().bottom +
-        parseFloat(getComputedStyle(leadingLine).marginBottom) -
-        sectionHeaderHitSlop("touch").top,
+        parseFloat(getComputedStyle(leadingLine).marginBottom),
       0.5,
     );
   });

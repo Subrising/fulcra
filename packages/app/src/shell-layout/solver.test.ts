@@ -86,7 +86,7 @@ describe("solveShellLayout", () => {
     expect(landscape.center.chrome.showsTabRail).toBe(true);
     expect(landscape.center.chrome.tabRailWidth).toBe(640);
     expect(landscape.leading.footerRowWidth).toBe(319);
-    expect(landscape.leading.footerControlSize).toBe(44);
+    expect(landscape.leading.footerControlSize).toBe(48);
 
     const portrait = solveShellLayout(makeViewport({ width: 800, height: 1280 }), intent);
     expect(portrait.canDockSidebars).toBe(true);
@@ -379,7 +379,7 @@ describe("solveShellLayout", () => {
     );
     expect(narrowTouch.leading.width).toBe(200);
     expect(narrowTouch.leading.footerRowWidth).toBe(199);
-    expect(narrowTouch.leading.footerControlSize).toBe(44);
+    expect(narrowTouch.leading.footerControlSize).toBe(48);
 
     const pointer = solveShellLayout(
       makeViewport({ width: 600, height: 800 }),

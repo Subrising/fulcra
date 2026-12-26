@@ -103,6 +103,11 @@ export const ICON_BUTTON_SIZES = {
 export const TOOLBAR_CONTROL_SIZES = { touch: 44, pointer: 28 } satisfies SizingValue;
 export const TOOLBAR_CONTROL_HEIGHT = bySizing(TOOLBAR_CONTROL_SIZES);
 
+// Fulcra: the icon buttons of the sidebar's footer are not in a composer. Touch-sized they are
+// one touch target.
+export const FOOTER_CONTROL_SIZES = { touch: TOUCH_TARGET, pointer: 28 } satisfies SizingValue;
+export const FOOTER_CONTROL_HEIGHT = bySizing(FOOTER_CONTROL_SIZES);
+
 /**
  * The disc of a filled toolbar control, such as the composer's send and stop, and the frame and
  * highlight of every other toolbar control (`toolbarSlot`). Pointer-sized it fills the row.
