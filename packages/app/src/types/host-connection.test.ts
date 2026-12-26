@@ -1072,6 +1072,23 @@ describe("0.2.48 host records", () => {
     expect(next.profiles[0]?.password).toBeUndefined();
   });
 
+  it("keeps the claim of a new link over a restart, so that the credential is shown again", () => {
+    const connection = {
+      id: "relay:wss:relay.test:443",
+      type: "relay" as const,
+      relayEndpoint: "relay.test:443",
+      useTls: true,
+      daemonPublicKeyB64: "a".repeat(43) + "=",
+      pairing: { id: "offer_1", secret: "made-up-secret" },
+    };
+    const first = readHostRegistry([{ serverId: "srv_new", connections: [connection] }]);
+    const second = readHostRegistry(
+      JSON.parse(JSON.stringify(writeHostRegistry(first.hosts, first.unreadable))),
+    );
+
+    expect(second.hosts[0]?.connections).toEqual([connection]);
+  });
+
   it("writes them back, so a second start still has them", () => {
     const first = readHostRegistry([stored]);
     const second = readHostRegistry(
