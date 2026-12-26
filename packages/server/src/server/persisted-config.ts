@@ -1,3 +1,4 @@
+import { dirname } from "node:path";
 import { readFile } from "node:fs/promises";
 import { ProjectDispatchMapSchema } from "./ledger-routing/project-dispatch.js";
 import {
@@ -5,6 +6,7 @@ import {
   dropIgnoredKeys,
   isConfigRecord,
   keepDiskKeys,
+  readOldLimitResume,
   MOVED_DAEMON_KEYS,
 } from "./persisted-config-compat.js";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
@@ -799,6 +801,7 @@ function withDiskKeys(configPath: string, data: PersistedConfig): string {
     return JSON.stringify(data, null, 2) + "\n"; // No file yet, or one that cannot be read.
   }
   const probe = structuredClone(disk);
+  readOldLimitResume(probe, dirname(configPath));
   migrateFulcraConfig(probe);
   const ignored = dropIgnoredKeys(probe, (value) => PersistedConfigSchema.safeParse(value));
   const loaded = PersistedConfigSchema.safeParse(probe).data;
@@ -820,6 +823,7 @@ export function parsePersistedConfigFile(
     });
   }
 
+  readOldLimitResume(parsed, dirname(configPath));
   migrateFulcraConfig(parsed);
   const input = normalizeSpeechProviderConfig(parsed, logger);
   const ignored = dropIgnoredKeys(input, (value) => PersistedConfigSchema.safeParse(value));

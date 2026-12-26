@@ -1,4 +1,4 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
@@ -127,6 +127,25 @@ describe("a 0.2.48 config.json", () => {
     expect(fulcra?.memoryGuard).toEqual({ enabled: true });
     expect(fulcra?.autoResumeOnLimit).toBe(false);
   });
+
+  test.each([
+    ['{"v":1,"enabled":false}', {}, false],
+    ["not json", {}, false],
+    ['{"v":1,"enabled":true}', { daemon: { autoResumeOnLimit: false } }, true],
+    ['{"v":1,"enabled":false}', { fulcra: { autoResumeOnLimit: true } }, true],
+  ])(
+    "reads auto resume from the old file %s with %o, and writes it nowhere",
+    async (old, config, on) => {
+      const { dir, file } = await home({ version: 1, ...config });
+      await mkdir(path.join(dir, "limit-resume"));
+      const sidecar = path.join(dir, "limit-resume", "settings.json");
+      await writeFile(sidecar, old);
+      savePersistedConfig(dir, readPersistedConfig(dir));
+      expect(readPersistedConfig(dir).fulcra?.autoResumeOnLimit).toBe(on);
+      expect(JSON.parse(await readFile(file, "utf8")).fulcra).toEqual(config.fulcra);
+      expect(await readFile(sidecar, "utf8")).toBe(old);
+    },
+  );
 
   test.each([
     { daemon: { reviveOnRestart: false }, resume: false },

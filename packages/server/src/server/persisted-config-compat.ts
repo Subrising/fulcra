@@ -1,5 +1,6 @@
 import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 // FULCRA(upgrade): a 0.2.48 config.json must start this build, and must still start 0.2.48 on the way back.
@@ -36,6 +37,23 @@ const OLD_KEYS = new Set([
   "agents.history",
   "features.voiceMode.turnDetection.pauseMs",
 ]);
+
+/**
+ * 0.2.48 moved "auto resume on limit" out of config.json into its own file. Reads that file in
+ * memory as the old place; nothing writes it. A file that cannot be read means "off".
+ */
+export function readOldLimitResume(value: unknown, paseoHome: string): void {
+  if (!isConfigRecord(value)) return;
+  let enabled: boolean;
+  try {
+    const raw = readFileSync(join(paseoHome, "limit-resume", "settings.json"), "utf8");
+    enabled = (JSON.parse(raw) as { enabled?: unknown }).enabled === true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    enabled = false;
+  }
+  value.daemon = { ...(value.daemon as ConfigRecord | undefined), autoResumeOnLimit: enabled };
+}
 
 export const CONFIG_BACKUP_SUFFIX = ".before-0222";
 
@@ -99,6 +117,15 @@ function keepMovedKeys(output: ConfigRecord, disk: ConfigRecord, loaded: unknown
   }
 }
 
+/** A value that came from the old separate file stays there, unless a person changed it. */
+function dropReadFromElsewhere(output: ConfigRecord, disk: ConfigRecord, loaded: unknown): void {
+  const key = "autoResumeOnLimit";
+  if (recordAt(disk, ["daemon"])?.[key] !== undefined) return;
+  if (recordAt(disk, ["fulcra"])?.[key] !== undefined) return;
+  const section = recordAt(output, ["fulcra"]);
+  if (section?.[key] === recordAt(loaded, ["fulcra"])?.[key]) delete section?.[key];
+}
+
 /**
  * Puts back what the reader left out or moved in memory, so that a save changes only what the
  * caller changed. `disk` is the file as it is now, `loaded` is what this build reads from it, and
@@ -122,6 +149,7 @@ export function keepDiskKeys(
     if (source) target[key] = source[key];
   }
   keepMovedKeys(output, disk, loaded);
+  dropReadFromElsewhere(output, disk, loaded);
   const section = recordAt(output, ["fulcra"]);
   // The schema fills this default. It is not a choice that a person made.
   if (
