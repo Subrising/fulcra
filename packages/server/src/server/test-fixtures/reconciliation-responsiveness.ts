@@ -53,6 +53,9 @@ const service = new WorkspaceReconciliationService({
   projectRegistry,
   workspaceRegistry,
   logger: createTestLogger(),
+  // Measure the in-process check. macOS uses a child process instead (directory-access.ts).
+  inspectDirectory: async (target) =>
+    (await stat(target)).isDirectory() ? "directory" : "missing",
 });
 
 // Compile before launch and measure in plain Node, outside the test runner's

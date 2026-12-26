@@ -24,6 +24,11 @@ import { workspaceIdsForProjects } from "./workspace-directory.js";
 import { CheckoutReadSession } from "../utils/checkout-read-session.js";
 import { getGitCommonDirForWorktreeRoot } from "../utils/worktree-metadata.js";
 import { watchDirectory } from "../utils/watch-directory.js";
+import {
+  createDirectoryInspector,
+  type DirectoryState,
+  type InspectDirectories,
+} from "./directory-access.js";
 import { deriveProjectKey } from "./project-key.js";
 
 const resolveRealpath = promisify(realpath);
@@ -114,6 +119,8 @@ export interface WorkspaceReconciliationServiceOptions {
   rescanIntervalMs?: number;
   debounceMs?: number;
   inspectDirectory?: (targetPath: string) => Promise<DirectoryState>;
+  /** Checks many directories in one child process, so a macOS consent prompt cannot block the daemon. */
+  inspectDirectories?: InspectDirectories;
   inspectionTimeoutMs?: number;
 }
 
@@ -142,7 +149,7 @@ interface CheckoutDirectory {
 
 type DirectoryInspection = DirectoryState | CheckoutDirectory;
 
-export type DirectoryState = "directory" | "missing" | "unreadable";
+export type { DirectoryState };
 
 export class WorkspaceReconciliationService {
   // Timed-out fs operations retain their slot until the OS returns. Never use
@@ -153,6 +160,7 @@ export class WorkspaceReconciliationService {
   private readonly pendingInspections = new Map<string, Promise<DirectoryInspection>>();
   private readonly directoryInspection: (targetPath: string) => Promise<DirectoryState>;
   private readonly inspectionTimeoutMs: number;
+  private readonly batchInspection: InspectDirectories | null;
   private readonly serverId: string | undefined;
   private readonly paseoHome: string | undefined;
   private readonly projectRegistry: ProjectRegistry;
@@ -187,6 +195,10 @@ export class WorkspaceReconciliationService {
       options.inspectDirectory ??
       (async (targetPath) => ((await stat(targetPath)).isDirectory() ? "directory" : "missing"));
     this.inspectionTimeoutMs = options.inspectionTimeoutMs ?? DEFAULT_INSPECTION_TIMEOUT_MS;
+    // Only macOS makes a lookup wait for consent. An injected per-path check replaces the default.
+    const consentPlatform = process.platform === "darwin" && !options.inspectDirectory;
+    this.batchInspection =
+      options.inspectDirectories ?? (consentPlatform ? createDirectoryInspector() : null);
     this.serverId = options.serverId;
     this.paseoHome = options.paseoHome;
     this.projectRegistry = options.projectRegistry;
@@ -281,11 +293,11 @@ export class WorkspaceReconciliationService {
     const isAffectedDirectory = (cwd: string) => affectedDirectories?.has(cwd) ?? true;
     const workspacesByProject = new Map<string, PersistedWorkspaceRecord[]>();
     const unownedWorkspaces: PersistedWorkspaceRecord[] = [];
-    const workspaceStates = await mapBounded(
+    const workspaceStates = await this.withStates(
       activeWorkspaces.filter((workspace) => isAffectedDirectory(workspace.cwd)),
-      async (workspace) => ({ workspace, state: await this.inspectDirectory(workspace.cwd) }),
+      (workspace) => workspace.cwd,
     );
-    for (const { workspace, state } of workspaceStates) {
+    for (const { item: workspace, state } of workspaceStates) {
       if (state !== "directory") continue;
       if ((await this.workspaceRegistry.get(workspace.workspaceId))?.archivedAt !== null) continue;
       if (workspace.projectId === null) {
@@ -296,15 +308,15 @@ export class WorkspaceReconciliationService {
       siblings.push(workspace);
       workspacesByProject.set(workspace.projectId, siblings);
     }
-    const projectStates = await mapBounded(
+    const projectStates = await this.withStates(
       projects.filter(
         (project) =>
           isAffectedDirectory(project.rootPath) || workspacesByProject.has(project.projectId),
       ),
-      async (project) => ({ project, state: await this.inspectDirectory(project.rootPath) }),
+      (project) => project.rootPath,
     );
     await this.reconcileGitMetadataForProjects(
-      projectStates.filter(({ state }) => state === "directory").map(({ project }) => project),
+      projectStates.filter(({ state }) => state === "directory").map(({ item }) => item),
       workspacesByProject,
       changes,
       isAffectedDirectory,
@@ -326,16 +338,14 @@ export class WorkspaceReconciliationService {
       activeProjects.map((project) => [project.projectId, project]),
     );
     const activeWorkspaces = allWorkspaces.filter((w) => !w.archivedAt);
-    const workspaceDirectoryStates = await mapBounded(activeWorkspaces, async (workspace) => ({
-      workspace,
-      state: await this.inspectDirectory(workspace.cwd),
-    }));
+    const workspaceDirectoryStates = (
+      await this.withStates(activeWorkspaces, (workspace) => workspace.cwd)
+    ).map(({ item, state }) => ({ workspace: item, state }));
     // Read project roots after workspaces: losing a volume can withhold an
     // archive, never turn a workspace's absence into proof of deletion.
-    const projectStates = await mapBounded(activeProjects, async (project) => ({
-      project,
-      state: await this.inspectDirectory(project.rootPath),
-    }));
+    const projectStates = (
+      await this.withStates(activeProjects, (project) => project.rootPath)
+    ).map(({ item, state }) => ({ project: item, state }));
     const reachableProjectIds = new Set(
       projectStates
         .filter(({ state }) => state === "directory")
@@ -407,7 +417,8 @@ export class WorkspaceReconciliationService {
       const anchorDirectory = managedScope
         ? dirname(managedScope.workspacesRoot)
         : dirname(dirname(workspace.cwd));
-      if ((await this.inspectDirectory(anchorDirectory)) !== "directory") return;
+      const [anchor] = await this.withStates([anchorDirectory], (path) => path);
+      if (anchor?.state !== "directory") return;
       const current = await this.workspaceRegistry.get(workspace.workspaceId);
       if (
         !current ||
@@ -689,11 +700,17 @@ export class WorkspaceReconciliationService {
       this.watchers.splice(index, 1);
     }
 
-    for (const rootPath of rootPaths) {
+    const unwatched = rootPaths.filter(
+      (rootPath) => !this.watchers.some((target) => areEquivalentPaths(target.rootPath, rootPath)),
+    );
+    // fs.watch opens its path on the main thread: watch only what a check could open.
+    const states = await this.withStates(unwatched, (rootPath) => rootPath);
+    if (this.disposed) return;
+    for (const { item: rootPath, state } of states) {
       const alreadyWatching = this.watchers.some((target) =>
         areEquivalentPaths(target.rootPath, rootPath),
       );
-      if (alreadyWatching) continue;
+      if (alreadyWatching || state !== "directory") continue;
       this.watchRoot(rootPath);
     }
   }
@@ -813,6 +830,20 @@ export class WorkspaceReconciliationService {
   private wakeInspectionWaiters(): void {
     for (const wake of this.inspectionWaiters) wake();
     this.inspectionWaiters.clear();
+  }
+
+  private async withStates<T>(
+    items: readonly T[],
+    pathOf: (item: T) => string,
+  ): Promise<Array<{ item: T; state: DirectoryState }>> {
+    if (!this.batchInspection) {
+      return mapBounded([...items], async (item) => ({
+        item,
+        state: await this.inspectDirectory(pathOf(item)),
+      }));
+    }
+    const states = await this.batchInspection(items.map(pathOf));
+    return items.map((item) => ({ item, state: states.get(pathOf(item)) ?? "unreadable" }));
   }
 
   private async inspectDirectory(targetPath: string): Promise<DirectoryState> {
