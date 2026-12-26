@@ -303,19 +303,22 @@ test.each([undefined, false, true])(
       processes.push(second.child);
       client = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws`, appVersion: "0.13.0" });
       await client.connect();
-      // Resume runs in the background; it is done once the saved intent is consumed.
+      // Startup closes interrupted agents before listening. A claim clears the intent before dispatch.
       // Construct a fresh AgentStorage per poll so the in-memory cache does not hide disk updates.
       await expect
         .poll(
-          async () =>
-            (
-              await new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger()).get(
-                working.id,
-              )
-            )?.resumeOnStartup,
+          () =>
+            new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger()).get(
+              working.id,
+            ),
           { timeout: 10000 },
         )
-        .toBe(false);
+        .toMatchObject({
+          resumeOnStartup: false,
+          ...(enabled === false
+            ? { lastStatus: "closed" }
+            : { restartDelivery: { status: "delivered" } }),
+        });
       const storage = new AgentStorage(path.join(second.paseoHome, "agents"), createTestLogger());
       const resumePrompts = async () =>
         (await readFile(path.join(root, "all-prompts.jsonl"), "utf8"))
@@ -323,10 +326,13 @@ test.each([undefined, false, true])(
           .split("\n")
           .map((line) => JSON.parse(line))
           .filter((entry) => entry.prompt === settings.resumePrompt);
-      await expect.poll(resumePrompts).toHaveLength(enabled ? 1 : 0);
+      // The fixture appends prompts asynchronously.
+      if (enabled !== false) await expect.poll(resumePrompts).toHaveLength(1);
       expect((await client.fetchAgent(idle.id))?.agent.status).toBe("closed");
       const restored = await storage.get(working.id);
+      if (enabled === false) expect(restored?.restartDelivery).toBeUndefined();
       expect(restored?.persistence?.sessionId).toBe(original?.persistence?.sessionId);
+      expect(await resumePrompts()).toHaveLength(enabled === false ? 0 : 1);
     } finally {
       await client?.close();
       for (const child of processes.toReversed()) await stopFixture(child, true);
