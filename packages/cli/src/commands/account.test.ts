@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { listAccounts } from "./account.js";
+import { listAccounts, switchAccountSession } from "./account.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -71,4 +71,41 @@ test("shows no control characters from a provider's refusal text", async () => {
   const rows = await listAccounts(root);
 
   expect(rows.at(-1)?.status.reason).toBe("bad [2J key");
+});
+
+function madeUpClient(work: string[]) {
+  const reloads: unknown[] = [];
+  return {
+    reloads,
+    client: {
+      checkAgentReload: async () => work,
+      refreshAgent: async (id: string, _requestId?: string, options?: object) => {
+        reloads.push([id, options]);
+        return {};
+      },
+    },
+  };
+}
+const session = { id: "agent1", provider: "claude" };
+const two = [{ id: "a3", name: "Other", extra: {} }];
+const pinned = async (root: string) =>
+  (await listAccounts(root, "agent1")).find((row) => row.isDefault)?.name;
+
+// FULCRA(FU-496): a switch restarts the session's process, so it waits for background work.
+test("refuses a switch while the session has background work, and changes nothing", async () => {
+  const root = madeUpPool(two);
+  const fake = madeUpClient(['shell "npm test"']);
+  await expect(switchAccountSession(fake.client, root, session, "Other", false)).rejects.toThrow(
+    /shell "npm test".*--force/s,
+  );
+  expect(fake.reloads).toEqual([]);
+  expect(await pinned(root)).toBe("Work");
+});
+
+test("switches with --force and says what ended", async () => {
+  const root = madeUpPool(two);
+  const fake = madeUpClient(['shell "npm test"']);
+  const { message } = await switchAccountSession(fake.client, root, session, "Other", true);
+  expect(message).toContain('Ended by the reload: shell "npm test".');
+  expect(fake.reloads).toEqual([["agent1", { force: true }]]);
 });

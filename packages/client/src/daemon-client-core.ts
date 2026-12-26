@@ -4647,12 +4647,26 @@ export class DaemonClientCore {
     return status.agent;
   }
 
-  async refreshAgent(agentId: string, requestId?: string): Promise<AgentRefreshedStatusPayload> {
+  /** FULCRA(FU-496): what a reload of this session would end. */
+  async checkAgentReload(agentId: string): Promise<string[]> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.reload_check.response">({
+        message: { type: "agent.reload_check.request", agentId },
+      });
+    return payload.work;
+  }
+
+  async refreshAgent(
+    agentId: string,
+    requestId?: string,
+    options: { force?: boolean } = {},
+  ): Promise<AgentRefreshedStatusPayload> {
     const resolvedRequestId = this.createRequestId(requestId);
     const message = this.codec.parseInbound({
       type: "refresh_agent_request",
       agentId,
       requestId: resolvedRequestId,
+      ...(options.force ? { force: true } : {}),
     });
     return this.sendRequest({
       requestId: resolvedRequestId,

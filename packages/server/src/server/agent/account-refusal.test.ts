@@ -26,6 +26,7 @@ async function setup(spare: boolean) {
   let emit: (event: unknown) => void = () => {};
   const state = { running: false, account: first.id as string, last: null as string | null };
   const reload = vi.fn(async () => ({}));
+  const work: { id: string; kind: string; description: string }[] = [];
   startAccountRefusal({
     home,
     logger: { warn: vi.fn() },
@@ -35,10 +36,12 @@ async function setup(spare: boolean) {
         return () => {};
       },
       getAgent: () => ({ pendingPermissions: new Map() }),
+      listProviderSubagents: async () => [],
       getLastAssistantMessage: async () => state.last,
       matchesDispatchAccount: (_id: string, wanted: string) => wanted === state.account,
       hasInFlightRun: () => state.running,
       reloadAgentSession: reload,
+      listAgentBackgroundWork: () => work,
     } as never,
   });
   const stored = async () =>
@@ -48,6 +51,7 @@ async function setup(spare: boolean) {
     stored,
     stream,
     reload,
+    work,
     state,
     idle: () => emit({ type: "agent_state", agent: { id: "agent-1" } }),
   };
@@ -65,6 +69,18 @@ describe("account refusal", () => {
     const account = await t.stored();
     expect(account.revoked?.reason).toMatch(/plan has ended/);
     expect(account.limitedUntil ?? null).toBeNull();
+  });
+
+  it("does not open the session again while background work runs", async () => {
+    const t = await setup(true);
+    t.work.push({ id: "bash-1", kind: "shell", description: "made-up" });
+    t.stream({ type: "turn_failed", provider: "claude", error: PLAN });
+    await vi.waitFor(async () => expect((await t.stored()).revoked?.reason).toMatch(/plan/));
+    await settle();
+    expect(t.reload).not.toHaveBeenCalled();
+    t.work.length = 0;
+    t.idle();
+    await vi.waitFor(() => expect(t.reload).toHaveBeenCalledWith("agent-1"));
   });
 
   it("never takes the text of an answer as proof about an account", async () => {

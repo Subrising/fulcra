@@ -1,3 +1,4 @@
+import { listWorkEndedByReload } from "./agent/reload-work.js";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -1749,8 +1750,11 @@ export class Session {
               agentStorage: this.agentStorage,
               logger: this.sessionLogger,
             }),
-          reloadAgentSession: (agentId, overrides, reloadOptions) =>
-            this.agentManager.reloadAgentSession(agentId, overrides, reloadOptions),
+          reloadAgentSession: async (agentId, overrides, reloadOptions) => {
+            // Voice mode on: the reload that adds the speak tool waits for background work too.
+            if (reloadOptions?.requireVoiceSpeak) await this.assertReloadEndsNoWork(agentId);
+            return this.agentManager.reloadAgentSession(agentId, overrides, reloadOptions);
+          },
           rewriteClosedAgentConfig: (rewrite) =>
             this.agentManager.rewriteClosedAgentConfig(rewrite),
           sendSpokenInput: async (agentId, text) => {
@@ -4067,6 +4071,8 @@ export class Session {
         return this.handleImportAgentRequest(msg);
       case "refresh_agent_request":
         return this.handleRefreshAgentRequest(msg);
+      case "agent.reload_check.request":
+        return this.handleAgentReloadCheck(msg);
       case "cancel_agent_request":
         return this.handleCancelAgentRequest(msg.agentId, msg.requestId);
       case "agent_permission_response":
@@ -6374,6 +6380,25 @@ export class Session {
     }
   }
 
+  // FULCRA(FU-496): a reload that a person asked for does not silently end background work.
+  private async handleAgentReloadCheck(
+    msg: Extract<SessionInboundMessage, { type: "agent.reload_check.request" }>,
+  ): Promise<void> {
+    const work = await listWorkEndedByReload(this.agentManager, msg.agentId);
+    this.emit({
+      type: "agent.reload_check.response",
+      payload: { requestId: msg.requestId, work },
+    });
+  }
+
+  private async assertReloadEndsNoWork(agentId: string): Promise<void> {
+    const work = await listWorkEndedByReload(this.agentManager, agentId);
+    if (work.length === 0) return;
+    throw new Error(
+      `This session has background work that a reload ends: ${work.join(", ")}. Wait until it ends, stop it, or use --force.`,
+    );
+  }
+
   private async handleRefreshAgentRequest(
     msg: Extract<SessionInboundMessage, { type: "refresh_agent_request" }>,
   ): Promise<void> {
@@ -6381,6 +6406,7 @@ export class Session {
     this.sessionLogger.info({ agentId }, `Refreshing agent ${agentId} from persistence`);
 
     try {
+      if (!msg.force) await this.assertReloadEndsNoWork(agentId);
       await this.restoreOwningWorkspaceForLegacyAgentRefresh(agentId);
       // Runtime replacement is serialized, but the reply also reconciles provider history.
       // Share the whole reload and reconciliation across connections, including failures.

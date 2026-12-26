@@ -8265,6 +8265,8 @@ describe("session agent_update and agent_stream ordering", () => {
         resumeAgentFromPersistence: async () => preArchiveSnapshot,
         getAgent: (id: string) => (id === storedRecord.id ? liveAgent : null),
         hasStoredHistory: async () => true,
+        listAgentBackgroundWork: () => [],
+        listProviderSubagents: async () => [],
         reloadAgentSession: async () => preArchiveSnapshot,
         reconcileProviderHistory: async () => {
           markEnteredReconcile();
@@ -8605,6 +8607,8 @@ describe("session agent_update and agent_stream ordering", () => {
         unarchiveSnapshot: async () => false,
         notifyAgentState: () => {},
         hasStoredHistory: async () => true,
+        listAgentBackgroundWork: () => [],
+        listProviderSubagents: async () => [],
         getAgent: () => null,
         reconcileProviderHistory: async () => {
           reconciledOnce = true;

@@ -101,9 +101,56 @@ const listSchema: OutputSchema<AccountRow> = {
 
 interface AccountOptions extends CommandOptions {
   agent?: string;
+  force?: boolean;
 }
 
-async function switchAccount(command: Command, account: string, agent: string) {
+interface SwitchClient {
+  checkAgentReload(agentId: string): Promise<string[]>;
+  refreshAgent(
+    agentId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ): Promise<unknown>;
+}
+
+export async function switchAccountSession(
+  client: SwitchClient,
+  root: string,
+  session: { id: string; provider: string },
+  account: string,
+  force: boolean,
+) {
+  // FU-496: the switch restarts the session's process. Ask first, so a refusal changes nothing.
+  const work = await client.checkAgentReload(session.id);
+  if (work.length > 0 && !force) {
+    throw new Error(
+      `This session has background work that a switch ends: ${work.join(", ")}. Wait until it ends, stop it, or use --force.`,
+    );
+  }
+  const result = await switchSession(root, {
+    sessionId: session.id,
+    provider: session.provider,
+    account,
+  });
+  if (!result.ok) throw new Error(result.message ?? "The account could not be switched.");
+  let message = result.message ?? "Switched account.";
+  if (result.moved === "switch") {
+    try {
+      await client.refreshAgent(session.id, undefined, force ? { force } : {});
+    } catch (error) {
+      throw new Error(
+        "Assignment saved. Session reload failed. Check the session before sending.",
+        {
+          cause: error,
+        },
+      );
+    }
+    if (work.length > 0) message += ` Ended by the reload: ${work.join(", ")}.`;
+  }
+  return { agentId: session.id, message };
+}
+
+async function switchAccount(command: Command, account: string, agent: string, force: boolean) {
   const { selected, root } = localHome(command);
   const client = await connectToDaemon({ target: selected });
   try {
@@ -112,22 +159,7 @@ async function switchAccount(command: Command, account: string, agent: string) {
     if (record.status === "running" || record.status === "initializing") {
       throw new Error("Wait for the current turn before switching accounts");
     }
-    const result = await switchSession(root, {
-      sessionId: record.id,
-      provider: record.provider,
-      account,
-    });
-    if (!result.ok) throw new Error(result.message ?? "The account could not be switched.");
-    if (result.moved === "switch") {
-      try {
-        await client.refreshAgent(record.id);
-      } catch {
-        throw new Error(
-          "Assignment saved. Session reload failed. Check the session before sending.",
-        );
-      }
-    }
-    return { agentId: record.id, message: result.message ?? "Switched account." };
+    return await switchAccountSession(client, root, record, account, force);
   } finally {
     await client.close();
   }
@@ -148,11 +180,12 @@ export function createAccountCommand() {
     cmd
       .command("use")
       .argument("<name>", "Account name or ID")
-      .requiredOption("--agent <id>", "Session to switch to this account"),
+      .requiredOption("--agent <id>", "Session to switch to this account")
+      .option("--force", "Switch also when it ends background work of the session"),
   ).action(
     withOutput(async (name: string, options: AccountOptions, command: Command) => ({
       type: "single" as const,
-      data: await switchAccount(command, name, options.agent!),
+      data: await switchAccount(command, name, options.agent!, options.force === true),
       schema: {
         idField: "agentId" as const,
         columns: [

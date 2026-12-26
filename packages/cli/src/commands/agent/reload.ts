@@ -26,17 +26,24 @@ export const reloadSchema: OutputSchema<AgentReloadResult> = {
 export function addReloadOptions(cmd: Command): Command {
   return cmd
     .description("Reload an agent (restarts the underlying process)")
-    .argument("<id>", "Agent ID, prefix, or name");
+    .argument("<id>", "Agent ID, prefix, or name")
+    .option("--force", "Reload also when it ends background work of the agent");
 }
 
 export interface AgentReloadOptions extends CommandOptions {
   host?: string;
+  force?: boolean;
 }
 
 export type AgentReloadCommandResult = SingleResult<AgentReloadResult>;
 
 export interface AgentReloadClient extends AgentLookupClient {
-  refreshAgent(agentId: string): Promise<{ agentId: string; timelineSize?: number }>;
+  checkAgentReload(agentId: string): Promise<string[]>;
+  refreshAgent(
+    agentId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ): Promise<{ agentId: string; timelineSize?: number }>;
   close(): Promise<void>;
 }
 
@@ -77,7 +84,16 @@ export async function reloadAgent(
       throw error;
     }
 
-    const result = await client.refreshAgent(agent.id);
+    // FU-496: without --force the daemon refuses a reload that ends background work.
+    const ended = options.force ? await client.checkAgentReload(agent.id) : [];
+    const result = await client.refreshAgent(
+      agent.id,
+      undefined,
+      options.force ? { force: true } : {},
+    );
+    if (ended.length > 0) {
+      process.stderr.write(`Ended by the reload: ${ended.join(", ")}.\n`);
+    }
 
     await client.close();
 

@@ -7,10 +7,17 @@ import {
   readAccountsAsync,
 } from "@getpaseo/server/fulcra-accounts";
 import type { AgentManager } from "./agent-manager.js";
+import { listWorkEndedByReload } from "./reload-work.js";
 
 type Manager = Pick<
   AgentManager,
-  "subscribe" | "getAgent" | "matchesDispatchAccount" | "hasInFlightRun" | "reloadAgentSession"
+  | "subscribe"
+  | "getAgent"
+  | "matchesDispatchAccount"
+  | "hasInFlightRun"
+  | "reloadAgentSession"
+  | "listAgentBackgroundWork"
+  | "listProviderSubagents"
 >;
 
 /**
@@ -30,6 +37,8 @@ export function startAccountRefusal(input: {
   async function move(agentId: string) {
     const agent = manager.getAgent(agentId);
     if (!agent || manager.hasInFlightRun(agentId) || agent.pendingPermissions.size) return;
+    // As for a running turn: opening the session again would end its background work.
+    if ((await listWorkEndedByReload(manager, agentId)).length) return;
     if (!toMove.delete(agentId)) return;
     await manager.reloadAgentSession(agentId);
   }

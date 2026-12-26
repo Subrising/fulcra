@@ -2415,6 +2415,19 @@ export const RefreshAgentRequestMessageSchema = z.object({
   type: z.literal("refresh_agent_request"),
   agentId: z.string(),
   requestId: z.string(),
+  // FULCRA(FU-496): reload also when it ends background work of the session.
+  force: z.boolean().optional(),
+});
+
+// FULCRA(FU-496): what a reload of this session would end.
+export const AgentReloadCheckRequestSchema = z.object({
+  type: z.literal("agent.reload_check.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+export const AgentReloadCheckResponseSchema = z.object({
+  type: z.literal("agent.reload_check.response"),
+  payload: z.object({ requestId: z.string(), work: z.array(z.string()) }),
 });
 
 export const CancelAgentRequestMessageSchema = z.object({
@@ -4247,6 +4260,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonGetPairingOfferRequestSchema,
   DaemonListPairedDevicesRequestSchema,
   DaemonRunAccountCheckRequestSchema,
+  AgentReloadCheckRequestSchema,
   DaemonAskStartRequestSchema,
   DaemonAskResultRequestSchema,
   DaemonRevokePairedDeviceRequestSchema,
@@ -8935,6 +8949,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonGetPairingOfferResponseSchema,
   DaemonListPairedDevicesResponseSchema,
   DaemonRunAccountCheckResponseSchema,
+  AgentReloadCheckResponseSchema,
   DaemonAskStartResponseSchema,
   DaemonAskResultResponseSchema,
   DaemonRevokePairedDeviceResponseSchema,

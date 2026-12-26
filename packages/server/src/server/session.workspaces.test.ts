@@ -622,6 +622,8 @@ function createSessionForWorkspaceTests(
     subscribe: () => () => {},
     listAgents: () => [],
     listProviderSubagentActivity: () => [],
+    listAgentBackgroundWork: () => [],
+    listProviderSubagents: async () => [],
     getSessionStoreProviders: (provider: string) => [provider],
     getAgent: () => null,
     getLastAssistantMessage: async () => null,
