@@ -321,7 +321,7 @@
               "server/agent/agent-prompt.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/agent-response-loop.real.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/agent/agent-storage.test.ts": ["mkdtempSync", "rmSync"],
-              "server/agent/agent-subscriptions/integration.test.ts": ["mkdtemp", "rm"],
+              "server/agent/agent-subscriptions/integration.test.ts": ["mkdtemp"],
               "server/agent/agent-subscriptions/internal/sqlite-store.test.ts": ["mkdtemp", "rm"],
               "server/agent/archive-discovery.e2e.test.ts": ["mkdtemp", "rm"],
               "server/agent/change-request-watches/watches.test.ts": ["mkdtemp", "rm"],

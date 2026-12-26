@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deriveAgentStateBucket } from "@getpaseo/protocol/agent-state-bucket";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { AgentTimeline, timelineSchema } from "../timeline/index.js";
 import { SqliteTimelineBackend } from "../timeline/internal/sqlite-backend.js";
+import { removeTempDir } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { openDaemonDatabase } from "../../database/index.js";
 import { AgentManager } from "../agent-manager.js";
@@ -202,7 +203,7 @@ describe("AgentSubscriptions integrated daemon regressions", () => {
 
   afterEach(async () => {
     for (const home of homes.splice(0)) {
-      await rm(home, { recursive: true, force: true });
+      await removeTempDir(home);
     }
   });
 
