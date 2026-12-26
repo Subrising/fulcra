@@ -58,11 +58,20 @@ export function setPanelInstanceAttributes(
   for (const listener of allListeners) listener();
 }
 
+/** Calls back when any panel's attributes change. */
+export function subscribeAllPanelInstanceAttributes(listener: () => void): () => void {
+  allListeners.add(listener);
+  return () => {
+    allListeners.delete(listener);
+  };
+}
+
 export function useModifiedPanelTabIds(input: {
   serverId: string;
   workspaceId: string;
   tabIds: string[];
 }): Set<string> {
+<<<<<<< HEAD
   // A primitive snapshot, not a revision-keyed memo: the React Compiler drops a `void revision`
   // read as a memo input, so a tab modified after mount was missing
   // (panel-instance-attributes.compiler.test.tsx).
@@ -88,6 +97,12 @@ export function useModifiedPanelTabIds(input: {
   return useMemo(
     () => new Set(modifiedTabIds.length > 0 ? modifiedTabIds.split("\u0000") : []),
     [modifiedTabIds],
+=======
+  const revision = useSyncExternalStore(
+    subscribeAllPanelInstanceAttributes,
+    () => attributesRevision,
+    () => attributesRevision,
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
   );
 }
 

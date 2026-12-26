@@ -1,14 +1,25 @@
+<<<<<<< HEAD
 import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { Pressable, View } from "react-native";
+=======
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import {
+  Pressable,
+  View,
+  type NativeSyntheticEvent,
+  type TextInputKeyPressEventData,
+} from "react-native";
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
 import { Search, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { Theme } from "@/styles/theme";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
   EditingTextInput as TextInput,
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
+import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -27,6 +38,17 @@ export interface SearchFieldProps {
   /** Falls back to `placeholder`, which already names the field. */
   accessibilityLabel?: string;
   clearAccessibilityLabel: string;
+  /** Fill the container, for a search that heads one list. Defaults to the filter rail's width. */
+  fullWidth?: boolean;
+  /** `sm` heads a list in tight chrome such as a sidebar pane. */
+  size?: "sm" | "md";
+  /**
+   * `card` matches a compact `SettingsCard` row's height, corner radius, horizontal inset, and
+   * leading glyph rail so a docked sheet search aligns with the cards above it.
+   */
+  variant?: "default" | "card";
+  /** Escape empties the field. Off where Escape already closes the surface around it. */
+  clearOnEscape?: boolean;
   testID?: string;
   clearTestID?: string;
 }
@@ -44,6 +66,10 @@ export function SearchField({
   placeholder,
   accessibilityLabel,
   clearAccessibilityLabel,
+  fullWidth = false,
+  size = "md",
+  variant = "default",
+  clearOnEscape = false,
   testID,
   clearTestID,
 }: SearchFieldProps): ReactElement {
@@ -59,9 +85,23 @@ export function SearchField({
     inputRef.current?.replaceText("");
     onChangeText("");
   }, [onChangeText]);
+  const handleKeyPress = useCallback(
+    (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+      if (event.nativeEvent.key === "Escape") handleClear();
+    },
+    [handleClear],
+  );
+  // The input owns its text, so an owner emptying `value` has to empty it too.
+  useEffect(() => {
+    if (value === "" && inputRef.current?.getText()) inputRef.current.replaceText("");
+  }, [value]);
+  const small = size === "sm";
+  const card = variant === "card";
+  const leadingIcon = <ThemedSearch size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
   return (
     <View
+<<<<<<< HEAD
       style={[
         styles.field,
         touch && styles.touchField,
@@ -70,6 +110,18 @@ export function SearchField({
       ]}
     >
       <ThemedSearch size={14} uniProps={mutedColorMapping} />
+=======
+      testID={testID ? `${testID}-container` : undefined}
+      style={[
+        styles.field,
+        small && styles.fieldSmall,
+        card && styles.fieldCard,
+        fullWidth && styles.fieldFullWidth,
+        isFocused && styles.fieldFocused,
+      ]}
+    >
+      {card ? <View style={styles.leadingSlot}>{leadingIcon}</View> : leadingIcon}
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
       <ThemedTextInput
         testID={testID}
         ref={inputRef}
@@ -82,7 +134,12 @@ export function SearchField({
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
+<<<<<<< HEAD
         style={inputStyle}
+=======
+        onKeyPress={clearOnEscape ? handleKeyPress : undefined}
+        style={[styles.input, small && styles.inputSmall]}
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
       />
       {value.length > 0 ? (
         <Pressable
@@ -92,8 +149,9 @@ export function SearchField({
           accessibilityRole="button"
           accessibilityLabel={clearAccessibilityLabel}
           hitSlop={8}
+          style={card ? styles.clearSlot : undefined}
         >
-          <ThemedX size={14} uniProps={mutedColorMapping} />
+          <ThemedX size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
         </Pressable>
       ) : null}
     </View>
@@ -117,10 +175,40 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
   },
+<<<<<<< HEAD
   touchField: { paddingVertical: 0 },
   // A phone search field spans its row, also when the phone is held sideways.
   compactField: { maxWidth: "100%" },
   clear: { alignItems: "center", justifyContent: "center" },
+=======
+  fieldSmall: {
+    height: CONTROL_HEIGHTS.sm,
+    paddingVertical: 0,
+    paddingHorizontal: theme.spacing[1.5],
+  },
+  fieldCard: {
+    // Matches a collapsed SettingsCard row: 44pt inner row height + 1px top/bottom border = 46pt.
+    height: 46,
+    paddingVertical: 0,
+    paddingHorizontal: { xs: theme.spacing[4], md: theme.spacing[3] },
+    borderRadius: theme.borderRadius.lg,
+  },
+  leadingSlot: {
+    width: 16,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  clearSlot: {
+    width: ICON_SIZE.sm,
+    height: ICON_SIZE.sm,
+    marginRight: -theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fieldFullWidth: {
+    maxWidth: "100%",
+  },
+>>>>>>> refs/remotes/upstream/tags/v0.19.2
   fieldFocused: {
     borderColor: theme.colors.borderAccent,
     backgroundColor: theme.colors.surface2,
@@ -129,12 +217,15 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     padding: 0,
-    height: 20,
+    minHeight: 20,
     // The browser's focus ring would sit inside the field's own focus border.
     // `outlineWidth` is typed on ViewStyle since RN 0.81 and is a no-op on
     // native, so this needs neither a cast nor a platform branch.
     outlineWidth: 0,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
+  },
+  inputSmall: {
+    fontSize: theme.fontSize.sm,
   },
 }));
