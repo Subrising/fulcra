@@ -156,9 +156,11 @@ Use the full home copy when you have one. If you do not, this step was proven wi
 1. Stop the daemon.
 2. Run `node scripts/restore-pre-0222-config.mjs <daemon home>`. It puts `config.json.before-0222` back without the
    `fulcra` block, which 0.2.48 refuses. It keeps the newer file as `config.json.after-0222`.
-   `daemon.auth` comes from the newer file. Read each WARNING line: it says if the password was removed, or if
-   `daemon.listen` or `daemon.cors.allowedOrigins` change back. The used copy gets a new name, so the next upgrade
-   makes a new copy. If the newer file cannot be read, the script changes nothing.
+   `daemon.auth` comes from the newer file. If that file has no password, the listen address, the hostnames and
+   the relay switch come from it too. Read each WARNING line: it names each network key that differs (`listen`,
+   `hostnames`, `cors`, `relay`, `mcp`, `mcpServer`) and says which value is used. `cors` and `mcp` always come
+   from before the upgrade. The used copy gets a new name, so the next upgrade makes a new copy. If the newer file
+   cannot be read, the script changes nothing.
 3. Start 0.2.48.
 
 0.2.48 then reads the chats and history from before the upgrade, the schedules and the paired devices.

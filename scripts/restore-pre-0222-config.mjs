@@ -2,6 +2,7 @@
 // The way back to 0.2.48: stop the daemon, run this, then start 0.2.48.
 // It puts config.json.before-0222 back and keeps the newer file as config.json.after-0222.
 // daemon.auth comes from the newer file, so a password that changed after the upgrade stays changed.
+// Without a password, the listen address, the hostnames and the relay switch come from it too.
 // The used copy gets a new name, so the next upgrade makes a new copy. No copy is deleted.
 import {
   copyFileSync,
@@ -47,25 +48,56 @@ function readCurrent(config) {
   return current;
 }
 
-/** Takes daemon.auth from the newer file and names the other network settings that change back. */
-function carryNetworkSettings(current, settings) {
+// The settings that decide who can reach the daemon.
+const NETWORK_KEYS = [
+  ["daemon.listen", (file) => file.daemon?.listen],
+  ["daemon.hostnames", (file) => file.daemon?.hostnames ?? file.daemon?.allowedHosts],
+  ["daemon.cors.allowedOrigins", (file) => file.daemon?.cors?.allowedOrigins],
+  ["daemon.relay", (file) => file.daemon?.relay],
+  ["daemon.mcp", (file) => file.daemon?.mcp],
+  ["daemon.mcpServer", (file) => file.daemon?.mcpServer],
+];
+
+/** Without a password, the way back must not open the daemon wider than it is now. */
+function takeOpenSettings(current, settings) {
+  const now = current.daemon ?? {};
+  const daemon = { ...settings.daemon };
+  for (const key of ["listen", "hostnames", "allowedHosts"]) {
+    delete daemon[key];
+    if (now[key] !== undefined) daemon[key] = now[key];
+  }
+  const relay = { ...daemon.relay };
+  delete relay.enabled;
+  if (now.relay?.enabled !== undefined) relay.enabled = now.relay.enabled;
+  if (Object.keys(relay).length > 0) daemon.relay = relay;
+  else delete daemon.relay;
+  settings.daemon = daemon;
+}
+
+/**
+ * Changes `settings` (the old copy) in place: daemon.auth comes from the newer file, and without a
+ * password so do the listen address, the hostnames and the relay switch. Returns warnings that name
+ * keys, never values. Without a newer file it changes nothing.
+ */
+export function carryNetworkSettings(current, settings) {
   const warnings = [];
   if (!current) return warnings;
+  const before = structuredClone(settings);
   const auth = current.daemon?.auth;
-  if (settings.daemon?.auth?.password && !auth?.password) {
+  if (before.daemon?.auth?.password && !auth?.password) {
     warnings.push(
       "The password was removed after the upgrade (daemon.auth). It stays removed: 0.2.48 starts WITHOUT a password.",
     );
   }
   if (auth !== undefined) settings.daemon = { ...settings.daemon, auth };
   else delete settings.daemon?.auth;
-  const keys = [
-    ["daemon.listen", (file) => file.daemon?.listen],
-    ["daemon.cors.allowedOrigins", (file) => file.daemon?.cors?.allowedOrigins],
-  ];
-  for (const [key, read] of keys) {
-    if (isDeepStrictEqual(read(current), read(settings))) continue;
-    warnings.push(`${key} differs from the newer file. The value from before the upgrade is back.`);
+  if (!auth?.password) takeOpenSettings(current, settings);
+  for (const [key, read] of NETWORK_KEYS) {
+    if (isDeepStrictEqual(read(current), read(before))) continue;
+    const used = isDeepStrictEqual(read(current), read(settings))
+      ? "The value of the newer file is used."
+      : "The value from before the upgrade is back.";
+    warnings.push(`${key} differs from the newer file. ${used}`);
   }
   return warnings;
 }

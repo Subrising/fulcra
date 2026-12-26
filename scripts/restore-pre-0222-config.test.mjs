@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { restoreConfig } from "./restore-pre-0222-config.mjs";
+import { carryNetworkSettings, restoreConfig } from "./restore-pre-0222-config.mjs";
 
 function home(t, files) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "restore-0222-"));
@@ -98,4 +98,42 @@ test("renames the used copy, so a second upgrade makes a new one and the old one
   const { used } = restoreConfig(dir);
   assert.equal(existsSync(path.join(dir, "config.json.before-0222")), false);
   assert.equal(read(dir, path.basename(used)).daemon.listen, "first");
+});
+
+test("a removed password does not bring the old open address, hostnames or relay back", (t) => {
+  const old = withPassword("old-hash", {
+    listen: "0.0.0.0:6767",
+    hostnames: true,
+    relay: { enabled: true, endpoint: "relay.example:443" },
+  });
+  const dir = home(t, {
+    "config.json": { daemon: { listen: "127.0.0.1:6767", relay: { enabled: false } } },
+    "config.json.before-0222": old,
+  });
+  const text = restoreConfig(dir).warnings.join("\n");
+  assert.deepEqual(read(dir, "config.json").daemon, {
+    listen: "127.0.0.1:6767",
+    relay: { endpoint: "relay.example:443", enabled: false },
+  });
+  assert.match(text, /daemon\.listen differs .* The value of the newer file is used/);
+  assert.match(text, /daemon\.hostnames differs/);
+  assert.match(text, /daemon\.relay differs .* before the upgrade is back/);
+  assert.doesNotMatch(text, /6767|relay\.example|old-hash/);
+});
+
+test("with a password, the other settings stay old and are named", (t) => {
+  const dir = home(t, {
+    "config.json": withPassword("new-hash", { listen: "127.0.0.1:6767", mcp: { enabled: false } }),
+    "config.json.before-0222": withPassword("old-hash", { listen: "0.0.0.0:6767" }),
+  });
+  const text = restoreConfig(dir).warnings.join("\n");
+  assert.equal(read(dir, "config.json").daemon.listen, "0.0.0.0:6767");
+  assert.match(text, /daemon\.listen differs/);
+  assert.match(text, /daemon\.mcp differs/);
+});
+
+test("without a newer file, the shared function changes nothing", () => {
+  const settings = withPassword("old-hash", { listen: "0.0.0.0:6767" });
+  assert.deepEqual(carryNetworkSettings(undefined, settings), []);
+  assert.deepEqual(settings, withPassword("old-hash", { listen: "0.0.0.0:6767" }));
 });
