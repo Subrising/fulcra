@@ -1,7 +1,10 @@
 import { setProcessSpawnBackend } from "@getpaseo/plugin/internal/process-backend";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProcessLauncher } from "../process-launcher/index.js";
 import { flushGitCommandTrace } from "./git-command-trace.js";
@@ -51,6 +54,42 @@ describe("git command trace", () => {
       signal: null,
       durationMs: expect.any(Number),
     });
+  });
+
+  it("records the pid when a fast command spawns, exits and closes in one event-loop turn", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-git-trace-fast-"));
+    tempDirectories.push(directory);
+    const tracePath = path.join(directory, "git-fast.jsonl");
+    vi.stubEnv("PASEO_GIT_TRACE_FILE", tracePath);
+
+    setProcessSpawnBackend({
+      spawn: () => {
+        const child = Object.assign(new EventEmitter(), {
+          pid: undefined as number | undefined,
+          stdin: null,
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        });
+        setImmediate(() => {
+          child.pid = 4321;
+          child.emit("spawn");
+          child.emit("exit", 0, null);
+          child.emit("close", 0, null);
+        });
+        return child as unknown as ChildProcess;
+      },
+      execFile: () => Promise.reject(new Error("not used")),
+    });
+    try {
+      await runGitCommand(["--version"], { cwd: directory });
+    } finally {
+      setProcessSpawnBackend(null);
+    }
+    await flushGitCommandTrace();
+
+    const event = JSON.parse(await readFile(tracePath, "utf8")) as Record<string, unknown>;
+    expect(event).toMatchObject({ pid: 4321, outcome: "closed", exitCode: 0 });
   });
 
   it.runIf(process.platform === "linux")(
