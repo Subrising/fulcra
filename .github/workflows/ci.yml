@@ -253,6 +253,10 @@ jobs:
       - name: Verify the copy check and the resume check from built output
         run: node --test packages/server/scripts/verify-fulcra-copy.test.mjs packages/server/scripts/verify-opus-resume.test.mjs
 
+      - name: Verify that a restart keeps queued messages and finish notices
+        working-directory: packages/server
+        run: npx vitest run src/server/daemon-e2e/daemon-restart-resume.e2e.test.ts
+
       - name: Typecheck all packages
         run: npm run typecheck
 

@@ -31,7 +31,13 @@ const daemon = await createTestPaseoDaemon({
       String(prompt).includes("HOLD_CHILD") ? held.promise : Promise.resolve(),
   }),
 });
-process.send({ port: daemon.port, paseoHome: daemon.paseoHome, cwd: daemon.workDir });
+process.send({
+  port: daemon.port,
+  paseoHome: daemon.paseoHome,
+  cwd: daemon.workDir,
+  // The MCP endpoint takes an owner without a token only over the owner socket.
+  ownerEndpoint: daemon.ownerEndpoint,
+});
 process.on("message", (message) => {
   if (message === "finish") held.resolve();
   if (message === "release-resume") resumeReleased.resolve();

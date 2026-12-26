@@ -109,7 +109,13 @@ async function restartFixture(
   });
   const ready = await Promise.race([
     once(child, "message").then(
-      ([message]) => message as { port: number; paseoHome: string; cwd: string },
+      ([message]) =>
+        message as {
+          port: number;
+          paseoHome: string;
+          cwd: string;
+          ownerEndpoint: string | undefined;
+        },
     ),
     once(child, "exit").then(([code]) => {
       throw new Error(`Fixture exited ${code}: ${output}`);
