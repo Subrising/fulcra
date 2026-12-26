@@ -1,6 +1,7 @@
 import { execFileSync, execSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { expect } from "@playwright/test";
 
 export function hasGithubAuth(): boolean {
   try {
@@ -81,17 +82,16 @@ function git(args: string[], cwd: string): string {
   }).trim();
 }
 
-async function seedPr(args: {
+function seedPr(args: {
   spec: PrSpec;
   branch: string;
-  index: number;
+  localPath: string;
   basePath: string;
   authedUrl: string;
   fullName: string;
-  repoName: string;
   defaultBranch: string;
-}): Promise<{ fixture: GhPrFixture; localPath: string }> {
-  const { spec, branch, index, basePath, authedUrl, fullName, repoName, defaultBranch } = args;
+}): GhPrFixture {
+  const { spec, branch, localPath, basePath, authedUrl, fullName, defaultBranch } = args;
 
   const createArgs = [
     "pr",
@@ -138,7 +138,6 @@ async function seedPr(args: {
     gh(["pr", "close", String(prNumber)], { cwd: basePath });
   }
 
-  const localPath = await mkdtemp(path.join("/tmp", `${repoName}-ws-${index}-`));
   git(["clone", authedUrl, localPath, "--quiet", "-b", branch], basePath);
   // Clean remote URL (no embedded token) so gh can parse owner/repo
   git(["remote", "set-url", "origin", `https://github.com/${fullName}.git`], localPath);
@@ -146,10 +145,7 @@ async function seedPr(args: {
   git(["config", "user.name", "Paseo E2E"], localPath);
   git(["config", "commit.gpgsign", "false"], localPath);
 
-  return {
-    fixture: { number: prNumber, title: spec.title, url: prUrl, branch, localPath },
-    localPath,
-  };
+  return { number: prNumber, title: spec.title, url: prUrl, branch, localPath };
 }
 
 function seedIssue(args: { spec: IssueSpec; basePath: string }): GhIssueFixture {
@@ -181,87 +177,103 @@ export async function createTempGithubRepo(options: {
   const repoName = `${TEMP_GITHUB_REPO_PREFIX}${category}-${uniqueSuffix}`;
   const defaultBranch = "main";
 
-  // Bootstrap local git repo
-  const basePath = await mkdtemp(path.join("/tmp", `${repoName}-base-`));
-  git(["init", "-b", defaultBranch], basePath);
-  git(["config", "user.email", "e2e@paseo.test"], basePath);
-  git(["config", "user.name", "Paseo E2E"], basePath);
-  git(["config", "commit.gpgsign", "false"], basePath);
-  await writeFile(path.join(basePath, "README.md"), "# E2E Test Repo\n");
-  git(["add", "README.md"], basePath);
-  git(["commit", "-m", "Initial commit"], basePath);
-
-  // Create GitHub repo and push initial commit
-  gh(["repo", "create", repoName, "--private", `--source=${basePath}`, "--push"]);
-
   const owner = gh(["api", "user", "--jq", ".login"]);
   const fullName = `${owner}/${repoName}`;
-  const token = gh(["auth", "token"]);
-  const authedUrl = `https://x-access-token:${token}@github.com/${fullName}.git`;
 
-  // Switch remote to authed URL for subsequent pushes
-  git(["remote", "set-url", "origin", authedUrl], basePath);
-
-  // Create a branch + commit for each PR spec
-  const branches: string[] = [];
-  for (let i = 0; i < prs.length; i++) {
-    const branch = `pr-branch-${i + 1}`;
-    branches.push(branch);
-    git(["checkout", "-b", branch], basePath);
-    await writeFile(path.join(basePath, `pr-${i + 1}.txt`), `PR ${i + 1}\n`);
-    git(["add", `pr-${i + 1}.txt`], basePath);
-    git(["commit", "-m", `Add PR ${i + 1}`], basePath);
-    git(["checkout", defaultBranch], basePath);
-  }
-
-  if (branches.length > 0) {
-    git(["push", "origin", ...branches], basePath);
-  }
-
-  // Create PRs, seed checks/comments, apply state changes, clone workspaces
-  const prFixtures: GhPrFixture[] = [];
+  // Bootstrap local git repo
+  const basePath = await mkdtemp(path.join("/tmp", `${repoName}-base-`));
   const localPaths: string[] = [];
-
-  for (let i = 0; i < prs.length; i++) {
-    const { fixture, localPath } = await seedPr({
-      spec: prs[i],
-      branch: branches[i],
-      index: i,
-      basePath,
-      authedUrl,
-      fullName,
-      repoName,
-      defaultBranch,
-    });
-    localPaths.push(localPath);
-    prFixtures.push(fixture);
-  }
-
-  // Create issues
-  const issueFixtures: GhIssueFixture[] = [];
-  for (const spec of issues) {
-    issueFixtures.push(seedIssue({ spec, basePath }));
-  }
-
-  return {
-    owner,
-    name: repoName,
-    fullName,
-    defaultBranch,
-    prs: prFixtures,
-    issues: issueFixtures,
-    cleanup: async () => {
-      try {
-        gh(["repo", "delete", fullName, "--yes"]);
-      } catch {
-        // Best-effort cleanup
+  async function cleanup(): Promise<void> {
+    const results = await Promise.allSettled(
+      [basePath, ...localPaths].map((folder) => rm(folder, { recursive: true, force: true })),
+    );
+    try {
+      const tempRepo = new RegExp(`^\\w[\\w-]*/${TEMP_GITHUB_REPO_PREFIX}[\\w.-]+$`);
+      if (!tempRepo.test(fullName)) {
+        throw new Error(`${fullName} is not a temporary test repository`);
       }
-      await Promise.all([
-        rm(basePath, { recursive: true, force: true }),
-        ...localPaths.map((p) => rm(p, { recursive: true, force: true })),
-      ]);
-    },
-  };
+      gh(["repo", "delete", fullName, "--yes"]);
+    } catch (error) {
+      expect.soft(false, `Failed to delete ${fullName}: ${String(error)}`).toBe(true);
+    }
+    for (const result of results) {
+      if (result.status === "rejected") {
+        expect.soft(false, String(result.reason)).toBe(true);
+      }
+    }
+  }
+
+  try {
+    git(["init", "-b", defaultBranch], basePath);
+    git(["config", "user.email", "e2e@paseo.test"], basePath);
+    git(["config", "user.name", "Paseo E2E"], basePath);
+    git(["config", "commit.gpgsign", "false"], basePath);
+    await writeFile(path.join(basePath, "README.md"), "# E2E Test Repo\n");
+    git(["add", "README.md"], basePath);
+    git(["commit", "-m", "Initial commit"], basePath);
+
+    // Create GitHub repo and push initial commit
+    gh(["repo", "create", repoName, "--private", `--source=${basePath}`, "--push"]);
+
+    const token = gh(["auth", "token"]);
+    const authedUrl = `https://x-access-token:${token}@github.com/${fullName}.git`;
+
+    // Switch remote to authed URL for subsequent pushes
+    git(["remote", "set-url", "origin", authedUrl], basePath);
+
+    // Create a branch + commit for each PR spec
+    const branches: string[] = [];
+    for (let i = 0; i < prs.length; i++) {
+      const branch = `pr-branch-${i + 1}`;
+      branches.push(branch);
+      git(["checkout", "-b", branch], basePath);
+      await writeFile(path.join(basePath, `pr-${i + 1}.txt`), `PR ${i + 1}\n`);
+      git(["add", `pr-${i + 1}.txt`], basePath);
+      git(["commit", "-m", `Add PR ${i + 1}`], basePath);
+      git(["checkout", defaultBranch], basePath);
+    }
+
+    if (branches.length > 0) {
+      git(["push", "origin", ...branches], basePath);
+    }
+
+    // Create PRs, seed checks/comments, apply state changes, clone workspaces
+    const prFixtures: GhPrFixture[] = [];
+
+    for (let i = 0; i < prs.length; i++) {
+      const localPath = await mkdtemp(path.join("/tmp", `${repoName}-ws-${i}-`));
+      localPaths.push(localPath);
+      const fixture = seedPr({
+        spec: prs[i],
+        branch: branches[i],
+        localPath,
+        basePath,
+        authedUrl,
+        fullName,
+        defaultBranch,
+      });
+      prFixtures.push(fixture);
+    }
+
+    // Create issues
+    const issueFixtures: GhIssueFixture[] = [];
+    for (const spec of issues) {
+      issueFixtures.push(seedIssue({ spec, basePath }));
+    }
+
+    return {
+      owner,
+      name: repoName,
+      fullName,
+      defaultBranch,
+      prs: prFixtures,
+      issues: issueFixtures,
+      cleanup,
+    };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }
 
 export async function cloneGithubRepoDefaultBranchOnly(

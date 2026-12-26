@@ -10,6 +10,7 @@ import {
   createTempGithubRepoName,
   type DaemonTestContext,
 } from "../test-utils/index.js";
+import { deleteTempGithubRepo } from "../test-utils/temp-github-repo.js";
 
 const cleanupContexts = new Set<DaemonTestContext>();
 const cleanupPaths = new Set<string>();
@@ -51,18 +52,26 @@ afterEach(async () => {
     Array.from(cleanupContexts, (context) => context.cleanup().catch(() => undefined)),
   );
   cleanupContexts.clear();
+  const errors: unknown[] = [];
+  for (const cleanupPath of cleanupPaths) {
+    try {
+      rmSync(cleanupPath, { recursive: true, force: true });
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  cleanupPaths.clear();
   for (const repo of cleanupRepos) {
     try {
-      run(process.cwd(), "gh", ["repo", "delete", repo, "--yes"]);
-    } catch {
-      // Preserve the original test failure; the temp-repo prefix supports bulk cleanup.
+      deleteTempGithubRepo(repo);
+    } catch (error) {
+      errors.push(error);
     }
   }
   cleanupRepos.clear();
-  for (const cleanupPath of cleanupPaths) {
-    rmSync(cleanupPath, { recursive: true, force: true });
+  if (errors.length) {
+    throw new AggregateError(errors, errors.join("\n"));
   }
-  cleanupPaths.clear();
 });
 
 githubTest(
