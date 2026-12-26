@@ -179,7 +179,7 @@ async function touchPidLockFile(pidPath: string): Promise<void> {
 async function readPidLock(pidPath: string): Promise<PidLockInfo | null> {
   let lastError: unknown;
   let empty = false;
-  const deadline = Date.now() + PID_LOCK_REWRITE_WINDOW_MS;
+  const deadline = performance.now() + PID_LOCK_REWRITE_WINDOW_MS;
   for (let attempt = 0; ; attempt++) {
     let content: string | undefined;
     try {
@@ -195,7 +195,7 @@ async function readPidLock(pidPath: string): Promise<PidLockInfo | null> {
       empty = false;
       lastError = error;
     }
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) break;
     const delay = Math.min(PID_LOCK_READ_RETRY_DELAY_MS, remaining);
     await new Promise((resolve) => setTimeout(resolve, delay));

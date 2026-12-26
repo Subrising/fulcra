@@ -328,14 +328,20 @@ describe("pid-lock ownership", () => {
     try {
       await acquirePidLock(paseoHome, "127.0.0.1:6767", { ownerPid: process.pid });
       const record = await readFile(pidPath, "utf8");
-      await writeFile(pidPath, part(record));
+      const old = new Date(Date.now() - 60_000);
+      await utimes(pidPath, old, old);
+      // That supervisor keeps the file open, and Windows can show a new mtime late.
+      const handle = await open(pidPath, "r+");
+      await handle.truncate(0);
+      await handle.write(part(record), 0);
 
       const reading = getPidLockInfo(paseoHome);
       // A second daemon must not take the lock in this gap.
       const taking = acquirePidLock(paseoHome, null, { ownerPid: process.pid + 10_000 });
       const refused = expect(taking).rejects.toThrow("Another Paseo daemon is already running");
       await new Promise((resolve) => setTimeout(resolve, 2_000));
-      await writeFile(pidPath, record);
+      await handle.write(record, 0);
+      await handle.close();
 
       expect(await reading).toMatchObject({ pid: process.pid, listen: "127.0.0.1:6767" });
       await refused;
