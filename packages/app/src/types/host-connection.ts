@@ -29,7 +29,10 @@ import {
 import { z } from "zod";
 
 export { DirectTcpHostConnectionSchema };
-export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password">;
+export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "password"> & {
+  /** COMPAT(pairedDevices048): a 0.2.48 record of a paired direct route. Keep it: it selects the device key. */
+  daemonPublicKeyB64?: string;
+};
 
 export interface DirectSocketHostConnection {
   id: string;
@@ -58,6 +61,13 @@ export interface RelayHostConnection {
   useTls?: boolean;
   daemonPublicKeyB64: string;
   routeId?: string;
+  /** COMPAT(pairedDevices048): set on a route that this device paired with 0.2.48. */
+  deviceId?: string;
+  /**
+   * FULCRA(pairing): the one-time claim of the link that added this route. The host accepts it once;
+   * after that it knows the device by its credential and ignores a used claim.
+   */
+  pairing?: { id: string; secret: string };
   /**
    * Pinned once this daemon identity has negotiated protected endpoint
    * security, or when its pairing offer required it. Never cleared by a
@@ -176,7 +186,9 @@ function relayHostConnectionEquals(left: RelayHostConnection, right: RelayHostCo
     left.relayEndpoint === right.relayEndpoint &&
     left.useTls === right.useTls &&
     left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
-    left.routeId === right.routeId
+    left.routeId === right.routeId &&
+    left.deviceId === right.deviceId &&
+    left.pairing?.id === right.pairing?.id
   );
 }
 
@@ -531,6 +543,7 @@ export function relayConnectionFromOffer(offer: ConnectionOffer): RelayHostConne
     daemonPublicKeyB64: offer.daemonPublicKeyB64.trim(),
     ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
     ...(offer.minimumSecurityMode ? { minimumSecurityMode: offer.minimumSecurityMode } : {}),
+    ...(offer.pairing ? { pairing: { id: offer.pairing.id, secret: offer.pairing.secret } } : {}),
   };
 }
 
@@ -571,6 +584,7 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     endpoint: z.string(),
     useTls: z.boolean().optional(),
     password: z.string().optional(),
+    daemonPublicKeyB64: z.string().optional(),
   }),
   z.strictObject({
     id: z.string().optional(),
@@ -597,9 +611,13 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     daemonPublicKeyB64: z.string(),
     routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN).optional(),
     minimumSecurityMode: z.literal("protected").optional(),
+    deviceId: z.string().optional(),
+    pairing: z.strictObject({ id: z.string(), secret: z.string() }).optional(),
   }),
 ]);
 const StoredHostProfileSchema = z.strictObject({
+  // COMPAT(pairedDevices048): 0.2.48 wrote this; it is read so that the record stays, then dropped.
+  pairingRequired: z.enum(["pairing-upgraded", "device-removed"]).optional(),
   serverId: z.string().trim().min(1),
   password: z.string().optional(),
   label: z.string().optional(),
@@ -613,22 +631,59 @@ const StoredHostProfileSchema = z.strictObject({
 });
 type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
 
+function normalizeStoredDirectTcp(
+  connection: Extract<StoredHostConnection, { type: "directTcp" }>,
+): HostConnection | null {
+  try {
+    const endpoint = normalizeLoopbackToLocalhost(normalizeHostPort(connection.endpoint));
+    const deviceKey = connection.daemonPublicKeyB64?.trim();
+    const parsed = DirectTcpHostConnectionSchema.parse({
+      id: deviceKey ? `directDevice:${endpoint}` : `direct:${endpoint}`,
+      type: "directTcp",
+      endpoint,
+      useTls: connection.useTls,
+    });
+    return {
+      id: parsed.id,
+      type: parsed.type,
+      endpoint: parsed.endpoint,
+      useTls: parsed.useTls,
+      ...(deviceKey ? { daemonPublicKeyB64: deviceKey } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function normalizeStoredRelay(
+  connection: Extract<StoredHostConnection, { type: "relay" }>,
+): HostConnection | null {
+  try {
+    const relayEndpoint = normalizeHostPort(connection.relayEndpoint);
+    const daemonPublicKeyB64 = connection.daemonPublicKeyB64.trim();
+    if (!daemonPublicKeyB64) return null;
+    const useTls = connection.useTls;
+    return {
+      id: useTls === true ? `relay:wss:${relayEndpoint}` : `relay:${relayEndpoint}`,
+      type: "relay",
+      relayEndpoint,
+      ...(useTls !== undefined ? { useTls } : {}),
+      daemonPublicKeyB64,
+      ...(connection.routeId ? { routeId: connection.routeId } : {}),
+      ...(connection.minimumSecurityMode
+        ? { minimumSecurityMode: connection.minimumSecurityMode }
+        : {}),
+      ...(connection.deviceId ? { deviceId: connection.deviceId } : {}),
+      ...(connection.pairing ? { pairing: connection.pairing } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
   if (connection.type === "routed") return connection;
-  if (connection.type === "directTcp") {
-    try {
-      const endpoint = normalizeLoopbackToLocalhost(normalizeHostPort(connection.endpoint));
-      const parsed = DirectTcpHostConnectionSchema.parse({
-        id: `direct:${endpoint}`,
-        type: "directTcp",
-        endpoint,
-        useTls: connection.useTls,
-      });
-      return { id: parsed.id, type: parsed.type, endpoint: parsed.endpoint, useTls: parsed.useTls };
-    } catch {
-      return null;
-    }
-  }
+  if (connection.type === "directTcp") return normalizeStoredDirectTcp(connection);
   if (connection.type === "directSocket") {
     const path = connection.path.trim();
     return path ? { id: `socket:${path}`, type: "directSocket", path } : null;
@@ -648,27 +703,7 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
       return null;
     }
   }
-  if (connection.type === "relay") {
-    try {
-      const relayEndpoint = normalizeHostPort(connection.relayEndpoint);
-      const daemonPublicKeyB64 = connection.daemonPublicKeyB64.trim();
-      if (!daemonPublicKeyB64) return null;
-      const useTls = connection.useTls;
-      return {
-        id: useTls === true ? `relay:wss:${relayEndpoint}` : `relay:${relayEndpoint}`,
-        type: "relay",
-        relayEndpoint,
-        ...(useTls !== undefined ? { useTls } : {}),
-        daemonPublicKeyB64,
-        ...(connection.routeId ? { routeId: connection.routeId } : {}),
-        ...(connection.minimumSecurityMode
-          ? { minimumSecurityMode: connection.minimumSecurityMode }
-          : {}),
-      };
-    } catch {
-      return null;
-    }
-  }
+  if (connection.type === "relay") return normalizeStoredRelay(connection);
 
   return null;
 }

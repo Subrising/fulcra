@@ -43,6 +43,10 @@
       "types": "./dist/node/lean.d.ts",
       "default": "./dist/node/lean.js"
     },
+    "./existing-devices": {
+      "types": "./dist/existing-devices.d.ts",
+      "default": "./dist/existing-devices.js"
+    },
     "./internal/hosts": {
       "types": "./dist/hosts/index.d.ts",
       "default": "./dist/hosts/index.js"

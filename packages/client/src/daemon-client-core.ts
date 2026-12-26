@@ -508,7 +508,19 @@ function helloRejectionFromLegacyClose(event: unknown): DaemonHelloRejection | n
   return null;
 }
 
-function chooseConnectionAuth(config: DaemonClientConfig): {
+// A direct device socket follows the relay rules: it needs endpoint encryption and relay-safe sign-in.
+function describeTransportRoute(config: DaemonClientConfig): {
+  directDevice: boolean;
+  isRelayTransport: boolean;
+} {
+  const directDevice = config.e2ee?.directDevice === true;
+  return { directDevice, isRelayTransport: isRelayClientWebSocketUrl(config.url) || directDevice };
+}
+
+function chooseConnectionAuth(
+  config: DaemonClientConfig,
+  deviceCredential: string | undefined,
+): {
   helloAuth: HelloAuth;
   headers: Record<string, string>;
   protocols?: string[];
@@ -521,10 +533,14 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   const legacyLocalCredential = normalizePassword(config.legacyLocalCredential);
   let helloAuth: HelloAuth;
-  if (config.deviceAuth) {
-    const { credential, claim } = config.deviceAuth;
-    const claimPart = claim ? { claim } : {};
-    helloAuth = { kind: "device", credential, ...claimPart, ...(password ? { password } : {}) };
+  if (config.deviceAuth && deviceCredential) {
+    const { claim } = config.deviceAuth;
+    helloAuth = {
+      kind: "device",
+      credential: deviceCredential,
+      ...(claim ? { claim } : {}),
+      ...(password ? { password } : {}),
+    };
   } else if (password) helloAuth = { kind: "password", password };
   else if (legacyLocalCredential)
     helloAuth = { kind: "localCredential", token: legacyLocalCredential };
@@ -693,7 +709,7 @@ export interface DaemonClientConfig {
      * FULCRA(existing-devices): the device key of a device that 0.2.48 paired. Set it only for a
      * host that knows the device by this key; the client then speaks the device-key handshake.
      */
-    getDeviceKeyPair?: () => Promise<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
+    getDeviceKeyPair?: () => Promise<{ publicKey: Uint8Array; secretKey: Uint8Array } | null>;
     /** Sign in with the device key on a direct socket. */
     directDevice?: boolean;
     /** Host id that the device-key handshake names, when the URL does not carry it. */
@@ -703,7 +719,11 @@ export interface DaemonClientConfig {
    * FULCRA(pairing): this device's own credential for a host behind a pairing link. Set it only for
    * an end-to-end encrypted connection. `claim` is the one-time part of the link.
    */
-  deviceAuth?: { credential: string; claim?: { id: string; secret: string } };
+  deviceAuth?: {
+    /** A function is asked at each connection attempt, for a credential that is derived on demand. */
+    credential: string | (() => Promise<string>);
+    claim?: { id: string; secret: string };
+  };
   reconnect?: {
     enabled?: boolean;
     baseDelayMs?: number;
@@ -2055,13 +2075,16 @@ export class DaemonClientCore {
     );
 
     try {
-      const selected = chooseConnectionAuth(this.config);
+      const source = this.config.deviceAuth?.credential;
+      // Wait only when the credential must be derived, so that other attempts keep their timing.
+      const deviceCredential = typeof source === "function" ? await source() : source;
+      if (this.connectionAttempt !== attempt) return;
+      const selected = chooseConnectionAuth(this.config, deviceCredential);
       this.helloAuth = selected.helloAuth;
       const baseTransportFactory =
         this.config.transportFactory ??
         createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
-      const directDevice = this.config.e2ee?.directDevice === true;
-      const isRelayTransport = isRelayClientWebSocketUrl(this.config.url) || directDevice;
+      const { directDevice, isRelayTransport } = describeTransportRoute(this.config);
       this.assertEncryptedRelayAuth(selected.helloAuth, isRelayTransport);
 
       // Relay upgrades are routing only: credentials never reach the relay socket.
@@ -8777,8 +8800,9 @@ export class DaemonClientCore {
         this.config.e2ee?.onSecurityMode?.(mode);
       },
     };
-    const getDeviceKeyPair = this.config.e2ee?.getDeviceKeyPair;
-    if (!getDeviceKeyPair) {
+    const deviceKeyPair = await this.config.e2ee?.getDeviceKeyPair?.();
+    // Null: this device has no key from 0.2.48, so it can only speak the standard handshake.
+    if (!deviceKeyPair) {
       const { createRelayE2eeTransportFactory } =
         await import("./daemon-client-relay-e2ee-transport.js");
       return createRelayE2eeTransportFactory(options);
@@ -8790,7 +8814,7 @@ export class DaemonClientCore {
     return createExistingDeviceTransportFactory({
       ...options,
       serverId: this.config.e2ee?.serverId ?? (directDevice ? "" : urlServerId()),
-      getDeviceKeyPair,
+      getDeviceKeyPair: async () => deviceKeyPair,
       ...(directDevice ? { directDevice: true } : {}),
     });
   }

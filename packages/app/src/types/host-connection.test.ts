@@ -997,3 +997,52 @@ describe("relay routeId support", () => {
     );
   });
 });
+
+// Made-up records in the form that Fulcra 0.2.48 stored.
+describe("0.2.48 host records", () => {
+  const stored = {
+    serverId: "srv_old",
+    label: "Old computer",
+    pairingRequired: "device-removed",
+    connections: [
+      {
+        id: "relay:relay.test:443",
+        type: "relay",
+        relayEndpoint: "relay.test:443",
+        useTls: true,
+        daemonPublicKeyB64: "a".repeat(43) + "=",
+        deviceId: "dev_abcdefghijklmnop",
+      },
+      {
+        id: "directDevice:host.test:6767",
+        type: "directTcp",
+        endpoint: "host.test:6767",
+        daemonPublicKeyB64: "a".repeat(43) + "=",
+      },
+    ],
+    preferredConnectionId: "directDevice:host.test:6767",
+  };
+
+  it("keeps the record with the fields that select the device key", () => {
+    const profile = normalizeStoredHostProfile(stored);
+
+    expect(profile?.connections).toEqual([
+      expect.objectContaining({ type: "relay", deviceId: "dev_abcdefghijklmnop" }),
+      expect.objectContaining({
+        id: "directDevice:host.test:6767",
+        daemonPublicKeyB64: "a".repeat(43) + "=",
+      }),
+    ]);
+    expect(profile?.preferredConnectionId).toBe("directDevice:host.test:6767");
+  });
+
+  it("writes them back, so a second start still has them", () => {
+    const first = readHostRegistry([stored]);
+    const second = readHostRegistry(
+      JSON.parse(JSON.stringify(writeHostRegistry(first.hosts, first.unreadable))),
+    );
+
+    expect(second.hosts[0]?.connections).toEqual(first.hosts[0]?.connections);
+    expect(second.hosts[0]?.connections).toHaveLength(2);
+  });
+});

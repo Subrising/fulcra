@@ -16,6 +16,11 @@ import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
 import {
+  buildDeviceRouteClientConfig,
+  isDeviceRoute,
+  relaySignIn,
+} from "@/relay/paired-connection-config";
+import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
   shouldUseTlsForDefaultHostedRelay,
@@ -72,11 +77,7 @@ function buildRelayClientConfig(input: {
       serverId,
       ...(connection.routeId ? { routeId: connection.routeId } : {}),
     }),
-    e2ee: {
-      enabled: true,
-      daemonPublicKeyB64: connection.daemonPublicKeyB64,
-      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
-    },
+    ...relaySignIn(connection, serverId),
   };
 }
 
@@ -235,6 +236,11 @@ export async function buildClientConfig(
       desktopTransportFactory,
       buildDesktopTransportUrl: deps.buildDesktopTransportUrl,
     });
+  }
+
+  if (isDeviceRoute(connection)) {
+    if (!serverId) throw new Error("serverId is required to probe a device route");
+    return buildDeviceRouteClientConfig({ base, connection, serverId });
   }
 
   if (connection.type === "directTcp") {

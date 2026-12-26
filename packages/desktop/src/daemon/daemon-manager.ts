@@ -15,6 +15,7 @@ import {
 } from "../features/attachments.js";
 import type { stopDaemonInstance } from "@getpaseo/server/daemon-control";
 import type { AppUpdateCheckIntent, AppReleaseChannel } from "../features/app-update-types.js";
+import { createRelayIdentityCommandHandlers } from "../features/relay-identity-electron.js";
 
 function loadDaemonControl() {
   return import("@getpaseo/server/daemon-control");
@@ -503,6 +504,7 @@ export function createDaemonCommandHandlers(options?: {
   const attachments = options?.attachments ?? createDesktopAttachmentManager();
   return {
     ...createDesktopSettingsCommandHandlers({ settingsStore: getDesktopSettingsStore() }),
+    ...createRelayIdentityCommandHandlers(),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),

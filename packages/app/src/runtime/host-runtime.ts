@@ -69,6 +69,11 @@ import { HostConfirmations, type HostConfirmationRequest } from "./host-confirma
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
+import {
+  buildDeviceRouteClientConfig,
+  isDeviceRoute,
+  relaySignIn,
+} from "@/relay/paired-connection-config";
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
@@ -733,6 +738,15 @@ function createDefaultDeps(
           }),
         });
       }
+      if (isDeviceRoute(connection)) {
+        return new DaemonClient(
+          buildDeviceRouteClientConfig({
+            base: { ...base, ...webSocketConfig },
+            connection,
+            serverId: host.serverId,
+          }),
+        );
+      }
       if (connection.type === "directTcp") {
         return new DaemonClient({
           ...base,
@@ -751,13 +765,7 @@ function createDefaultDeps(
           serverId: host.serverId,
           ...(connection.routeId ? { routeId: connection.routeId } : {}),
         }),
-        e2ee: {
-          enabled: true,
-          daemonPublicKeyB64: connection.daemonPublicKeyB64,
-          ...(connection.minimumSecurityMode
-            ? { minimumMode: connection.minimumSecurityMode }
-            : {}),
-        },
+        ...relaySignIn(connection, host.serverId),
       });
     },
     connectToDaemon: async ({ host, connection, timeoutMs }) => {

@@ -19,7 +19,15 @@ import {
   type SharedKey,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
-export { matchesExistingIdentity } from "./crypto.js";
+export {
+  matchesExistingIdentity,
+  deriveDeviceCredential,
+  generateKeyPair,
+  exportPublicKey,
+  exportSecretKey,
+  importPublicKey,
+  importSecretKey,
+} from "./crypto.js";
 export type { KeyPair } from "./crypto.js";
 
 export interface Transport {

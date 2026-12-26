@@ -207,6 +207,24 @@ export function deriveSessionKeysV3(
   return { c2s: directional("c2s"), s2c: directional("s2c") };
 }
 
+/**
+ * FULCRA(pairing): the credential a device shows to one host after it used a pairing link. It comes
+ * from the device key, so nothing new is stored, and it is bound to the host's id and key.
+ */
+export function deriveDeviceCredential(
+  secretKey: Uint8Array,
+  serverId: string,
+  daemonPublicKeyB64: string,
+): string {
+  const context = new TextEncoder().encode(
+    `paseo-device-credential:${serverId}:${daemonPublicKeyB64}:`,
+  );
+  const input = new Uint8Array(context.length + secretKey.length);
+  input.set(context);
+  input.set(secretKey, context.length);
+  return encodeBase64(nacl.hash(input).slice(0, 32));
+}
+
 export function createSessionChallenge(): Uint8Array {
   ensurePrng();
   return nacl.randomBytes(32);
