@@ -543,6 +543,31 @@ for (const cursor of [undefined, "v:old:7"]) {
     ).not.toHaveProperty("cursor");
   });
 }
+test("a message with U+2028 inside a Muse frame stays one frame", async () => {
+  const fixture = await readFile(
+    new URL("./fixtures/resume-without-cursor.ndjson", import.meta.url),
+    "utf8",
+  );
+  const items = fixture
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line).msg.result?.history?.items)
+    .find((found) => found);
+  const text = "RESUME\u2028MARKER\u2029OK\u0085END";
+  const root = await mkdtemp(path.join(os.tmpdir(), "muse-provider-history-"));
+  roots.push(root);
+  const history = path.join(root, "history.ndjson");
+  await writeFile(
+    history,
+    items.map((item: unknown) => JSON.stringify(item).replace("RESUME_MARKER_OK", text)).join("\n"),
+  );
+  const h = await harness("resume-without-cursor", { MUSE_TEST_HISTORY: history });
+  await h.open({ version: 1, data: { sessionId: "saved-session" } });
+  expect(h.events).toEqual(
+    expect.arrayContaining([expect.objectContaining({ item: expect.objectContaining({ text }) })]),
+  );
+});
+
 for (const source of ["agent config", "saved session"] as const) {
   test(`resume re-applies the ${source} model and approval mode when Muse reports its defaults`, async () => {
     const h = await harness("resume-without-cursor", {

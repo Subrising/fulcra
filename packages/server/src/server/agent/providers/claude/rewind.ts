@@ -1,13 +1,13 @@
 import { createReadStream } from "node:fs";
 import { appendFile, readFile } from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import {
   forkSession as claudeForkSession,
   type Query,
   type SessionStore,
   type SessionStoreEntry,
 } from "@anthropic-ai/claude-agent-sdk";
+import { readJsonLines } from "../../../../utils/json-lines.js";
 
 export interface ClaudeRewindSdk {
   forkSession(
@@ -83,12 +83,8 @@ export async function findSteeredMessageParent(
   messageId: string,
 ): Promise<string | null> {
   const input = createReadStream(transcriptPath, { encoding: "utf8" });
-  const lines = createInterface({
-    input,
-    crlfDelay: Infinity,
-  });
   try {
-    for await (const line of lines) {
+    for await (const line of readJsonLines(input)) {
       if (!line.includes(messageId) || !line.includes('"queued_command"')) continue;
       let entry: unknown;
       try {
@@ -114,7 +110,6 @@ export async function findSteeredMessageParent(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   } finally {
-    lines.close();
     input.destroy();
   }
   return null;

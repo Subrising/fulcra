@@ -1,7 +1,6 @@
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { MuseError, classifyExit } from "./errors.js";
@@ -64,8 +63,9 @@ export class MspConnection {
     this.child.stderr.on("data", (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-8192);
     });
-    const lines = createInterface({ input: this.child.stdout });
-    lines.on("line", (line) => {
+    // Split at "\n" only: node:readline also splits at U+2028 and U+2029 inside a message.
+    let pending = "";
+    const receiveLine = (line: string) => {
       try {
         this.receive(frameSchema.parse(JSON.parse(line)));
       } catch (error) {
@@ -73,6 +73,12 @@ export class MspConnection {
         this.fail(new MuseError("invalidFrame", `Invalid MSP frame: ${message}`));
         void this.close().catch(() => {});
       }
+    };
+    this.child.stdout.setEncoding("utf8");
+    this.child.stdout.on("data", (chunk: string) => {
+      const parts = (pending + chunk).split("\n");
+      pending = parts.pop()!;
+      for (const part of parts) receiveLine(part);
     });
     this.child.stdin.on("error", () => {
       /* Process exit owns the diagnostic and pending requests. */
@@ -80,7 +86,6 @@ export class MspConnection {
     this.child.on("error", (error) => this.fail(new MuseError("spawn", error.message)));
     this.exited = new Promise((resolve) => {
       this.child.once("close", (code, signal) => {
-        lines.close();
         this.fail(classifyExit(code, signal, this.stderr));
         resolve();
       });

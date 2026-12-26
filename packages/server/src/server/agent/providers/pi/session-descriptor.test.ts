@@ -209,14 +209,14 @@ test("Pi import config preserves thinking before a later model in large sessions
       type: "session_info",
       id: "info-1",
       timestamp: "2026-06-09T01:00:02.000Z",
-      name: "large session",
+      name: "large\u2028session",
     },
   ]);
 
   const importConfig = await readPiImportSessionConfig(sessionFile);
 
   expect(importConfig).toEqual({
-    title: "large session",
+    title: "large\u2028session",
     model: "openrouter/google/gemini-2.5-pro",
     thinkingOptionId: "low",
   });

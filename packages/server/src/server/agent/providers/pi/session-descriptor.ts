@@ -9,6 +9,7 @@ import type {
   ListImportableSessionsOptions,
 } from "../../agent-sdk-types.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import { readJsonLines } from "../../../../utils/json-lines.js";
 import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 
 const PI_CONFIG_DIR_NAME = ".pi";
@@ -191,7 +192,7 @@ async function readExplicitSessionName(filePath: string): Promise<string | null>
   if (!file) return null;
   let title: string | null = null;
   try {
-    for await (const line of file.readLines()) {
+    for await (const line of readJsonLines(file.createReadStream({ encoding: "utf8" }))) {
       if (!line.includes("session_info")) continue;
       const entry = parseJsonRecord(line);
       title = explicitSessionName(entry) ?? title;
