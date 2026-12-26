@@ -3,7 +3,12 @@ import { View, Text } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
 import { router } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
+<<<<<<< HEAD
 import { ChevronLeft, History, Import } from "lucide-react-native";
+=======
+import ChevronLeft from "lucide-react-native/icons/chevron-left";
+import Import from "lucide-react-native/icons/import";
+>>>>>>> refs/remotes/upstream/tags/v0.20.0
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { MenuHeader } from "@/components/headers/menu-header";
