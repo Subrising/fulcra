@@ -13,7 +13,10 @@ export interface DeviceStorage {
   get(key: string): string | null | Promise<string | null>;
   set(key: string, value: string): void | Promise<void>;
 }
-type Reply = { ok: boolean; message: string | null };
+interface Reply {
+  ok: boolean;
+  message: string | null;
+}
 export interface Refused {
   entry: OutboxEntry;
   message: string | null;

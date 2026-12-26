@@ -143,10 +143,11 @@ export function fixtureCards(files) {
     ...cards.sheet,
     id: "four-pictures",
     question: "Is this new look good?",
-    media: ["before", "after", "small", "large"].map((name) => ({
-      ...media("image", "picture", `The page, ${name}`),
-      url: `${files}/picture?${name}`,
-    })),
+    media: ["before", "after", "small", "large"].map((name) =>
+      Object.assign(media("image", "picture", `The page, ${name}`), {
+        url: `${files}/picture?${name}`,
+      }),
+    ),
   };
   cards.words = {
     ...base,

@@ -348,6 +348,7 @@ export class LedgerRoutingService {
         `BLOCKED ${claim.item}: ${reason}. Inspect session ${claim.sessionId}.`,
       );
   }
+  // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
   private async reconcile(agents: readonly LineAgent[]): Promise<void> {
     for (const claim of this.state.claims) {
       const agent = agents.find(
@@ -705,6 +706,7 @@ export class LedgerRoutingService {
           .then(
             () => {
               if (!sent) reject(new Error("Worker input refused"));
+              return undefined;
             },
             () => {
               if (sent) this.deps.logger.warn({ item: row.id }, "Dispatch turn failed");

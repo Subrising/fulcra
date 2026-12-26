@@ -126,6 +126,7 @@ function resolveVariant(appVariant, isAndroidNightly) {
   return variants[appVariant] ?? variants.production;
 }
 
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 module.exports = ({ config } = {}) => {
   const appVariant = process.env.APP_VARIANT ?? "production";
   const personalIos = process.env.ORCA_IOS_PERSONAL_DEVICE === "1";

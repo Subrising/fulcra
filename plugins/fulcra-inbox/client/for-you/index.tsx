@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, no-nested-ternary, react-perf/jsx-no-new-array-as-prop, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop, oxc/no-map-spread, promise/always-return -- For you screens, ported as they run in 0.2.48: a rewrite for these rules needs a new check of every screen. Exception for this file only. */
 // For you: the first screen of Fulcra. One sentence, one card at a time, then what finished.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";

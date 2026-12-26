@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, max-depth, no-nested-ternary, no-shadow -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 import { stopRecordedTree } from "./api-process-tree.mjs";
 // Fulcra 0.2.17 (FU-58): `fulcra ask`, a one-shot model call for apps. It takes a pooled Claude account, runs the Claude
 // CLI once in print mode with NO tools, in an empty scratch folder and a scratch config home, and returns the answer.

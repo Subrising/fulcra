@@ -44,13 +44,15 @@ export function createOutbox({ storage, scope, remote, now = Date.now, onChange 
         ];
       }
       onChange();
+      return undefined;
     })
     .catch(() => {});
 
+  // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
   async function run() {
     await loaded;
     const refused = [];
-    for (const entry of [...entries]) {
+    for (const entry of entries.slice()) {
       const live = () => entries.find((e) => e.id === entry.id);
       try {
         if (live()?.undone && !live().attempted) {
@@ -72,6 +74,7 @@ export function createOutbox({ storage, scope, remote, now = Date.now, onChange 
           });
           offline = false;
           if (!r.ok) {
+            // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
             if (!live()?.undone) refused.push({ entry: live() ?? entry, message: r.message });
             drop(entry.id);
           } else if (live()) live().sent = true;

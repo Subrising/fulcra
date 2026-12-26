@@ -66,6 +66,7 @@ const webUrl = (value) =>
   /^https?:\/\/[^\s/]+(?:\/\S*)?$/i.test(value);
 
 /** The gate. Returns every reason to refuse, in plain words. An empty list means the card is ready. */
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 export function checkCard(card) {
   if (!isObject(card)) return ["The card is not an object"];
   const reasons = [];

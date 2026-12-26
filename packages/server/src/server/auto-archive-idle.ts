@@ -213,6 +213,7 @@ export function startAutoArchiveIdle(deps: AutoArchiveIdleDeps): () => void {
 }
 
 /** Require positive worker and delivery evidence before applying the old idle policy. */
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 export function confirmedWorker(record: StoredAgentRecord): boolean {
   const notice = record.finishNotice;
   return (

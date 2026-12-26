@@ -1,3 +1,4 @@
+/* oxlint-disable no-shadow -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 import { deflateRawSync } from "node:zlib";
 import { isAbsolute } from "node:path";
 import { mcpNodeFlags } from "./node-flags.mjs";

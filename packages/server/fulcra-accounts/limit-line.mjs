@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, no-new -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 // Pure: the Claude CLI usage-limit line -> { kind, reset, zone, resetAt }. No imports, so the Command Centre plugin
 // (fulcra ask) and the controller (usage-limits.mjs) both bundle it. Moved from usage-limits.mjs unchanged (0.2.16.2).
 export const MAX_RESET_AHEAD_MS = 8 * 86400000;

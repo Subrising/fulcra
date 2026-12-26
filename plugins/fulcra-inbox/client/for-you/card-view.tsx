@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, no-nested-ternary, react/no-array-index-key, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- For you screens, ported as they run in 0.2.48: a rewrite for these rules needs a new check of every screen. Exception for this file only. */
 // One card at a time: what to see or hear, the question, the answers, and "Say something" / "Not now".
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";

@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-explicit-any -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 export class AskError extends Error {
   code: string;
   confirmedLimit?: { accountId: string; resetAt: string | null; kind: string };

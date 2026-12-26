@@ -168,12 +168,19 @@ export function createForYouStore({ root, now = Date.now }) {
       return times.length ? Math.min(...times) : null;
     },
     /** `path` is the route an attempt used. An attempt with an unclear result may only be repeated on the same one. */
-    record(id, state, { reason = null, path = null } = {}) {
+    record(id, state, { reason = null, path: route = null } = {}) {
       const before = answers().get(id)?.delivery;
       if (!answers().has(id)) return;
-      if (before && before.state === state && before.reason === reason && before.path === path)
+      if (before && before.state === state && before.reason === reason && before.path === route)
         return;
-      append({ type: "delivery", id, state, reason, path, at: new Date(now()).toISOString() });
+      append({
+        type: "delivery",
+        id,
+        state,
+        reason,
+        path: route,
+        at: new Date(now()).toISOString(),
+      });
     },
     get: (id) => answers().get(id) ?? null,
     /** Newest first. */

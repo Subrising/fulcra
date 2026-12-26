@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, unicorn/no-useless-spread -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 // Durable, secret-free API accounting. IDs belong to the producing call/turn, never the current assignment.
 import fs from "node:fs";
 import fsp from "node:fs/promises";

@@ -176,6 +176,7 @@ interface ResolvedCreateAgent {
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 export async function createAgentCommand(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
@@ -185,16 +186,16 @@ export async function createAgentCommand(
       ? await resolveSessionCreateAgent(dependencies, input)
       : await resolveMcpCreateAgent(dependencies, input);
 
-  const subscriber =
-    input.kind === "mcp"
-      ? input.subscribe
-        ? input.callerAgentId
-        : undefined
-      : input.source?.kind === "agent-message" &&
-          !input.source.serverId &&
-          !resolved.config.internal
-        ? input.source.agentId
-        : undefined;
+  let subscriber: string | undefined;
+  if (input.kind === "mcp") {
+    if (input.subscribe) subscriber = input.callerAgentId;
+  } else if (
+    input.source?.kind === "agent-message" &&
+    !input.source.serverId &&
+    !resolved.config.internal
+  ) {
+    subscriber = input.source.agentId;
+  }
   if (subscriber && input.kind === "session") {
     resolved.createOptions.labels = {
       [REPORTS_TO_LABEL]: subscriber,

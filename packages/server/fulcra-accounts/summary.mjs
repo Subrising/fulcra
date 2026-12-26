@@ -1,3 +1,4 @@
+/* oxlint-disable oxc/no-map-spread -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 import { readAccountsAsync, readUsageAsync, accountStatus, isPlanRefusal } from "./accounts.mjs";
 
 export async function poolSummary(root) {

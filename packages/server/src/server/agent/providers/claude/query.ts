@@ -111,6 +111,7 @@ function applyRuntimeSettingsToClaudeOptions(
   const { runtimeSettings, onChildProcess, wrap } = context;
   return {
     ...options,
+    // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
     spawnClaudeCodeProcess: (spawnOptions) => {
       const resolved = resolveClaudeSpawnCommand(spawnOptions, runtimeSettings);
       // When the SDK passes a default JS runtime ("node"/"bun"), replace it with
@@ -143,6 +144,8 @@ function applyRuntimeSettingsToClaudeOptions(
         assertSafeClaudeApiSettings(spawnOptions.cwd ?? process.cwd(), providerEnv);
         guard = guardClaudeApiRuntime(context.launchEnv?.FULCRA_API_KEY_ACCOUNT);
       }
+      // A pooled API launch passes its own environment and nothing over it.
+      const envSpec = helper ? { baseEnv: providerEnv, envOverlay: {} } : providerEnvSpec;
       let child: ChildProcess;
       try {
         child = spawnProcess(command, args, {
@@ -150,9 +153,7 @@ function applyRuntimeSettingsToClaudeOptions(
           cwd: spawnOptions.cwd,
           ...(selfNodeCommand
             ? { env: selfNodeCommand.env, envMode: "internal" as const }
-            : helper
-              ? { baseEnv: providerEnv, envOverlay: {} }
-              : providerEnvSpec),
+            : envSpec),
           signal: spawnOptions.signal,
           stdio: ["pipe", "pipe", "pipe"],
           // Bypass cmd.exe on Windows: the SDK passes --mcp-config with inline JSON

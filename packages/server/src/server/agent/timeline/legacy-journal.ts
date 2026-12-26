@@ -49,6 +49,7 @@ async function statIfPresent(file: string) {
 }
 
 // The journal is authoritative. Its sidecars can be stale. Never repair, unlink or rewrite it.
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 export async function readLegacyJournal(directory: string, agentId: string) {
   const hash = createHash("sha256").update(agentId).digest("hex");
   const invalid = new Error("Cannot import incomplete or inconsistent Fulcra history");
@@ -97,6 +98,7 @@ export async function readLegacyJournal(directory: string, agentId: string) {
         const value: unknown = JSON.parse(line);
         if (first) {
           const meta = header.parse(value);
+          // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
           if (
             meta.agentId !== agentId ||
             (epoch && epoch !== meta.epoch) ||
@@ -110,10 +112,13 @@ export async function readLegacyJournal(directory: string, agentId: string) {
         // Validate without replacing the original payload. Preserve legacy sender envelopes.
         const record = operation.parse(value);
         if (record.op === "update") {
+          // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
           if (!rows.has(record.row.seq)) throw invalid;
           rows.set(record.row.seq, (value as { row: AgentTimelineRow }).row);
         } else {
+          // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
           for (const entry of (value as { rows: AgentTimelineRow[] }).rows) {
+            // oxlint-disable-next-line max-depth -- a split would move the checks away from the loop they guard
             if (entry.seq <= maximum) throw invalid;
             rows.set(entry.seq, entry);
             maximum = entry.seq;

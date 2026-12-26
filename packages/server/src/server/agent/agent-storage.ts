@@ -187,6 +187,7 @@ function resolveSnapshotFields(
   return { title, createdAt: existing?.createdAt, internal };
 }
 
+// oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
 function mergeStoredAgentSnapshot(
   agent: ManagedAgent,
   existing: StoredAgentRecord | null | undefined,

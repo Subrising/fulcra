@@ -500,7 +500,7 @@ test("a failed write leaves memory and disk unchanged", async () => {
   const store = newStore(dir);
   await openFor(store, "w1");
   // A directory where the file belongs makes the next durable write fail.
-  rmSync(join(dir, "work-acceptance"), { recursive: true, force: true });
+  removeTempDirSync(join(dir, "work-acceptance"));
   writeFileSync(join(dir, "work-acceptance"), "file in the way");
   await expect(store.submit("w1", { kind: "commit", id: "sha-1" }, GOOD)).rejects.toThrow();
   expect(store.get("FU-1")?.state).toBe("RUNNING");
@@ -762,7 +762,7 @@ test("an owner cancel or raise is recorded in the same write as the change, and 
   ]);
 
   // A write that fails changes neither the state nor the override log.
-  rmSync(join(dir, "work-acceptance"), { recursive: true, force: true });
+  removeTempDirSync(join(dir, "work-acceptance"));
   writeFileSync(join(dir, "work-acceptance"), "file in the way");
   await expect(store.cancel("FU-1", OWNER, "Lead is gone")).rejects.toThrow();
   expect(store.get("FU-1")?.state).toBe("RUNNING");

@@ -1,3 +1,4 @@
+/* oxlint-disable no-nested-ternary, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- For you screens, ported as they run in 0.2.48: a rewrite for these rules needs a new check of every screen. Exception for this file only. */
 // After the last card: what finished, newest first, and one search field over results and sessions.
 import { createElement, useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";

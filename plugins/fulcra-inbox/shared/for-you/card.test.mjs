@@ -56,7 +56,7 @@ test("length is measured at the limit", () => {
   assert.deepEqual(checkCard(card({ question: q(90) })), []);
   refuses({ question: `${q(90)}!` }, /question has 91 characters; the limit is 90/);
   const label = (text) => ({
-    options: card().options.map((o, i) => (i ? o : { ...o, label: text })),
+    options: card().options.map((o, i) => (i ? o : Object.assign({}, o, { label: text }))),
   });
   assert.deepEqual(checkCard(card(label("abcd ".repeat(4) + "abcd"))), []);
   refuses(label("abcd ".repeat(4) + "abcde"), /Option 1 label has 25 characters; the limit is 24/);
@@ -84,13 +84,13 @@ test("a card without a way to answer it is refused", () => {
 test("unsafe ids, addresses and owners are refused", () => {
   refuses({ id: "../../etc/passwd" }, /The id must be/);
   const at = (url) => ({
-    options: card().options.map((o) => ({ ...o, media: { kind: "video", url } })),
+    options: card().options.map((o) => Object.assign({}, o, { media: { kind: "video", url } })),
   });
   refuses(at("file:///tmp/a.mp4"), /no address that starts with http/);
   refuses(at("javascript:alert(1)"), /no address that starts with http/);
   refuses({ owner: { sessionId: "4f9bcef5", name: "x" } }, /owner session id is not complete/);
   refuses(
-    { options: card().options.map((o) => ({ ...o, key: "neither" })) },
+    { options: card().options.map((o) => Object.assign({}, o, { key: "neither" })) },
     /which is always offered/,
   );
 });

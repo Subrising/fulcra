@@ -1433,6 +1433,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     await Promise.all(writes);
   }
 
+  // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
   async function enqueueMessage(
     message: Message,
     options: {
@@ -1460,7 +1461,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         ? "queue"
         : requestedBehavior;
     const source = message.source ?? null;
-    const hold =
+    const holdForIdle =
       message.holdForIdle === true &&
       source?.kind === "agent-notification" &&
       !isRunning(recipientId) &&
@@ -1479,7 +1480,10 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         clearPendingPermissions: message.clearPendingPermissions === true,
         fingerprint,
       },
-      { urgency: hold || activeTurnBehavior === "queue" ? null : activeTurnBehavior, held: hold },
+      {
+        urgency: holdForIdle || activeTurnBehavior === "queue" ? null : activeTurnBehavior,
+        held: holdForIdle,
+      },
       receiptFor(recipientId, activeTurnBehavior, source),
     );
     item.beforeDispatch = message.beforeDispatch;

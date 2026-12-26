@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, max-depth, no-control-regex, no-nested-ternary, no-shadow, no-unused-expressions, preserve-caught-error, oxc/no-map-spread, promise/no-multiple-resolved -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 import { processIdentity, stopRecordedTree } from "./api-process-tree.mjs";
 // Update-7: the account pool. Fulcra owns a list of subscription accounts per provider (Claude, Codex); every session
 // launch takes one by policy, and a session stopped by a usage limit continues on the next available account.

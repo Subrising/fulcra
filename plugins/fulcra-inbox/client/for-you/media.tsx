@@ -1,3 +1,4 @@
+/* oxlint-disable complexity, no-nested-ternary, typescript/no-explicit-any, react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop, unicorn/prefer-add-event-listener -- For you screens, ported as they run in 0.2.48: a rewrite for these rules needs a new check of every screen. Exception for this file only. */
 // Media on a card: plays in place, one at a time, in a frame that has its size before the file loads.
 import {
   createElement,

@@ -1,8 +1,8 @@
-import { mkdtemp, readdir, rm, writeFile, utimes, mkdir, link } from "node:fs/promises";
+import { readdir, writeFile, utimes, mkdir, link } from "node:fs/promises";
 import path from "node:path";
-import { tmpdir } from "node:os";
 import { expect, test } from "vitest";
 import { trimProviderImages, MAX_PRIVATE_FILES, MAX_PRIVATE_BYTES } from "./image-retention.js";
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 
 test.each([
   { files: 2, bytes: 100, expected: ["b", "c"] },
@@ -12,7 +12,7 @@ test.each([
   "oldest images leave first at $files files and $bytes bytes",
   async ({ files, bytes, expected }) => {
     expect([MAX_PRIVATE_FILES, MAX_PRIVATE_BYTES]).toEqual([2000, 1073741824]);
-    const dir = await mkdtemp(path.join(tmpdir(), "image-limit-"));
+    const dir = createTempDirSync("image-limit-");
     const name = (letter: string) => path.join(dir, letter.repeat(64) + ".png");
     try {
       for (const [i, letter] of ["a", "b", "c"].entries()) {
@@ -32,7 +32,7 @@ test.each([
         ].sort(),
       );
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      removeTempDirSync(dir);
     }
   },
 );

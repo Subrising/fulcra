@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expect, onTestFinished, test } from "vitest";
 import { parseAgentMessage } from "../agent-messages/envelope.js";
@@ -12,13 +11,14 @@ import { verifyCopiedJournal } from "./verify-legacy-copy.js";
 import { createStoredAgentTimeline } from "./index.js";
 import { openTestTimelineDatabase } from "./testing.js";
 import { createLegacyImporter, readLegacyJournal } from "./legacy-journal.js";
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 
 const stamp = "2026-12-20T01:00:00.000Z";
 const envelope =
   '<paseo-system version="1" kind="agent-message" source-agent-id="lead" message-id="original" source-server-id="other">\nhello &amp; goodbye\n</paseo-system>';
 function fixture() {
-  const root = mkdtempSync(path.join(tmpdir(), "journal-copy-"));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const root = createTempDirSync("journal-copy-");
+  onTestFinished(() => removeTempDirSync(root));
   const dir = path.join(root, "native-timeline-journal");
   mkdirSync(dir);
   const timeline = createStoredAgentTimeline(openTestTimelineDatabase());

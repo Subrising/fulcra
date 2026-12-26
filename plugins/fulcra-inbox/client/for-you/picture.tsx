@@ -1,3 +1,4 @@
+/* oxlint-disable react-perf/jsx-no-new-function-as-prop, react-perf/jsx-no-new-object-as-prop -- For you screens, ported as they run in 0.2.48: a rewrite for these rules needs a new check of every screen. Exception for this file only. */
 // A picture as large as the screen allows, and closer: tap a place to go in, tap again to come back.
 import { createElement, useEffect, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, View } from "react-native";

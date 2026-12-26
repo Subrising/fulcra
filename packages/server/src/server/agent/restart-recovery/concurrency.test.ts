@@ -1,13 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { expect, test } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
 import { createRestartRecovery } from "./index.js";
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 
 test("recover 20 agents at most two at once and release a slot after failure", async () => {
-  const root = await mkdtemp(join(tmpdir(), "resume-limit-"));
+  const root = createTempDirSync("resume-limit-");
   try {
     const storage = new AgentStorage(root, createTestLogger());
     const ids = Array.from({ length: 20 }, (_, i) => `worker-${i}`);
@@ -59,6 +57,6 @@ test("recover 20 agents at most two at once and release a slot after failure", a
     expect(started.sort()).toEqual(ids.sort());
     expect(failed).toEqual(["worker-0"]);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    removeTempDirSync(root);
   }
 });

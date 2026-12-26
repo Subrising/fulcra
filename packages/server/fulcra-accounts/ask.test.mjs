@@ -1,3 +1,4 @@
+/* oxlint-disable no-shadow -- Account code as it runs in 0.2.48, not rewritten only for lint. Each finding was read: no lost await, swallowed error or wrong comparison. Exception for this file only. */
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

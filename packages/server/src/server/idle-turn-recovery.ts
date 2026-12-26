@@ -92,6 +92,7 @@ export class IdleTurnRecovery {
     }
   }
 
+  // oxlint-disable-next-line complexity -- one ordered sequence of checks, kept as it runs
   async handle(
     id: string,
     eligible: () => boolean,
@@ -118,7 +119,7 @@ export class IdleTurnRecovery {
         if (page.startSeq === null || page.startSeq >= cursor.seq)
           throw new Error("Nonmoving page cursor");
       }
-      const unfinished = unfinishedIdleTurn(pages.reverse().flat());
+      const unfinished = unfinishedIdleTurn(pages.toReversed().flat());
       if (!unfinished) return;
       const latest = await this.manager.getLoadedTimelineHead(id);
       if (latest?.epoch !== head.epoch || latest.seq !== head.seq || !eligible()) return;

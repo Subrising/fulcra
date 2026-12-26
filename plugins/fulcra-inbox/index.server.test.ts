@@ -17,7 +17,7 @@ function setup() {
       handle(rpc, fn) {
         handlers.set(rpc.name, fn);
       },
-    } as any,
+    } as never,
     store,
   );
   const invoke = (method: string, data = {}) =>
