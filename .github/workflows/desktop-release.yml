@@ -2,15 +2,8 @@ name: Desktop Release
 # The Nightly workflow finds the build it dispatched by this name.
 run-name: ${{ github.event.inputs.nightly_version && format('Desktop Nightly {0}', github.event.inputs.nightly_version) || github.event_name == 'workflow_dispatch' && format('Desktop Release {0}', github.event.inputs.tag) || format('Desktop Release {0}', github.ref_name) }}
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
-  push:
-    tags:
-      - "v*"
-      - "!v*-nightly.*"
-      - "desktop-v*"
-      - "desktop-macos-v*"
-      - "desktop-linux-v*"
-      - "desktop-windows-v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -35,7 +28,7 @@ on:
       publish:
         description: "Publish built artifacts to GitHub Releases."
         required: false
-        default: "true"
+        default: "false"
         type: choice
         options:
           - "true"
@@ -66,7 +59,7 @@ env:
 
 jobs:
   create-release:
-    if: ${{ (github.event_name == 'push' && !startsWith(github.ref_name, 'desktop-macos-v') && !startsWith(github.ref_name, 'desktop-linux-v') && !startsWith(github.ref_name, 'desktop-windows-v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'all' && github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version) }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && ((github.event_name == 'push' && !startsWith(github.ref_name, 'desktop-macos-v') && !startsWith(github.ref_name, 'desktop-linux-v') && !startsWith(github.ref_name, 'desktop-windows-v')) || (github.event_name == 'workflow_dispatch' && github.event.inputs.platform == 'all' && github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version)) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -105,7 +98,7 @@ jobs:
 
   publish-macos:
     needs: [create-release]
-    if: ${{ always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')) || (github.event_name == 'push' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'desktop-v') || startsWith(github.ref_name, 'desktop-macos-v')))) }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'macos')) || (github.event_name == 'push' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'desktop-v') || startsWith(github.ref_name, 'desktop-macos-v'))))) }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -274,7 +267,7 @@ jobs:
 
   publish-linux:
     needs: [create-release]
-    if: ${{ always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'linux')) || (github.event_name == 'push' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'desktop-v') || startsWith(github.ref_name, 'desktop-linux-v')))) }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'linux')) || (github.event_name == 'push' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'desktop-v') || startsWith(github.ref_name, 'desktop-linux-v'))))) }}
     permissions:
       contents: write
       packages: read
@@ -416,7 +409,7 @@ jobs:
 
   publish-windows:
     needs: [create-release]
-    if: ${{ always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'windows')) || (github.event_name == 'push' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'desktop-v') || startsWith(github.ref_name, 'desktop-windows-v')))) }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (always() && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') && ((github.event_name == 'workflow_dispatch' && (github.event.inputs.platform == 'all' || github.event.inputs.platform == 'windows')) || (github.event_name == 'push' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'desktop-v') || startsWith(github.ref_name, 'desktop-windows-v'))))) }}
     permissions:
       contents: write
       packages: read
@@ -555,7 +548,7 @@ jobs:
 
   finalize-rollout:
     needs: [publish-macos, publish-linux, publish-windows]
-    if: ${{ always() && (github.event_name != 'workflow_dispatch' || (github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version)) }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (always() && (github.event_name != 'workflow_dispatch' || (github.event.inputs.publish != 'false' && !github.event.inputs.nightly_version))) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest

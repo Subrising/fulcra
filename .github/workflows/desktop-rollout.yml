@@ -1,5 +1,6 @@
 name: Desktop Rollout
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
   workflow_dispatch:
     inputs:
@@ -21,6 +22,7 @@ env:
 
 jobs:
   stamp:
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
     permissions:
       contents: write
     runs-on: ubuntu-latest

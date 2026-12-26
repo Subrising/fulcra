@@ -7,9 +7,8 @@ name: Nightly
 # scripts/nightly-publish.mjs handles atomic draft promotion and uploads.
 # See docs/release.md#nightly.
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
-  schedule:
-    - cron: "0 22 * * *" # 05:00 Asia/Ho_Chi_Minh (UTC+7)
   workflow_dispatch:
     inputs:
       retry_version:
@@ -34,7 +33,7 @@ env:
 jobs:
   plan:
     # Scheduled runs stay off until the repository variable NIGHTLY_PUBLISH is true.
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_PUBLISH == 'true')
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_PUBLISH == 'true')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,7 +153,7 @@ jobs:
 
   desktop:
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && (contains(format(' {0} ', needs.plan.outputs.platforms), ' macos ') || contains(format(' {0} ', needs.plan.outputs.platforms), ' windows ') || contains(format(' {0} ', needs.plan.outputs.platforms), ' linux '))
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && (contains(format(' {0} ', needs.plan.outputs.platforms), ' macos ') || contains(format(' {0} ', needs.plan.outputs.platforms), ' windows ') || contains(format(' {0} ', needs.plan.outputs.platforms), ' linux '))) }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -209,7 +208,7 @@ jobs:
   gpui-macos:
     name: GPUI Native Experimental (macos-latest, arm64)
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' gpui-macos ')
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' gpui-macos ')) }}
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
@@ -419,7 +418,7 @@ jobs:
   gpui-linux:
     name: GPUI Native Experimental (ubuntu-24.04, x64)
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' gpui-linux ')
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' gpui-linux ')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -532,7 +531,7 @@ jobs:
 
   npm:
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' npm ')
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' npm ')) }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -554,7 +553,7 @@ jobs:
 
   android:
     needs: plan
-    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' android ')
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' android ')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -594,7 +593,7 @@ jobs:
 
   ios:
     needs: plan
-    if: needs.plan.outputs.publish == 'true' && ((needs.plan.outputs.action == 'build' && contains(format(' {0} ', needs.plan.outputs.platforms), ' ios ')) || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (needs.plan.outputs.publish == 'true' && ((needs.plan.outputs.action == 'build' && contains(format(' {0} ', needs.plan.outputs.platforms), ' ios ')) || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
@@ -663,7 +662,7 @@ jobs:
 
   publish:
     needs: [plan, desktop, gpui-macos, gpui-linux, npm, android, ios]
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.plan.outputs.action == 'build' || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true')) }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (!cancelled() && needs.plan.outputs.publish == 'true' && (needs.plan.outputs.action == 'build' || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -2,12 +2,8 @@ name: Android APK Release
 # The Nightly workflow finds the build it dispatched by this name.
 run-name: ${{ github.event.inputs.nightly_version && format('Android Nightly {0}', github.event.inputs.nightly_version) || github.event_name == 'workflow_dispatch' && format('Android APK Release {0}', github.event.inputs.tag) || format('Android APK Release {0}', github.ref_name) }}
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
-  push:
-    tags:
-      - "v*"
-      - "!v*-nightly.*"
-      - "android-v*"
   workflow_dispatch:
     inputs:
       tag:
@@ -36,7 +32,7 @@ env:
 
 jobs:
   ensure-release:
-    if: ${{ !github.event.inputs.nightly_version }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (!github.event.inputs.nightly_version) }}
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -88,7 +84,7 @@ jobs:
 
   publish-android-apk:
     needs: [ensure-release]
-    if: ${{ !cancelled() && (needs.ensure-release.result == 'success' || needs.ensure-release.result == 'skipped') }}
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (!cancelled() && (needs.ensure-release.result == 'success' || needs.ensure-release.result == 'skipped')) }}
     permissions:
       contents: write
       packages: read

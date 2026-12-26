@@ -2,11 +2,8 @@ name: NPM Release
 # The Nightly workflow finds the publication it dispatched by this name.
 run-name: ${{ inputs.nightly_version && format('NPM Nightly {0}', inputs.nightly_version) || github.event_name == 'workflow_dispatch' && 'NPM Canary' || format('NPM Release {0}', github.ref_name) }}
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
-  push:
-    tags:
-      - "v*"
-      - "!v*-nightly.*"
   workflow_dispatch:
     inputs:
       package:
@@ -45,7 +42,7 @@ jobs:
   publish:
     # npm receives Stable and Nightly releases only. Beta tags still exist for
     # iOS TestFlight and must not publish here.
-    if: github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-')
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-')) }}
     runs-on: ubuntu-latest
     env:
       NIGHTLY_VERSION: ${{ inputs.nightly_version }}

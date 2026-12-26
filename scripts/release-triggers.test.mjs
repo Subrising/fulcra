@@ -144,16 +144,35 @@ function runningJobs(path, context) {
 
 const NIGHTLY_VERSION = "0.21.8-nightly.20261218.1";
 const NIGHTLY_TAG = nightlyReleaseTag(NIGHTLY_VERSION);
-const PRODUCTION_PUBLISHERS = [
+// FULCRA: the workflows that publish, deploy or change a release. Each starts only by hand, for the owner.
+const PUBLISHERS = [
   ".github/workflows/android-apk-release.yml",
   ".github/workflows/deploy-app.yml",
+  ".github/workflows/deploy-fulcra-website.yml",
+  ".github/workflows/deploy-relay.yml",
   ".github/workflows/deploy-website.yml",
   ".github/workflows/desktop-release.yml",
+  ".github/workflows/desktop-rollout.yml",
   ".github/workflows/docker.yml",
+  ".github/workflows/nightly.yml",
   ".github/workflows/npm-release.yml",
   ".github/workflows/release-notes-sync.yml",
-  "packages/app/.eas/workflows/release-mobile.yml",
 ];
+// FULCRA: every other GitHub workflow with its complete list of triggers. A new file must be added here.
+const OTHER_WORKFLOWS = {
+  ".github/workflows/ci.yml": [
+    "merge_group",
+    "pull_request",
+    "push",
+    "schedule",
+    "workflow_dispatch",
+  ],
+  ".github/workflows/ci-finished.yml": ["workflow_run"],
+  ".github/workflows/desktop-packages.yml": ["workflow_call", "workflow_dispatch"],
+  ".github/workflows/merge-pr.yml": ["workflow_dispatch"],
+  ".github/workflows/nix.yml": ["workflow_call", "workflow_dispatch"],
+  ".github/workflows/upstream-watch.yml": ["schedule", "workflow_dispatch"],
+};
 
 test("a per-Nightly v<version> tag starts zero tag-triggered workflows across GitHub Actions and EAS", () => {
   assert.equal(NIGHTLY_TAG, `v${NIGHTLY_VERSION}`);
@@ -173,29 +192,17 @@ test("publishing or editing a Nightly prerelease deploys nothing", () => {
   }
 });
 
-test("only the Nightly workflow runs on a schedule, and it stays off until enabled", () => {
-  assert.deepEqual(startedWorkflows({ name: "schedule" }), [".github/workflows/nightly.yml"]);
-  assert.deepEqual(triggersOf(workflows.get(".github/workflows/nightly.yml")).schedule, [
-    { cron: "0 22 * * *" },
+test("Nightly has no schedule and plans only from main", () => {
+  assert.deepEqual(startedWorkflows({ name: "schedule" }), [
+    ".github/workflows/ci.yml",
+    ".github/workflows/upstream-watch.yml",
   ]);
-  const github = { event_name: "schedule", ref: "refs/heads/main" };
-  assert.deepEqual(
-    runningJobs(".github/workflows/nightly.yml", { github }).includes("plan"),
-    false,
-  );
-  assert.ok(
+  const plans = (ref) =>
     runningJobs(".github/workflows/nightly.yml", {
-      github,
-      vars: { NIGHTLY_PUBLISH: "true" },
-    }).includes("plan"),
-  );
-  assert.deepEqual(
-    runningJobs(".github/workflows/nightly.yml", {
-      github: { event_name: "workflow_dispatch", ref: "refs/heads/feature" },
-    }).includes("plan"),
-    false,
-    "a dispatch from another branch never plans a Nightly",
-  );
+      github: { event_name: "workflow_dispatch", ref },
+    }).includes("plan");
+  assert.equal(plans("refs/heads/main"), true);
+  assert.equal(plans("refs/heads/feature"), false);
 });
 
 test("Nightly runs desktop, GPUI, npm, and mobile lanes in parallel and isolates GPUI retries from Electron desktop", () => {
@@ -436,32 +443,56 @@ test("a Nightly npm dispatch runs the publish job", () => {
   assert.deepEqual(runningJobs(path, { github, inputs }), ["publish"]);
 });
 
-test("a Stable tag still starts every production release workflow", () => {
-  const tag = "v0.21.4";
-  assert.deepEqual(
-    startedWorkflows({ name: "push", tag }),
-    PRODUCTION_PUBLISHERS.filter((path) => !path.endsWith("deploy-website.yml")),
-  );
-  const github = { event_name: "push", ref: `refs/tags/${tag}`, ref_name: tag };
-  assert.deepEqual(runningJobs(".github/workflows/npm-release.yml", { github }), ["publish"]);
+test("no GitHub workflow starts by a tag or a release, and a push to main starts only CI", () => {
+  const onGitHub = (event) =>
+    startedWorkflows(event).filter((path) => path.startsWith(".github/workflows/"));
+  for (const tag of ["v0.21.4", "desktop-v0.21.4", "android-v0.21.4", "app-v0.21.4"])
+    assert.deepEqual(onGitHub({ name: "push", tag }), [], tag);
+  for (const action of ["created", "published", "released"])
+    assert.deepEqual(onGitHub({ name: "release", action }), [], action);
+  for (const [path, workflow] of workflows) {
+    if (!path.startsWith(".github/workflows/") || path.endsWith("/ci.yml")) continue;
+    assert.ok(!("push" in triggersOf(workflow)), path);
+  }
+});
 
-  const release = { tag_name: tag, prerelease: false, draft: false };
-  assert.deepEqual(startedWorkflows({ name: "release", action: "published" }), [
-    ".github/workflows/deploy-website.yml",
-  ]);
-  const published = { event_name: "release", event: { action: "published", release } };
-  assert.ok(
-    runningJobs(".github/workflows/deploy-website.yml", {
-      github: { ...published, repository: "getpaseo/paseo" },
-    }).length > 0,
-  );
-  // This fork must never deploy the upstream website with its own secrets.
-  assert.deepEqual(
-    runningJobs(".github/workflows/deploy-website.yml", {
-      github: { ...published, repository: "Subrising/fulcra" },
-    }),
-    [],
-  );
+test("each GitHub workflow is a known one with known triggers", () => {
+  const expected = { ...OTHER_WORKFLOWS };
+  for (const path of PUBLISHERS) expected[path] = ["workflow_dispatch"];
+  const actual = {};
+  for (const [path, workflow] of workflows)
+    if (path.startsWith(".github/workflows/"))
+      actual[path] = Object.keys(triggersOf(workflow)).sort();
+  assert.deepEqual(actual, expected);
+});
+
+test("each job of a publisher runs only when the owner starts it by hand", () => {
+  const owner = "owner";
+  for (const path of PUBLISHERS) {
+    for (const [name, job] of Object.entries(workflows.get(path).jobs)) {
+      assert.match(
+        String(job.if),
+        /^\$\{\{ github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner( && \(.+\))? \}\}$/,
+        `${path} ${name}`,
+      );
+    }
+    for (const [actor, triggering_actor] of [
+      ["someone", "someone"],
+      [owner, "someone"],
+      ["github-actions[bot]", "github-actions[bot]"],
+    ]) {
+      const github = {
+        actor,
+        triggering_actor,
+        repository_owner: owner,
+        repository: "Subrising/fulcra",
+        event_name: "workflow_dispatch",
+        ref: "refs/heads/main",
+        event: { inputs: {} },
+      };
+      assert.deepEqual(runningJobs(path, { github }), [], `${path} for ${actor}`);
+    }
+  }
 });
 
 test("release-ios-beta.yml is retired and a Beta tag launches no EAS iOS or npm workflows", () => {

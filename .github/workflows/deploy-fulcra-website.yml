@@ -1,5 +1,6 @@
 name: Deploy Fulcra Product Website
 
+# FULCRA: only by hand and only for the repository owner. No push, tag, release or schedule starts it.
 on:
   workflow_dispatch:
 
@@ -12,7 +13,7 @@ concurrency:
 
 jobs:
   package:
-    if: github.repository == 'Subrising/fulcra' && github.ref == 'refs/heads/main'
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.repository == 'Subrising/fulcra' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -27,6 +28,7 @@ jobs:
           path: _fulcra-pages
 
   deploy:
+    if: ${{ github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
     needs: package
     permissions:
       pages: write
