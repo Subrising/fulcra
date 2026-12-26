@@ -15,14 +15,14 @@ jobs:
     if: github.repository == 'Subrising/fulcra' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       # This dedicated static entry needs no dependency install or upstream build.
       # Pending, missing or changed public-safe capture bytes fail publication.
       - run: node packages/website/scripts/prepare-fulcra-site.mjs --out _fulcra-pages
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: _fulcra-pages
 
@@ -38,4 +38,4 @@ jobs:
     steps:
       - name: Deploy dedicated Fulcra artifact
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

@@ -25,6 +25,22 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 
 已启用功能所缺失的模型会在 daemon 启动时自动下载到 `$PASEO_HOME/models/local-speech`，并且只会下载缺失的文件。打开 **设置 → 主机 → 语音** 可查看每个本地模型的大小和语言范围，也可以手动下载或删除模型。
 
+### 听写中的名称 {#names-in-dictation}
+
+主机使用当前项目、工作区和会话的标题、负责人角色、Provider 和模型名来核对名称，并在本地检查最终转写文本。键盘听写不经过这一步。
+
+在 daemon 环境中设置 `FULCRA_DICTATION_NAMES` 可以添加英文名称，名称之间用逗号分隔。用 `=` 添加识别器常返回的拼写：
+
+```sh
+FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pixel neist"
+```
+
+特殊拼写可以在句子中的任意位置匹配。主机会跳过常用词，并保留普通短语，除非有“open”之类的提示词确认这是一个被拆开的名称。
+
+在编辑或发送前，点按草稿上方带下划线的名称即可恢复原词。主机会跨会话记住被拒绝的这一对词，这需要有修改主机设置的权限。主机将该对词的指纹保存在 `features.dictation.rejectedNamePairs` 中，删除该字段即可重置列表。
+
+**插入并发送** 会立即发送修正后的文本。
+
 ### 本地 STT 模型与语言支持 {#local-stt-models-and-language-support}
 
 | 模型 ID                     | 支持语言                    |

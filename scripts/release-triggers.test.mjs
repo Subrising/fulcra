@@ -449,10 +449,18 @@ test("a Stable tag still starts every production release workflow", () => {
   assert.deepEqual(startedWorkflows({ name: "release", action: "published" }), [
     ".github/workflows/deploy-website.yml",
   ]);
+  const published = { event_name: "release", event: { action: "published", release } };
   assert.ok(
     runningJobs(".github/workflows/deploy-website.yml", {
-      github: { event_name: "release", event: { action: "published", release } },
+      github: { ...published, repository: "getpaseo/paseo" },
     }).length > 0,
+  );
+  // This fork must never deploy the upstream website with its own secrets.
+  assert.deepEqual(
+    runningJobs(".github/workflows/deploy-website.yml", {
+      github: { ...published, repository: "Subrising/fulcra" },
+    }),
+    [],
   );
 });
 
