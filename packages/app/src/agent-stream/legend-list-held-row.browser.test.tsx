@@ -129,6 +129,9 @@ function mountList(heldRowId: string) {
         .toBeLessThanOrEqual(1);
     }
     await expect.poll(() => listRef.current?.getState().scrollVelocity ?? 1).toBe(0);
+    // The list ends a scroll 200 ms after the last scroll event (SCROLL_END_FALLBACK_MS). A change
+    // inside that time can lose its correction, so the tests change rows only after the scroll ended.
+    await wait(300);
   };
   const heldRowTop = () => {
     const state = listRef.current?.getState();
