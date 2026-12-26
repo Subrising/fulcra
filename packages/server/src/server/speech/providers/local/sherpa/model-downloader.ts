@@ -1,6 +1,6 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -146,6 +146,30 @@ async function isNonEmptyFile(filePath: string): Promise<boolean> {
   }
 }
 
+const FAILED_CHECK_WAIT_MS = 24 * 60 * 60_000;
+const failedCheckPath = (archivePath: string) => `${archivePath}.failed-check`;
+
+/** A download that failed its check is large and fails again. One try a day for the same pin. */
+async function assertNoRecentFailedCheck(archivePath: string, sha256: string): Promise<void> {
+  let failed: { at?: number; sha256?: string };
+  try {
+    failed = JSON.parse(await readFile(failedCheckPath(archivePath), "utf8")) as typeof failed;
+  } catch {
+    return;
+  }
+  const next = (failed.at ?? 0) + FAILED_CHECK_WAIT_MS;
+  if (failed.sha256 !== sha256 || Date.now() >= next) return;
+  throw new Error(
+    `${path.basename(archivePath)} failed its check. The next download is after ${new Date(next).toISOString()}. Delete the model to try now.`,
+  );
+}
+
+async function refuseArchive(archivePath: string, modelDir: string, sha256: string): Promise<void> {
+  await rm(modelDir, { recursive: true, force: true });
+  await rm(archivePath, { force: true });
+  await writeFile(failedCheckPath(archivePath), JSON.stringify({ at: Date.now(), sha256 }));
+}
+
 export async function ensureSherpaOnnxModel(
   options: EnsureSherpaOnnxModelOptions,
 ): Promise<string> {
@@ -169,6 +193,7 @@ export async function ensureSherpaOnnxModel(
 
   try {
     if (!(await isNonEmptyFile(archivePath))) {
+      await assertNoRecentFailedCheck(archivePath, spec.sha256 ?? "");
       await downloadToFile({
         url: spec.archiveUrl,
         outputPath: archivePath,
@@ -180,8 +205,7 @@ export async function ensureSherpaOnnxModel(
     }
     const archiveSize = (await stat(archivePath)).size;
     if (archiveSize !== spec.downloadSizeBytes) {
-      await rm(modelDir, { recursive: true, force: true });
-      await rm(archivePath, { force: true });
+      await refuseArchive(archivePath, modelDir, spec.sha256 ?? "");
       throw new Error(
         `Model archive size mismatch: expected ${spec.downloadSizeBytes}, got ${archiveSize}`,
       );
@@ -189,8 +213,7 @@ export async function ensureSherpaOnnxModel(
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(archivePath)) hash.update(chunk);
     if (!spec.sha256 || hash.digest("hex") !== spec.sha256) {
-      await rm(modelDir, { recursive: true, force: true });
-      await rm(archivePath, { force: true });
+      await refuseArchive(archivePath, modelDir, spec.sha256 ?? "");
       throw new Error(`Model archive sha256 mismatch for ${path.basename(archivePath)}`);
     }
     options.onProgress?.({ phase: "extracting" });
@@ -234,6 +257,7 @@ export async function ensureSherpaOnnxModel(
       // is moved into place. If removal fails, nothing at modelDir looks installed.
       await rm(modelDir, { recursive: true, force: true });
       await rm(archivePath, { force: true, maxRetries: 3 });
+      await rm(failedCheckPath(archivePath), { force: true });
       await rename(extractedModelDir, modelDir);
     } finally {
       await rm(extractionDir, { recursive: true, force: true });
@@ -254,6 +278,7 @@ export async function deleteSherpaOnnxModel(
   const { modelDir, archivePath, extractionDir } = getSherpaOnnxModelPaths(modelsDir, modelId);
   await rm(modelDir, { recursive: true, force: true });
   await rm(archivePath, { force: true });
+  await rm(failedCheckPath(archivePath), { force: true });
   await rm(extractionDir, { recursive: true, force: true });
 }
 

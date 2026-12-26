@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, truncateSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -58,6 +58,31 @@ describe("sherpa model downloader", () => {
       expect(existsSync(archive)).toBe(false);
       expect(existsSync(getSherpaOnnxModelDir(modelsDir, spec.id))).toBe(false);
     } finally {
+      rmSync(modelsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("does not download again for a day after a failed check", async () => {
+    const modelsDir = makeTmpDir();
+    const spec = getSherpaOnnxModelSpec("piper-fr-siwis");
+    const archive = path.join(
+      modelsDir,
+      ".downloads",
+      path.basename(new URL(spec.archiveUrl).pathname),
+    );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("fetched"));
+    const install = () => ensureSherpaOnnxModel({ modelsDir, modelId: spec.id, logger });
+    try {
+      mkdirSync(path.dirname(archive), { recursive: true });
+      writeFileSync(archive, "tampered");
+      await expect(install()).rejects.toThrow(/size/i);
+      await expect(install()).rejects.toThrow(/next download is after/);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 25 * 60 * 60_000 });
+      await expect(install()).rejects.toThrow("fetched");
+    } finally {
+      vi.useRealTimers();
+      fetchSpy.mockRestore();
       rmSync(modelsDir, { recursive: true, force: true });
     }
   });
