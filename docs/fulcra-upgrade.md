@@ -69,7 +69,7 @@ Keep the sandbox restrictions in force. Confirm the listening address belongs to
 | `fulcraLayout`                      | Defaults to `compact`. Select `detailed` for more labels. Leads stay first.                                          |
 | `fulcraContext`                     | Defaults to `hide`. Select `show` for context from the loaded chat.                                                  |
 | `sendBehavior`                      | Defaults to `steer`. Check the saved preference.                                                                     |
-| `agents.resumeOnStartup`            | Enable after the copy checks. At most two agents resume at once.                                                     |
+| `agents.resumeOnStartup`            | On by default, as in 0.2.48. Set `false` for the copy checks, then remove it. At most two agents resume at once.     |
 | `agents.idleRuntimeCleanup`         | Check that idle cleanup leaves agents with background work alone.                                                    |
 | `fulcra.autoResumeOnLimit`          | Set to false to stop limit recovery. The environment switch can also stop recovery.                                  |
 | `fulcra.recoverIdleTurns`           | Off by default. Only eligible pool workers can continue.                                                             |
@@ -127,6 +127,21 @@ Known limit: a host that a person paired can send the genuine code and put its o
 5. Reconcile work since the backup before enabling schedules or releasing queued messages. Check delivery receipts before any retry.
 6. Verify the restored phone connection, workspaces, open chats and archived history. Check the sender of a test message.
 7. Keep both backups until the lead accepts the result. Never downgrade the upgraded home in place.
+
+### Way back without a full home copy
+
+Use the full home copy when you have one. If you do not, this step was proven with 0.2.48 and a mock provider:
+
+1. Stop the daemon.
+2. Run `node scripts/restore-pre-0222-config.mjs <daemon home>`. It puts `config.json.before-0222` back without the
+   `fulcra` block, which 0.2.48 refuses. It keeps the newer file as `config.json.after-0222`.
+3. Start 0.2.48.
+
+0.2.48 then reads the chats and history from before the upgrade, the schedules and the paired devices.
+It does not show chats or turns made in the new version. It does not read `paseo.db` and does not change it, so
+messages queued in the new version wait there and are delivered when the new version starts again.
+
+Before the upgrade, let the 0.2.48 message queue drain. The new version does not read `held-messages.json`.
 
 ## Optional worker archive
 
