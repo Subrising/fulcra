@@ -13,6 +13,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { CheckoutWorktree, TerminalProfile } from "@getpaseo/protocol/messages";
 import { Combobox, type ComboboxOption, type ComboboxProps } from "@/components/ui/combobox";
 import { HostPicker } from "@/components/hosts/host-picker";
+import { HostRefusalNote } from "@/hosts/host-refusal-note";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { LaunchTarget } from "@/new-workspace-launch/target";
 import type { HostProjectListItem } from "@/projects/host-projects";
@@ -635,6 +636,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
       <View testID="new-workspace-ref-picker-row" style={styles.compactStack}>
         {projectField}
         {hostField}
+        <HostRefusalNote serverId={host.selectedServerId} />
         {isolationField}
         {baseField}
         {pluginItems}
@@ -652,6 +654,7 @@ export function useNewWorkspaceForm(props: NewWorkspaceFormProps): ReactElement 
     <View testID="new-workspace-ref-picker-row" style={styles.desktopRow} pointerEvents="box-none">
       <View style={styles.desktopControl}>{projectField}</View>
       <View style={styles.desktopControl}>{hostField}</View>
+      <HostRefusalNote serverId={host.selectedServerId} />
       {isolationField ? <View style={styles.desktopControl}>{isolationField}</View> : null}
       {baseField ? <View style={styles.desktopControl}>{baseField}</View> : null}
       {pluginItems}
