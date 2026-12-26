@@ -911,7 +911,9 @@ test(
 
 test(
   "one-shot revoke confirms the captured tree before releasing its lease",
-  { ...posix, timeout: 15000 },
+  // An API-key account needs a key helper (macOS Keychain or Windows DPAPI), and the fixture needs a
+  // POSIX shell. So only macOS can run this. The macOS job in ci.yml runs it.
+  { ...posix, skip: process.platform !== "darwin", timeout: 15000 },
   async (t) => {
     const { setAccount, revokeLocalAccount, waitForApiRuntimes } = await import("./accounts.mjs");
     const { processIdentity } = await import("./api-process-tree.mjs");

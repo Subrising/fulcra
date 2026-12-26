@@ -478,6 +478,10 @@ jobs:
             src/server/plugins/index.posix.test.ts \
             -t "reaps compiler children" --bail=1
 
+      # The API-key tests need the macOS Keychain helper; the Linux job cannot run them.
+      - name: Verify accounts and one-shot ask on macOS
+        run: node --test packages/server/fulcra-accounts/ask.test.mjs packages/server/fulcra-accounts/accounts.test.mjs
+
   desktop-tests-ubuntu:
     name: desktop-tests (ubuntu-latest)
     needs: changes
