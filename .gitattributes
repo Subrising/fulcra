@@ -1,2 +1,4 @@
 packages/app/gpui/package-lock.json linguist-generated
+# The bundled skill files are checked by their bytes (see scripts/record-bundled-skill-hashes.mjs).
+skills/** text eol=lf
 packages/app/gpui/desktop/Cargo.lock linguist-generated
