@@ -71,7 +71,7 @@ test.describe("Sidebar footer on a touch screen", () => {
         "Help and support",
       ]);
       await chooseFooterOverflowAction(page, "Help and support");
-      await expect(page.getByRole("menuitem", { name: "What's new" })).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: "Report an issue" })).toBeVisible();
       await expect(page.getByTestId("sidebar-help-menu")).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(footerOverflowMenu(page)).toBeHidden();
