@@ -741,6 +741,10 @@ export function resolveConfigFromPersisted(
   };
 }
 
+function resolveFulcraSettings(persisted: PersistedConfig) {
+  return { memoryGuard: persisted.fulcra?.memoryGuard, fulcra: persisted.fulcra };
+}
+
 export function resolveReloadableConfig(
   persisted: PersistedConfig,
   options?: ResolveConfigFromPersistedOptions,
@@ -766,9 +770,8 @@ export function resolveReloadableConfig(
     relayEnabled: relay.enabled,
     relayRequireProtectedSecurity: relay.requireProtectedSecurity,
     idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
-    memoryGuard: persisted.fulcra?.memoryGuard,
-    fulcra: persisted.fulcra,
-    ...resolveRestartRecoveryConfig(persisted.agents),
+    ...resolveFulcraSettings(persisted),
+    ...resolveRestartRecoveryConfig(persisted),
     providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
     metadataGeneration: persisted.agents?.metadataGeneration,
     providerOverrides: extractProviderOverrides(
@@ -918,9 +921,10 @@ function resolveSpeechOverrideControlledPaths(
   return paths;
 }
 
-function resolveRestartRecoveryConfig(agents: PersistedConfig["agents"]) {
+function resolveRestartRecoveryConfig({ agents, daemon }: PersistedConfig) {
   return {
-    resumeOnStartup: agents?.resumeOnStartup ?? true,
+    // A 0.2.48 host that switched "revive on restart" off stays off.
+    resumeOnStartup: agents?.resumeOnStartup ?? daemon?.reviveOnRestart !== false,
     resumePrompt: agents?.resumePrompt ?? INTERRUPTED_RESUME_PROMPT,
   };
 }

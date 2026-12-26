@@ -1,5 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { ProjectDispatchMapSchema } from "./ledger-routing/project-dispatch.js";
+import {
+  backUpConfigOnce,
+  dropIgnoredKeys,
+  isConfigRecord,
+  keepDiskKeys,
+  MOVED_DAEMON_KEYS,
+} from "./persisted-config-compat.js";
 import { PluginRegistriesSchema } from "@getpaseo/protocol/plugin-registry";
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
@@ -332,6 +339,7 @@ const FulcraConfigSchema = z
       .optional(),
     idleLeadNudgeMinIntervalMinutes: z.number().int().positive().optional(),
     idleLeadNudge: z.boolean().optional(),
+    idleLeadNudgeSkipOwners: z.array(z.string()).optional(),
     ledgerDispatchEnabled: z.boolean().optional(),
     projectDispatch: ProjectDispatchMapSchema.optional(),
     autoResumeOnLimit: z.boolean().optional(),
@@ -342,26 +350,14 @@ const FulcraConfigSchema = z
   })
   .strict();
 
-// Only move known fields. Keep invalid input for the strict parser to reject.
-function migrateFulcraConfig(value: unknown): boolean {
-  if (!isConfigRecord(value)) return false;
-  let changed = false;
-  if (isConfigRecord(value.app) && value.app.baseUrl === null) {
-    delete value.app.baseUrl;
-    changed = true;
-  }
-  if (!isConfigRecord(value.daemon)) return changed;
-  if (value.fulcra !== undefined && !isConfigRecord(value.fulcra)) return changed;
+// Only move known fields, and only in memory. Keep invalid input for the strict parser to reject.
+function migrateFulcraConfig(value: unknown): void {
+  if (!isConfigRecord(value)) return;
+  if (isConfigRecord(value.app) && value.app.baseUrl === null) delete value.app.baseUrl;
+  if (!isConfigRecord(value.daemon)) return;
+  if (value.fulcra !== undefined && !isConfigRecord(value.fulcra)) return;
   const section: Record<string, unknown> = value.fulcra ?? {};
-  for (const key of [
-    "memoryGuard",
-    "idleLeadNudgeMinIntervalMinutes",
-    "idleLeadNudge",
-    "ledgerDispatchEnabled",
-    "projectDispatch",
-    "autoResumeOnLimit",
-    "autoArchiveClosedAfterHours",
-  ] as const) {
+  for (const key of MOVED_DAEMON_KEYS) {
     const old = value.daemon[key];
     if (old === undefined) continue;
     if (!FulcraConfigSchema.shape[key].safeParse(old).success) continue;
@@ -370,9 +366,7 @@ function migrateFulcraConfig(value: unknown): boolean {
     else if (section[key] === undefined) section[key] = old;
     delete value.daemon[key];
     value.fulcra = section;
-    changed = true;
   }
-  return changed;
 }
 
 export const PersistedConfigSchema = z
@@ -435,6 +429,8 @@ export const PersistedConfigSchema = z
           .strict()
           .optional(),
         autoArchiveAfterMerge: z.boolean().optional(),
+        // FULCRA 0.2.48 key. `false` keeps restart recovery off; `agents.resumeOnStartup` wins.
+        reviveOnRestart: z.boolean().optional(),
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         terminalProfiles: z.array(TerminalProfileSchema).optional(),
@@ -574,10 +570,6 @@ function getLogger(logger: LoggerLike | undefined): LoggerLike | undefined {
   return logger?.child({ module: "config" });
 }
 
-function isConfigRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function configRecord(value: unknown): Record<string, unknown> | undefined {
   return isConfigRecord(value) ? value : undefined;
 }
@@ -692,13 +684,8 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
+  backUpConfigOnce(configPath);
   const config = parsePersistedConfigFile(configPath, raw, log);
-  const original = parseConfigText(raw);
-  if (migrateFulcraConfig(original)) {
-    if (readFileSync(configPath, "utf8") !== raw)
-      throw new Error("Config changed during migration");
-    writePrivateFileAtomicSync(configPath, JSON.stringify(original, null, 2) + "\n");
-  }
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -723,6 +710,7 @@ export function removeOldDefaultOrigin(paseoHome: string): boolean {
   if (!cors || !Array.isArray(origins)) return false;
   if (origins.length !== 1 || origins[0] !== OLD_DEFAULT_ORIGIN) return false;
   cors.allowedOrigins = [];
+  backUpConfigOnce(configPath);
   writePrivateFileAtomicSync(configPath, JSON.stringify(config, null, 2) + "\n");
   return true;
 }
@@ -756,13 +744,8 @@ export async function loadPersistedConfigAsync(
       );
     }
   }
+  backUpConfigOnce(configPath);
   const config = parsePersistedConfigFile(configPath, raw, log);
-  const original = parseConfigText(raw);
-  if (migrateFulcraConfig(original)) {
-    if ((await readFile(configPath, "utf8")) !== raw)
-      throw new Error("Config changed during migration");
-    await writePrivateFileAtomic(configPath, JSON.stringify(original, null, 2) + "\n");
-  }
   log?.info(`Loaded from ${configPath}`);
   return config;
 }
@@ -784,6 +767,29 @@ export function readPersistedConfig(
   return parsePersistedConfigFile(configPath, raw);
 }
 
+const warnedConfigs = new Set<string>();
+
+function warnIgnoredKeys(configPath: string, ignored: string[][], logger?: LoggerLike): void {
+  if (!logger?.warn || warnedConfigs.has(configPath)) return;
+  warnedConfigs.add(configPath);
+  const names = ignored.map((path) => path.join(".")).join(", ");
+  logger.warn(`Settings in config.json with no effect in this version: ${names}`);
+}
+
+/** The text to write: the caller's settings, plus what this build read differently than the file. */
+function withDiskKeys(configPath: string, data: PersistedConfig): string {
+  let disk: unknown;
+  try {
+    disk = parseConfigText(readFileSync(configPath, "utf8"));
+  } catch {
+    return JSON.stringify(data, null, 2) + "\n"; // No file yet, or one that cannot be read.
+  }
+  const probe = structuredClone(disk);
+  migrateFulcraConfig(probe);
+  const ignored = dropIgnoredKeys(probe, (value) => PersistedConfigSchema.safeParse(value));
+  return JSON.stringify(keepDiskKeys(data, disk, ignored), null, 2) + "\n";
+}
+
 export function parsePersistedConfigFile(
   configPath: string,
   raw: string,
@@ -800,7 +806,10 @@ export function parsePersistedConfigFile(
   }
 
   migrateFulcraConfig(parsed);
-  const result = PersistedConfigSchema.safeParse(normalizeSpeechProviderConfig(parsed, logger));
+  const input = normalizeSpeechProviderConfig(parsed, logger);
+  const ignored = dropIgnoredKeys(input, (value) => PersistedConfigSchema.safeParse(value));
+  const result = PersistedConfigSchema.safeParse(input);
+  if (ignored.length > 0) warnIgnoredKeys(configPath, ignored, logger);
   if (!result.success) {
     const issues = result.error.issues
       .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
@@ -886,10 +895,11 @@ export function savePersistedConfig(
   const log = getLogger(logger);
   const configPath = getConfigPath(paseoHome);
 
-  const data = serializePersistedConfig(config);
+  const validated = validatePersistedConfig(config);
 
   try {
-    writePrivateFileAtomicSync(configPath, data);
+    backUpConfigOnce(configPath);
+    writePrivateFileAtomicSync(configPath, withDiskKeys(configPath, validated));
     log?.info(`Saved to ${configPath}`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -899,7 +909,7 @@ export function savePersistedConfig(
   }
 }
 
-function serializePersistedConfig(config: PersistedConfig): string {
+function validatePersistedConfig(config: PersistedConfig): PersistedConfig {
   const result = PersistedConfigSchema.safeParse(config);
   if (!result.success) {
     const issues = result.error.issues
@@ -908,7 +918,7 @@ function serializePersistedConfig(config: PersistedConfig): string {
     throw new Error(`[Config] Invalid config to save:\n${issues}`);
   }
 
-  return JSON.stringify(result.data, null, 2) + "\n";
+  return result.data as PersistedConfig;
 }
 
 export async function savePersistedConfigAsync(
@@ -917,9 +927,10 @@ export async function savePersistedConfigAsync(
   logger?: LoggerLike,
 ): Promise<void> {
   const configPath = getConfigPath(paseoHome);
-  const data = serializePersistedConfig(config);
+  const validated = validatePersistedConfig(config);
   try {
-    await writePrivateFileAtomic(configPath, data);
+    backUpConfigOnce(configPath);
+    await writePrivateFileAtomic(configPath, withDiskKeys(configPath, validated));
     getLogger(logger)?.info(`Saved to ${configPath}`);
   } catch (error) {
     throw new Error(

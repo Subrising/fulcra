@@ -1,0 +1,135 @@
+import { linkSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+
+// FULCRA(upgrade): a 0.2.48 config.json must start this build, and must still start 0.2.48 on the way back.
+
+/** Keys of 0.2.48 under `daemon` that this build reads from the `fulcra` block. */
+export const MOVED_DAEMON_KEYS = [
+  "memoryGuard",
+  "idleLeadNudgeMinIntervalMinutes",
+  "idleLeadNudge",
+  "idleLeadNudgeSkipOwners",
+  "ledgerDispatchEnabled",
+  "projectDispatch",
+  "autoResumeOnLimit",
+  "autoArchiveClosedAfterHours",
+] as const;
+
+/** Keys of 0.2.48 outside `daemon` that this build does not have. */
+const OLD_KEYS_ELSEWHERE = new Set([
+  "integrations",
+  "agents.history",
+  "features.voiceMode.turnDetection.pauseMs",
+]);
+
+export const CONFIG_BACKUP_SUFFIX = ".before-0222";
+
+type ConfigRecord = Record<string, unknown>;
+
+export function isConfigRecord(value: unknown): value is ConfigRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function recordAt(root: unknown, path: readonly PropertyKey[]): ConfigRecord | undefined {
+  let value = root;
+  for (const part of path) value = isConfigRecord(value) ? value[String(part)] : undefined;
+  return isConfigRecord(value) ? value : undefined;
+}
+
+interface Issue {
+  code?: string;
+  path: PropertyKey[];
+  keys?: string[];
+}
+
+/**
+ * Removes from `value` (in memory) the keys that may not stop a start: any unknown key under
+ * `daemon`, and the 0.2.48 keys elsewhere. Returns their paths. Other faults stay for the schema.
+ */
+export function dropIgnoredKeys(
+  value: unknown,
+  check: (input: unknown) => { success: boolean; error?: { issues: Issue[] } },
+): string[][] {
+  const dropped: string[][] = [];
+  for (let pass = 0; pass < 8; pass += 1) {
+    const result = check(value);
+    if (result.success) break;
+    const before = dropped.length;
+    for (const issue of result.error?.issues ?? []) {
+      if (issue.code !== "unrecognized_keys") continue;
+      const parent = recordAt(value, issue.path);
+      for (const key of issue.keys ?? []) {
+        const path = [...issue.path.map(String), key];
+        if (path[0] !== "daemon" && !OLD_KEYS_ELSEWHERE.has(path.join("."))) continue;
+        if (!parent || !(key in parent)) continue;
+        delete parent[key];
+        dropped.push(path);
+      }
+    }
+    if (dropped.length === before) break;
+  }
+  return dropped;
+}
+
+/**
+ * Puts back what the reader left out or moved in memory, so that a save changes only what the
+ * caller changed. `disk` is the file as it is now; `ignored` comes from `dropIgnoredKeys`.
+ */
+export function keepDiskKeys(next: ConfigRecord, disk: unknown, ignored: string[][]): ConfigRecord {
+  if (!isConfigRecord(disk)) return next;
+  const output = structuredClone(next);
+  for (const path of ignored) {
+    const key = path.at(-1)!;
+    const source = recordAt(disk, path.slice(0, -1));
+    let target = output;
+    for (const part of path.slice(0, -1)) {
+      target[part] ??= {};
+      target = target[part] as ConfigRecord;
+    }
+    if (source) target[key] = source[key];
+  }
+  const oldDaemon = recordAt(disk, ["daemon"]);
+  for (const key of MOVED_DAEMON_KEYS) {
+    const old = oldDaemon?.[key];
+    if (old === undefined) continue;
+    output.daemon = { ...(output.daemon as ConfigRecord | undefined), [key]: old };
+    const section = recordAt(output, ["fulcra"]);
+    if (recordAt(disk, ["fulcra"])?.[key] === undefined && isDeepStrictEqual(section?.[key], old)) {
+      delete section![key];
+    }
+  }
+  const section = recordAt(output, ["fulcra"]);
+  // The schema fills this default. It is not a choice that a person made.
+  if (
+    section?.autoArchiveFinishedWorkers === false &&
+    recordAt(disk, ["fulcra"])?.autoArchiveFinishedWorkers === undefined
+  ) {
+    delete section.autoArchiveFinishedWorkers;
+  }
+  if (disk.fulcra === undefined && section && Object.keys(section).length === 0) {
+    delete output.fulcra;
+  }
+  return output;
+}
+
+/** Copies config.json one time, before this build first writes it. An existing copy is kept. */
+export function backUpConfigOnce(configPath: string): void {
+  let raw: Buffer;
+  try {
+    raw = readFileSync(configPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const staging = `${configPath}.${randomUUID()}.tmp`;
+  writeFileSync(staging, raw, { mode: 0o600, flag: "wx" });
+  try {
+    // A link cannot replace a file, so a copy is complete and is never written over.
+    linkSync(staging, `${configPath}${CONFIG_BACKUP_SUFFIX}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    unlinkSync(staging);
+  }
+}

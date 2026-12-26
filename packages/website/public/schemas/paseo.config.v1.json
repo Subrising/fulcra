@@ -45,6 +45,12 @@
         "idleLeadNudge": {
           "type": "boolean"
         },
+        "idleLeadNudgeSkipOwners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "ledgerDispatchEnabled": {
           "type": "boolean"
         },
@@ -367,6 +373,9 @@
           "additionalProperties": false
         },
         "autoArchiveAfterMerge": {
+          "type": "boolean"
+        },
+        "reviveOnRestart": {
           "type": "boolean"
         },
         "enableTerminalAgentHooks": {

@@ -92,6 +92,7 @@ export function startLedgerDispatch(deps: Dependencies) {
           const open = (await readOpenLedgerRows(ledgerDir, true)).filter(
             (r) =>
               r.owner.includes(agent.id) &&
+              !isNudgeOwnerSkipped(r.owner, config.idleLeadNudgeSkipOwners) &&
               config.projectDispatch?.[r.project]?.leadId === agent.id,
           );
           if (
@@ -130,4 +131,10 @@ export function startLedgerDispatch(deps: Dependencies) {
     watcher.close();
     await service.stop();
   };
+}
+
+/** `idleLeadNudgeSkipOwners`, as in 0.2.48: the whole owner field, without regard to case. */
+export function isNudgeOwnerSkipped(owner: string, skipOwners: readonly string[] = []): boolean {
+  const normalized = owner.trim().toLowerCase();
+  return skipOwners.some((entry) => entry.trim().toLowerCase() === normalized);
 }
