@@ -1,5 +1,13 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,10 +74,10 @@ async function launch(
     mkdirSync(app);
     mkdirSync(commands);
     writeFileSync(
-      join(app, "Paseo"),
+      join(app, "Fulcra"),
       `#!${process.execPath}\nconsole.log(JSON.stringify(process.argv.slice(2)));\n`,
     );
-    chmodSync(join(app, "Paseo"), 0o755);
+    chmodSync(join(app, "Fulcra"), 0o755);
     // The command interface represents the host's userns policy, independent of CI's host.
     writeFileSync(join(commands, "unshare"), `#!/bin/sh\nexit ${options.namespaces ? 0 : 1}\n`);
     chmodSync(join(commands, "unshare"), 0o755);
@@ -85,8 +93,8 @@ async function launch(
     chmodSync(join(app, "chrome-sandbox"), 0o755);
     await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1 });
     if (options.rerun) await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1 });
-    const executablePath = options.symlink ? join(root, "paseo") : join(app, "Paseo");
-    if (options.symlink) symlinkSync(join(app, "Paseo"), executablePath);
+    const executablePath = options.symlink ? join(root, "paseo") : join(app, "Fulcra");
+    if (options.symlink) symlinkSync(join(app, "Fulcra"), executablePath);
     const args = options.args ?? ["path with spaces", "$(touch never)", "semi;colon", "*.txt"];
     const result = spawnSync(executablePath, args, {
       encoding: "utf8",
@@ -168,4 +176,29 @@ it("applies a debugging environment sandbox override before Chromium starts", as
   });
   expect(result.args).toEqual(["--no-sandbox", ...result.input]);
   expect(result.stderr).toContain("requested by PASEO_ELECTRON_FLAGS");
+});
+
+it("flips the fuses on the real binary before the launcher takes its name, only once per build", async () => {
+  const app = mkdtempSync(join(tmpdir(), "paseo-fuses-"));
+  try {
+    const flipped: string[] = [];
+    const packager = {
+      async doAddElectronFuses(context: { appOutDir: string }) {
+        flipped.push(readFileSync(join(context.appOutDir, "Fulcra"), "utf8"));
+      },
+    };
+    writeFileSync(join(app, "Fulcra"), "electron binary");
+    await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1, packager });
+    // electron-builder calls this after the hook; it must not touch the launcher script.
+    await packager.doAddElectronFuses({ appOutDir: app });
+    expect(flipped).toEqual(["electron binary"]);
+    expect(readFileSync(join(app, "Fulcra.bin"), "utf8")).toBe("electron binary");
+
+    writeFileSync(join(app, "Fulcra"), "second architecture");
+    rmSync(join(app, "Fulcra.bin"));
+    await afterPack({ appOutDir: app, electronPlatformName: "linux", arch: 1, packager });
+    expect(flipped).toEqual(["electron binary", "second architecture"]);
+  } finally {
+    rmSync(app, { recursive: true, force: true });
+  }
 });

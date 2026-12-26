@@ -111,6 +111,17 @@ function fmtMB(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+// electron-builder flips the fuses after this hook. On Linux the launcher script then holds the
+// binary's name, so the flip fails ("Could not find sentinel"). Flip now, on the real binary, and
+// make the later flip of this Linux packager do nothing.
+async function flipLinuxFusesBeforeLauncher(context) {
+  const packager = context.packager;
+  if (!packager?.doAddElectronFuses) return;
+  packager.flipElectronFuses ??= packager.doAddElectronFuses.bind(packager);
+  await packager.flipElectronFuses(context);
+  packager.doAddElectronFuses = async () => {};
+}
+
 exports.default = async function afterPack(context) {
   const platform = context.electronPlatformName;
   const arch = ARCH_MAP[context.arch] || process.arch;
@@ -118,6 +129,7 @@ exports.default = async function afterPack(context) {
   pruneNativeModules(context.appOutDir, platform, arch);
 
   if (platform === "linux") {
+    await flipLinuxFusesBeforeLauncher(context);
     installLinuxLauncher(context.appOutDir);
   }
 
