@@ -1,10 +1,12 @@
 import { useCallback, useMemo, useState } from "react";
 import Plus from "lucide-react-native/icons/plus";
 import { useTranslation } from "react-i18next";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import type { Theme } from "@/styles/theme";
+import { useHasWindowChromeObstruction } from "@/utils/desktop-window";
 import { PairDeviceSection } from "./pair-device-section";
 import { DaemonPasswordFormContent } from "./daemon-password-sheet";
 import { WaysToConnect } from "./ways-to-connect";
@@ -23,6 +25,9 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
+  // A narrow desktop window also gives room to its window buttons: the words would cut the page title.
+  const isCompact = useIsCompactFormFactor();
+  const iconOnly = useHasWindowChromeObstruction("top-left") && isCompact;
 
   const handleOpen = useCallback(() => {
     setStep("ways");
@@ -96,9 +101,10 @@ export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
         variant="secondary"
         leftIcon={plusIcon}
         onPress={handleOpen}
+        accessibilityLabel={t("settings.host.pairDevices.rowTitle")}
         testID="devices-pair-button"
       >
-        {t("settings.host.pairDevices.rowTitle")}
+        {iconOnly ? null : t("settings.host.pairDevices.rowTitle")}
       </Button>
       <AdaptiveModalSheet
         header={header}
