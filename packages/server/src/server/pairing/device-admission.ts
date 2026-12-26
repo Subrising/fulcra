@@ -11,8 +11,7 @@ export const DEVICE_NOT_PAIRED = {
   reason: "device_not_paired",
   // "invite" makes the app offer "pair with a link" or "scan a code" next to this text.
   accepts: ["invite"],
-  message:
-    "This computer does not know this device. Make a new pairing link on the computer and use it on this device.",
+  message: "This device is not paired. Make a new pairing link on the computer.",
 };
 
 export type DeviceAdmissionFailure = "password_required" | "incorrect_password" | "throttled";
