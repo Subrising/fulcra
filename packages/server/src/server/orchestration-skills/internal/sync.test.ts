@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { removeSkill, syncSkills } from "./sync";
 
@@ -23,6 +24,14 @@ async function makeSandbox(): Promise<Sandbox> {
   const antigravityDir = path.join(root, "home", ".gemini", "config", "skills");
   const installDirs = [agentsDir, claudeDir, antigravityDir];
   await fs.mkdir(sourceDir, { recursive: true });
+  // These are older shipped texts, so they are not a user's edits and may be replaced.
+  const shipped = ["old", "old paseo content"].map((text) =>
+    createHash("sha256").update(text).digest("hex"),
+  );
+  await fs.writeFile(
+    path.join(sourceDir, ".bundled-skill-hashes.json"),
+    JSON.stringify({ version: 1, files: { "paseo/SKILL.md": shipped } }),
+  );
   return { root, sourceDir, agentsDir, claudeDir, codexDir, antigravityDir, installDirs };
 }
 

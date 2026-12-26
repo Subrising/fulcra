@@ -91,6 +91,13 @@ async function writeOnDiskSkillToAllTargets(
 async function writeCurrentBundle(sourceDir: string): Promise<void> {
   await writeBundleSkill(sourceDir, "paseo", { "SKILL.md": "paseo-v1" });
   await writeBundleSkill(sourceDir, "paseo-loop", { "SKILL.md": "loop-v1" });
+  // "stale" is an older shipped text, so it is not a user's edit and may be replaced.
+  await writeFiles(sourceDir, {
+    ".bundled-skill-hashes.json": JSON.stringify({
+      version: 1,
+      files: { "paseo/SKILL.md": [createHash("sha256").update("stale").digest("hex")] },
+    }),
+  });
 }
 
 async function pathExists(p: string): Promise<boolean> {

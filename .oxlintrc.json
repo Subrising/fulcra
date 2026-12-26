@@ -124,6 +124,18 @@
               ],
               // Provider child process: Pi loads this extension outside the daemon; it reads child-agent status there.
               "server/agent/providers/pi/extensions/pi-subagents/index.ts": ["readFileSync"],
+              // Guard for files that a person changed: each check and its replacement must not be split by an await.
+              "server/instruction-files.ts": [
+                "linkSync",
+                "lstatSync",
+                "mkdirSync",
+                "readFileSync",
+                "readdirSync",
+                "readlinkSync",
+                "renameSync",
+                "unlinkSync",
+                "writeFileSync"
+              ],
               // Startup configuration resolution: detect the bundled app distribution before the daemon listens.
               "server/config.ts": ["existsSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.
