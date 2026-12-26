@@ -8,6 +8,7 @@ log.transports.console.level = "info";
 log.initialize({ spyRendererConsole: true });
 
 import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { argvForLog } from "./log-argv.js";
 
 import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.js";
 import path from "node:path";
@@ -435,7 +436,7 @@ let pendingInternalNavigation = parseInternalLinkFromArgv(process.argv);
 let desktopWindowOwner: DesktopWindowOwner<PaseoInternalLinkTarget>;
 
 if (PASEO_DEBUG) {
-  log.info("[open-project] argv:", process.argv);
+  log.info("[open-project] argv:", argvForLog(process.argv));
   log.info("[open-project] isDefaultApp:", process.defaultApp);
   log.info("[open-project] pendingOpenProjectPath:", pendingOpenProjectPath);
 }
@@ -1150,7 +1151,7 @@ function setupSingleInstanceLock(): boolean {
       return;
     }
 
-    log.info("[open-project] second-instance commandLine:", commandLine);
+    log.info("[open-project] second-instance commandLine:", argvForLog(commandLine));
     const openProjectPath = parseOpenProjectPathFromArgv({
       argv: commandLine,
       isDefaultApp: false,
