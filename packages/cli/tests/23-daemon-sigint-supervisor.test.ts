@@ -11,7 +11,10 @@ import { WebSocket } from "ws";
 import { DaemonClient, type WebSocketLike } from "@getpaseo/client/internal/daemon-client";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
+<<<<<<< HEAD
 import { getAvailablePort } from "./helpers/network.ts";
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
 
 const paseoHome = await mkdtemp(join(tmpdir(), "paseo-sigint-supervisor-"));
 const cwd = join(paseoHome, "workspace");
@@ -55,7 +58,10 @@ async function waitFor<T>(read: () => Promise<T | undefined>, message: string, t
 }
 
 async function startSupervisor() {
+<<<<<<< HEAD
   const host = `127.0.0.1:${await getAvailablePort()}`;
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
   const child = spawn(
     watchDependencies ? "npm" : process.execPath,
     watchDependencies
@@ -70,7 +76,13 @@ async function startSupervisor() {
         HOME: paseoHome,
         USERPROFILE: paseoHome,
         ...env,
+<<<<<<< HEAD
         PASEO_LISTEN: host,
+=======
+        // The daemon binds a free port itself and publishes it in its PID record. A port the
+        // test reserved and released could be taken by another test before the daemon binds it.
+        PASEO_LISTEN: "127.0.0.1:0",
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
         CI: "true",
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -79,6 +91,7 @@ async function startSupervisor() {
   );
   assert(child.pid, "supervisor should have a PID");
   const exited = once(child, "close");
+<<<<<<< HEAD
   const client = new DaemonClient({
     url: `ws://${host}/ws`,
     clientId: "sigint-supervisor-test",
@@ -112,14 +125,78 @@ async function startSupervisor() {
         throw new Error(`supervisor exited early: ${result}\n${output}`);
       }),
     ]);
+=======
+  let client: DaemonClient | undefined;
+  let output = "";
+  const startedWatchers = new Set<string>();
+  const builtWatchers = new Set<string>();
+  let watchersBuiltBeforeWorker: string[] | undefined;
+  // Read whole lines in arrival order, so the worker line is checked against
+  // only the build lines that came before it.
+  function readLine(line: string) {
+    for (const watcher of ["protocol", "client"]) {
+      if (!line.includes(`[${watcher}]`)) continue;
+      startedWatchers.add(watcher);
+      if (line.includes("Watching for file changes")) builtWatchers.add(watcher);
+    }
+    if (!watchersBuiltBeforeWorker && line.includes("Starting daemon worker")) {
+      watchersBuiltBeforeWorker = [...builtWatchers].sort();
+    }
+  }
+  function captureOutput(stream: NodeJS.ReadableStream) {
+    let partial = "";
+    stream.on("data", (chunk: Buffer) => {
+      const text = chunk.toString();
+      output = (output + text).slice(-32000);
+      const lines = (partial + text).split("\n");
+      partial = lines.pop() ?? "";
+      lines.forEach(readLine);
+    });
+  }
+  captureOutput(child.stdout);
+  captureOutput(child.stderr);
+  try {
+    // The previous supervisor released its PID record, so a listen address is this one's.
+    const host = await Promise.race([
+      waitFor(
+        async () => (await readDaemonInstance(paseoHome))?.listen ?? undefined,
+        "supervisor did not publish its owned endpoint",
+        120_000,
+      ),
+      exited.then((result): never => {
+        throw new Error(`supervisor exited early: ${result}\n${output}`);
+      }),
+    ]);
+    client = new DaemonClient({
+      url: `ws://${host}/ws`,
+      clientId: "sigint-supervisor-test",
+      appVersion: "0.17.0-beta.1",
+      localCredential: async () =>
+        (await readFile(join(paseoHome, "local-credential"), "utf8")).trim(),
+      webSocketFactory: (url, options) => new WebSocket(url, options) as unknown as WebSocketLike,
+      reconnect: { enabled: false },
+    });
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
     await client.connect();
     if (watchDependencies) {
       await waitFor(async () => {
         if (startedWatchers.size === 2) return true;
       }, "dev runner did not start both dependency watchers");
+<<<<<<< HEAD
     }
   } catch (error) {
     await client.close();
+=======
+      // A worker that starts during a watcher's first build imports half-written dist files.
+      assert.deepEqual(
+        watchersBuiltBeforeWorker,
+        ["client", "protocol"],
+        "daemon worker started before both watchers finished their first build",
+      );
+    }
+  } catch (error) {
+    await client?.close();
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
     child.kill("SIGTERM");
     throw error;
   }
@@ -159,12 +236,16 @@ try {
         resumeOnStartup: true,
         resumePrompt,
         providers: {
+<<<<<<< HEAD
           // Fulcra: a generic ACP provider, because the antigravity plugin is not available here.
           "supervisor-acp": {
             extends: "acp",
             label: "Supervisor ACP",
             command: [process.execPath, provider, eventsPath],
           },
+=======
+          antigravity: { command: [process.execPath, provider, eventsPath] },
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
         },
       },
     }),
@@ -174,9 +255,24 @@ try {
   if (process.platform === "win32") {
     await interruptForeground(daemon);
   } else {
+<<<<<<< HEAD
     const idle = await daemon.client.createAgent({ provider: "supervisor-acp", cwd });
     const running = await daemon.client.createAgent({ provider: "supervisor-acp", cwd });
     const crashing = await daemon.client.createAgent({ provider: "supervisor-acp", cwd });
+=======
+    const idle = await daemon.client.createAgent({
+      provider: "antigravity",
+      cwd,
+    });
+    const running = await daemon.client.createAgent({
+      provider: "antigravity",
+      cwd,
+    });
+    const crashing = await daemon.client.createAgent({
+      provider: "antigravity",
+      cwd,
+    });
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
     const opened = (await readEvents()).filter((event) => event.type === "session");
     const sessions = [idle, running, crashing].map((agent) => {
       const handle = agent.persistence?.sessionId;
@@ -185,8 +281,31 @@ try {
       return session;
     });
 
+<<<<<<< HEAD
     // Fulcra: upstream also kills one provider here and expects error attention. Fulcra reports a
     // provider exit differently, and that check is not part of the shutdown behavior under test.
+=======
+    // Exit just this provider during a turn while the host is up to prove failure reporting
+    // remains active. An idle exit of a resumable session closes cleanly instead.
+    await daemon.client.sendMessage(crashing.id, "Hold the turn open.");
+    // Wait for the provider itself to log the prompt, not just for the agent to report running.
+    await waitFor(async () => {
+      const events = await readEvents();
+      return events.find(
+        (event) => event.type === "prompt" && event.sessionId === sessions[2].sessionId,
+      );
+    }, "crashing provider did not receive its prompt");
+    process.kill(sessions[2].pid, "SIGTERM");
+    await waitFor(async () => {
+      const { agent } = (await daemon!.client.fetchAgent(crashing.id)) ?? {};
+      if (agent?.status === "error" && agent.attentionReason === "error") return agent;
+    }, "unexpected provider exit did not raise error attention");
+    const failure = await daemon.client.fetchAgentTimeline(crashing.id, {
+      limit: 20,
+    });
+    assert.match(JSON.stringify(failure.entries), /\[System Error\].*ACP process exited/);
+    console.log("Unexpected ACP exit raised error attention and added a timeline entry.");
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
 
     await daemon.client.sendMessage(running.id, "Hold the turn open.");
     await waitFor(async () => {
@@ -208,6 +327,7 @@ try {
     console.log("Foreground SIGINT reached the supervisor. The worker and ACP processes exited.");
 
     daemon = await startSupervisor();
+<<<<<<< HEAD
     // Fulcra: recovery is Fulcra revive-on-restart, which continues a cut-off turn with its own
     // prompt after a settle time. The shutdown must still have captured the running turn.
     await waitFor(async () => {
@@ -217,6 +337,43 @@ try {
         : undefined;
     }, "the restart did not capture the interrupted ACP turn");
     console.log("The restart captured the interrupted ACP turn.");
+=======
+    // The stored timeline is served without reopening the agent.
+    const storedIdle = (await daemon.client.fetchAgentTimeline(idle.id)).agent;
+    assert.equal(storedIdle?.status, "closed");
+    assert.equal(storedIdle?.requiresAttention, false);
+    await daemon.client.refreshAgent(idle.id);
+    const restoredIdle = (await daemon.client.fetchAgent(idle.id))?.agent;
+    assert.equal(restoredIdle?.status, "idle");
+    assert.equal(restoredIdle?.requiresAttention, false);
+    await waitFor(async () => {
+      const { agent } = (await daemon!.client.fetchAgent(running.id)) ?? {};
+      if (agent?.status === "idle" && agent.attentionReason === "finished") return agent;
+    }, "interrupted agent did not finish the restart prompt");
+    assert.deepEqual(
+      (await readEvents()).filter((event) => event.type === "prompt"),
+      [
+        {
+          type: "prompt",
+          sessionId: sessions[2].sessionId,
+          text: "Hold the turn open.",
+        },
+        {
+          type: "prompt",
+          sessionId: sessions[1].sessionId,
+          text: "Hold the turn open.",
+        },
+        {
+          type: "prompt",
+          sessionId: sessions[1].sessionId,
+          text: resumePrompt,
+        },
+      ],
+    );
+    console.log(
+      "Idle ACP reopened without error attention. The interrupted ACP turn resumed once.",
+    );
+>>>>>>> refs/remotes/upstream/tags/v0.21.2
     await interruptForeground(daemon);
   }
 } catch (error) {
