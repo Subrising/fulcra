@@ -30,7 +30,9 @@ export function blockCopyGlyphInset(theme: Pick<Theme, "spacing">): number {
  */
 export function blockCopyRoom(compact: boolean, glyphInset: number) {
   if (compact) {
-    return { paddingTop: glyphInset + paneContentToolbarIconSize(compact) + glyphInset };
+    // The band ends where the button frame ends. A 48 px frame reaches below glyph plus insets.
+    const frame = smallIconButtonChromeFrameSize(compact);
+    return { paddingTop: glyphInset + (frame + paneContentToolbarIconSize(compact)) / 2 };
   }
   return { paddingRight: smallIconButtonChromeFrameSize(compact) + glyphInset };
 }
