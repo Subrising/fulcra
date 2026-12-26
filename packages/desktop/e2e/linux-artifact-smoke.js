@@ -22,17 +22,17 @@ async function main() {
     if (installedOnly) {
       const rpmFiles = execFileSync("rpm", ["-qpl", findArtifact(".rpm")], { encoding: "utf8" });
       if (/^\/usr\/lib\/\.build-id\//m.test(rpmFiles)) {
-        throw new Error("The Paseo RPM claims build-ID paths shared by other Electron packages");
+        throw new Error("The Fulcra RPM claims build-ID paths shared by other Electron packages");
       }
     }
 
     if (!portableOnly) {
       process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "installed");
-      const helper = fs.statSync("/opt/Paseo/chrome-sandbox");
+      const helper = fs.statSync("/opt/Fulcra/chrome-sandbox");
       if (helper.uid !== 0 || (helper.mode & 0o7777) !== 0o4755) {
         throw new Error("Installed native package did not provide a root-owned 4755 helper");
       }
-      await smokePackagedDesktopApp({ appPath: "/opt/Paseo", expectedSandbox: true });
+      await smokePackagedDesktopApp({ appPath: "/opt/Fulcra", expectedSandbox: true });
       if (installedOnly) return;
     }
 
@@ -40,7 +40,7 @@ async function main() {
     fs.chmodSync(appImage, 0o755);
     execFileSync(appImage, ["--appimage-extract"], { cwd: extracted, stdio: "ignore" });
     const appDir = path.join(extracted, "squashfs-root");
-    const desktopEntry = fs.readFileSync(path.join(appDir, "Paseo.desktop"), "utf8");
+    const desktopEntry = fs.readFileSync(path.join(appDir, "Fulcra.desktop"), "utf8");
     if (/^Exec=.*--no-sandbox/m.test(desktopEntry)) {
       throw new Error("AppImage desktop entry bypasses runtime sandbox policy");
     }
@@ -55,7 +55,7 @@ async function main() {
     const tarDir = path.join(extracted, "tar");
     fs.mkdirSync(tarDir);
     execFileSync("tar", ["-xzf", findArtifact(".tar.gz"), "-C", tarDir]);
-    const appPath = fs.existsSync(path.join(tarDir, "Paseo"))
+    const appPath = fs.existsSync(path.join(tarDir, "Fulcra"))
       ? tarDir
       : path.join(tarDir, fs.readdirSync(tarDir)[0]);
     process.env.PASEO_DESKTOP_SMOKE_ARTIFACT_DIR = path.join(artifactRoot, "tar");
