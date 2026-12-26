@@ -16,8 +16,22 @@ export const MOVED_DAEMON_KEYS = [
   "autoArchiveClosedAfterHours",
 ] as const;
 
-/** Keys of 0.2.48 outside `daemon` that this build does not have. */
-const OLD_KEYS_ELSEWHERE = new Set([
+/**
+ * Keys of 0.2.48 that this build does not have. They stay in the file and do not stop a start. Each
+ * other unknown key stops it: a mistyped "auth" block must not start the daemon without its password.
+ */
+const OLD_KEYS = new Set([
+  "daemon.idleSleepMinutes",
+  "daemon.idleSleepProviders",
+  "daemon.notificationMode",
+  "daemon.nativeFinishNotices",
+  "daemon.reportUpOnTurnEnd",
+  "daemon.receiptRetentionMs",
+  "daemon.eventDispatcherEnabled",
+  "daemon.explainDailyLimit",
+  "daemon.relay.pairingOfferTtlSeconds",
+  "daemon.git.backgroundFetch",
+  "daemon.git.backgroundFetchIntervalMs",
   "integrations",
   "agents.history",
   "features.voiceMode.turnDetection.pauseMs",
@@ -44,17 +58,8 @@ interface Issue {
 }
 
 /**
- * A mistyped key here must stop the start, as it did in 0.2.48: without it the daemon could start
- * with less protection than the file asks for.
- */
-function guardsAccess(path: string[]): boolean {
-  if (path.slice(0, -1).includes("auth")) return true;
-  return path[1] === "relay" && path.at(-1) !== "pairingOfferTtlSeconds";
-}
-
-/**
- * Removes from `value` (in memory) the keys that may not stop a start: any unknown key under
- * `daemon`, and the 0.2.48 keys elsewhere. Returns their paths. Other faults stay for the schema.
+ * Removes the old 0.2.48 keys from `value` (in memory). Returns their paths. Other faults stay for
+ * the schema.
  */
 export function dropIgnoredKeys(
   value: unknown,
@@ -70,8 +75,7 @@ export function dropIgnoredKeys(
       const parent = recordAt(value, issue.path);
       for (const key of issue.keys ?? []) {
         const path = [...issue.path.map(String), key];
-        if (path[0] !== "daemon" && !OLD_KEYS_ELSEWHERE.has(path.join("."))) continue;
-        if (guardsAccess(path)) continue;
+        if (!OLD_KEYS.has(path.join("."))) continue;
         if (!parent || !(key in parent)) continue;
         delete parent[key];
         dropped.push(path);

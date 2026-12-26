@@ -59,7 +59,7 @@ describe("a 0.2.48 config.json", () => {
     });
     const notice = ignoredSettingsNotice(dir);
     expect(notice).toContain("daemon.idleSleepMinutes");
-    expect(notice).toContain("daemon.directRoutes");
+    expect(notice).toContain("daemon.idleSleepProviders");
     expect(notice).not.toContain("memoryGuard");
   });
 
@@ -67,7 +67,7 @@ describe("a 0.2.48 config.json", () => {
     { agents: { history: { retention: 3 } } },
     { features: { voiceMode: { turnDetection: { pauseMs: 4000 } } } },
     { integrations: { oauthClientIds: {} } },
-    { daemon: { aKeyNobodyKnows: 1, relay: { pairingOfferTtlSeconds: 600 } } },
+    { daemon: { relay: { pairingOfferTtlSeconds: 600 }, git: { backgroundFetch: false } } },
   ])("starts with %o", async (section) => {
     const { dir } = await home({ version: 1, ...section });
     expect(() => loadPersistedConfig(dir)).not.toThrow();
@@ -83,7 +83,9 @@ describe("a 0.2.48 config.json", () => {
   test.each([
     [{ auth: { pasword: "made-up" } }, "pasword"],
     [{ relay: { enbled: false } }, "enbled"],
-  ])("does not start with a mistyped key that guards access: %o", async (daemon, name) => {
+    [{ atuh: { password: "made-up" } }, "atuh"],
+    [{ aKeyNobodyKnows: 1 }, "aKeyNobodyKnows"],
+  ])("does not start with an unknown key and names it: %o", async (daemon, name) => {
     const { dir } = await home({ version: 1, daemon });
     expect(() => loadPersistedConfig(dir)).toThrow(name);
   });
