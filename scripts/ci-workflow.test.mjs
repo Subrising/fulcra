@@ -1702,13 +1702,66 @@ test("ci-passed needs every other CI job, the called packaging workflows include
   for (const [name, job] of Object.entries(others))
     assert.equal(job["continue-on-error"], undefined, name);
 
-  const run = (results, changes) =>
-    spawnSync("bash", ["-c", gate.steps[0].run], {
-      env: { ...process.env, RESULTS: JSON.stringify(results), CHANGES: changes },
-    }).status;
-  assert.equal(run(["success", "skipped"], "success"), 0);
-  assert.equal(run(["success", "failure"], "success"), 1);
-  assert.equal(run(["success", "cancelled"], "success"), 1);
-  assert.equal(run(["skipped", "skipped"], "failure"), 1);
-  assert.equal(run(["skipped", "skipped"], "skipped"), 1);
+  const { steps } = gate;
+  assert.match(steps[0].uses, /^actions\/checkout@/);
+  assert.deepEqual(steps[1].env, { NEEDS: "${{ toJSON(needs) }}" });
+  assert.equal(steps[1].run, "node .github/scripts/ci-gate.mjs");
+
+  // "server" changed, nothing else did.
+  const outputs = Object.fromEntries(
+    ["full", ...new Set([...gatedCiJobs.values()].flatMap((job) => job.contracts ?? job.contract))]
+      .concat("nix", "desktop_packages")
+      .map((name) => [name, name === "server" ? "true" : "false"]),
+  );
+  const serverJobs = [...gatedCiJobs]
+    .filter(([, job]) => (job.contracts ?? [job.contract]).includes("server"))
+    .map(([name]) => name);
+  assert.equal(serverJobs.length, 4);
+  const results = (changed = {}, changedOutputs = {}) =>
+    Object.fromEntries(
+      gate.needs.map((name) => {
+        const ran = ["changes", "machine-data", ...serverJobs].includes(name);
+        const result = changed[name] ?? (ran ? "success" : "skipped");
+        return [
+          name,
+          { result, outputs: name === "changes" ? { ...outputs, ...changedOutputs } : {} },
+        ];
+      }),
+    );
+  const run = (needs) => {
+    const { status, stdout, stderr } = spawnSync("bash", ["-c", steps[1].run], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, NEEDS: typeof needs === "string" ? needs : JSON.stringify(needs) },
+    });
+    return { status, output: stdout + stderr };
+  };
+
+  // Success, and jobs that the workflow skips on purpose for this change.
+  assert.equal(run(results()).status, 0);
+
+  // Each other result of a job that had to run. GitHub gives "abandoned" when no runner is free.
+  // "skipped" is here the job that did not start because something else went wrong.
+  for (const result of ["failure", "cancelled", "abandoned", "skipped", "", "a new result"]) {
+    const { status, output } = run(results({ "server-tests-macos": result }));
+    assert.equal(status, 1, result);
+    assert.match(output, /server-tests-macos/, result);
+  }
+  // A job that nobody selected must not end in another way than "skipped" or "success".
+  assert.equal(run(results({ "app-tests": "abandoned" })).status, 1);
+  assert.equal(run(results({ "app-tests": "success" })).status, 0);
+  // A job without a condition runs for each change.
+  assert.equal(run(results({ "machine-data": "skipped" })).status, 1);
+  // Without a good path filter, no skip is on purpose.
+  for (const result of ["failure", "cancelled", "abandoned", "skipped"])
+    assert.equal(run(results({ changes: result })).status, 1, result);
+  assert.equal(run(results({}, { full: "true" })).status, 1);
+  assert.equal(run(results({}, { app: "" })).status, 1);
+  assert.equal(run(results({}, { app: undefined })).status, 1);
+  // Input that names no job proves nothing.
+  for (const needs of ["", "{}", "[]", "null", "not json"])
+    assert.equal(run(needs).status, 1, needs);
+  const missing = results();
+  delete missing["server-tests-macos"];
+  assert.equal(run(missing).status, 1, "a job that is not in the results");
 });
