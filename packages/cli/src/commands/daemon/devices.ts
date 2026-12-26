@@ -37,8 +37,8 @@ export function devicesCommand(): Command {
         }
         const client = await connectToDaemon({ target: options.daemonTarget });
         try {
-          await client.revokePairedDevice(deviceId);
-          process.stdout.write("Device removed.\n");
+          const { recent } = await client.revokePairedDevice(deviceId);
+          process.stdout.write(`Device removed.\n${recentText(recent)}`);
         } finally {
           await client.close();
         }
@@ -46,6 +46,21 @@ export function devicesCommand(): Command {
     ),
   );
   return command;
+}
+
+interface RecentDevice {
+  deviceId: string;
+  name: string;
+  createdAt: string;
+}
+
+/** A removed device can have paired a second one before its removal. */
+export function recentText(recent: RecentDevice[] | undefined): string {
+  if (!recent?.length) return "";
+  const rows = recent.map(
+    (device) => `  ${device.deviceId}  ${device.createdAt}  ${JSON.stringify(device.name)}\n`,
+  );
+  return `Paired in the last 7 days (check that you know them):\n${rows.join("")}`;
 }
 
 /** A running daemon keeps the device's connections open, so offline removal needs it stopped. */

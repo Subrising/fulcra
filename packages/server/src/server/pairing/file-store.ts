@@ -5,12 +5,15 @@ import {
   readFileSync,
   readdirSync,
   rmdirSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../private-files.js";
+
+const EMPTY_LOCK_AGE_MS = 10_000;
 
 class PairingLockBusy extends Error {
   constructor() {
@@ -20,6 +23,12 @@ class PairingLockBusy extends Error {
 function recoverDeadOwner(lock: string): boolean {
   try {
     const files = readdirSync(lock);
+    // A process that stopped between the folder and its owner file leaves an empty folder. rmdir
+    // fails if an owner file appears in between.
+    if (files.length === 0 && Date.now() - statSync(lock).mtimeMs > EMPTY_LOCK_AGE_MS) {
+      rmdirSync(lock);
+      return true;
+    }
     if (files.length !== 1) return false;
     const match = /^owner-([1-9][0-9]*)-[a-zA-Z0-9-]+$/.exec(files[0]);
     if (!match) return false;
@@ -90,4 +99,34 @@ export function readStore(home: string, name: string): unknown {
 }
 export function writeStore(home: string, name: string, value: unknown): void {
   writePrivateFileAtomicSync(path.join(home, name), JSON.stringify(value) + "\n");
+}
+
+// Removals that are not saved yet: one empty file for each device. An empty file needs no free disk
+// block, and no lock.
+const REMOVALS_DIR = "paired-removals";
+
+export function markRemoval(home: string, deviceId: string): void {
+  const dir = path.join(home, REMOVALS_DIR);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(dir, deviceId), "", { mode: 0o600 });
+  } catch {
+    // The daemon refuses the device in memory. The write of the removal reports the fault.
+  }
+}
+
+export function clearRemovalMark(home: string, deviceId: string): void {
+  try {
+    unlinkSync(path.join(home, REMOVALS_DIR, deviceId));
+  } catch {
+    // A mark that stays only keeps a removed device refused.
+  }
+}
+
+export function readRemovalMarks(home: string): string[] {
+  try {
+    return readdirSync(path.join(home, REMOVALS_DIR));
+  } catch {
+    return [];
+  }
 }

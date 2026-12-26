@@ -48,13 +48,14 @@ export async function createConnectionOfferV2(args: {
   });
 }
 
-export function encodeOfferToFragmentUrl(args: {
-  offer: ConnectionOffer;
-  appBaseUrl: string;
-}): string {
+/**
+ * The link carries the one-time secret, so it is never a web address: the page of a web address can
+ * read it. No setting changes this.
+ */
+export function encodeOfferToFragmentUrl(args: { offer: ConnectionOffer }): string {
   const json = JSON.stringify(args.offer);
   const encoded = Buffer.from(json, "utf8").toString("base64url");
-  return `${args.appBaseUrl.replace(/\/$/, "")}/#offer=${encoded}`;
+  return `fulcra://pair#offer=${encoded}`;
 }
 
 function getPrimaryLanIp(): string | null {

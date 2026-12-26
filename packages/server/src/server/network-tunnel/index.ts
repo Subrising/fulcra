@@ -6,7 +6,8 @@ import {
   type NetworkTunnelTicketStoreOptions,
   type TunnelTicketIdentity,
 } from "./internal/ticket-store.js";
-import type { HostResolver } from "./internal/destination-policy.js";
+import type { HostResolver, ResolvedAddress } from "./internal/destination-policy.js";
+export { isDaemonDestination } from "./internal/destination-policy.js";
 import { TunnelSession, type TunnelSocketLike } from "./internal/tunnel-session.js";
 
 export type { IssuedTunnelTicket, TunnelSocketLike, TunnelTicketIdentity };
@@ -21,6 +22,7 @@ export interface NetworkTunnelServiceOptions {
   idleTimeoutMs?: number;
   idleCheckIntervalMs?: number;
   resolveHost?: HostResolver;
+  refuses?: (addresses: ResolvedAddress[], port: number) => boolean;
 }
 
 export class NetworkTunnelService {
@@ -70,6 +72,7 @@ export class NetworkTunnelService {
       idleTimeoutMs: this.options.idleTimeoutMs,
       idleCheckIntervalMs: this.options.idleCheckIntervalMs,
       resolveHost: this.options.resolveHost,
+      refuses: this.options.refuses,
       onClose: () => {
         this.activeSessions.delete(session);
       },

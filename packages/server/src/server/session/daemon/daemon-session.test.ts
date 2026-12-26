@@ -405,7 +405,8 @@ describe("DaemonSession", () => {
     }
     expect(message.payload.requestId).toBe("p-2");
     expect(message.payload.relayEnabled).toBe(true);
-    expect(message.payload.url.startsWith("https://app.example.test")).toBe(true);
+    // The configured web address has no effect: the link is never a web address.
+    expect(message.payload.url.startsWith("fulcra://pair#offer=")).toBe(true);
     expect(typeof message.payload.qr).toBe("string");
     const encoded = message.payload.url.slice(
       message.payload.url.indexOf("#offer=") + "#offer=".length,

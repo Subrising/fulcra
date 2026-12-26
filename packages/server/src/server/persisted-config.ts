@@ -548,7 +548,8 @@ const DEFAULT_PERSISTED_CONFIG = PersistedConfigSchema.parse({
   daemon: {
     listen: DEFAULT_DAEMON_LISTEN,
     cors: {
-      allowedOrigins: ["https://app.paseo.sh"],
+      // FULCRA(pairing): as in 0.2.48, no web page is allowed by default.
+      allowedOrigins: [],
     },
     relay: {
       enabled: false,

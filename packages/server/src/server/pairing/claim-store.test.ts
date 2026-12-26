@@ -107,10 +107,11 @@ describe("pairing claims", () => {
       home,
       hello: { clientType: "cli", auth: { kind: "device", credential: A } },
       passwordHash: undefined,
+      securityMode: "protected",
       verifyPassword: async () => ({ ok: true, throttled: false }),
       logger: { error: (entry: unknown) => errors.push(entry) } as never,
     });
-    expect(resolved).toEqual({ rejection: "device_not_paired" });
+    expect(resolved).toEqual({ rejection: "device_store_unavailable" });
     expect(errors).toHaveLength(1);
     expect(() => mintPairingClaim(home)).toThrow();
     expect(readFileSync(file, "utf8")).toBe("{ damaged");

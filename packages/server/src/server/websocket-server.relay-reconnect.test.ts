@@ -24,7 +24,14 @@ import {
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { APPLICATION_SOCKET_LEASE_MS } from "./websocket/physical-socket.js";
 import { mintPairingClaim } from "./pairing/claim-store.js";
+import { listPairedDevices, noteExistingDevicesSetting } from "./pairing/paired-devices.js";
+import { existingDeviceAdmission } from "./websocket/existing-device.js";
+import { exportPublicKey, generateKeyPair } from "@getpaseo/relay/e2ee";
+import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { createTempDirSync } from "../test-utils/temp-dir.js";
+
+const PROTECTED = { transport: "relay" as const, securityMode: "protected" as const };
 
 type SocketListener = (...args: unknown[]) => void;
 
@@ -216,7 +223,12 @@ class MockSocket {
     this.sent.push(data);
   }
 
+  closeCode?: number;
+  closeReason?: string;
+
   close(code?: number, reason?: string): void {
+    this.closeCode ??= code;
+    this.closeReason ??= reason;
     this.readyState = 3;
     this.emit("close", code ?? 1000, reason ?? "");
   }
@@ -568,7 +580,7 @@ describe("relay external socket reconnect behavior", () => {
     const credential = "c".repeat(43);
     const hello = async (auth: object | undefined) => {
       const socket = new MockSocket();
-      await server.attachExternalSocket(socket, { transport: "relay" });
+      await server.attachExternalSocket(socket, PROTECTED);
       const capabilities = { [CLIENT_CAPS.evolvableHelloRejection]: true };
       const message = createHelloMessage("relay-device", { capabilities });
       socket.emit("message", JSON.stringify({ ...message, auth }));
@@ -584,7 +596,8 @@ describe("relay external socket reconnect behavior", () => {
     try {
       await refused(undefined, "device_not_paired");
       await refused({ kind: "password", password: "correct-password" }, "device_not_paired");
-      await refused({ kind: "device", credential }, "password_required");
+      await refused({ kind: "device", credential }, "device_not_paired");
+      await refused({ kind: "device", credential, claim }, "password_required");
       await refused({ kind: "device", credential, claim, password: "wrong" }, "incorrect_password");
       const good = { kind: "device", credential, password: "correct-password" };
       await refused(good, "device_not_paired");
@@ -1443,5 +1456,262 @@ describe("relay external socket reconnect behavior", () => {
     expect(new TextDecoder().decode(frame.payload ?? new Uint8Array())).toBe("ok");
 
     await server.close();
+  });
+});
+
+/** Made-up records in the form that 0.2.48 wrote. */
+function oldDevice(index: number) {
+  return {
+    deviceId: `dev_${String(index).padStart(16, "0")}`,
+    publicKeyB64: exportPublicKey(generateKeyPair().publicKey),
+    name: "made-up phone",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    lastSeenAt: null,
+    permissions: ["workspace.read"],
+  };
+}
+function writeOldDevices(home: string, devices: unknown[]) {
+  writeFileSync(path.join(home, "paired-devices.json"), JSON.stringify({ v: 1, devices }), {
+    mode: 0o600,
+  });
+}
+function control(server: VoiceAssistantWebSocketServer) {
+  return asInternals<{
+    pairedDevicesControl: { revoke: (deviceId: string) => Promise<unknown> };
+  }>(server).pairedDevicesControl;
+}
+/** What the relay ingress does for a device of 0.2.48: read the file, attach, take the hello. */
+async function connectOld(
+  server: VoiceAssistantWebSocketServer,
+  home: string,
+  key: string,
+  clientId: string,
+) {
+  const socket = new MockSocket();
+  try {
+    const admission = await existingDeviceAdmission(home, key);
+    await server.attachExternalSocket(socket, { transport: "relay" }, admission);
+    socket.emit("message", JSON.stringify(createHelloMessage(clientId)));
+  } catch {
+    socket.close(4403);
+  }
+  return socket;
+}
+async function open(socket: MockSocket) {
+  await vi.waitFor(() => expect(socket.sent.length > 0 || socket.readyState === 3).toBe(true));
+  return socket.readyState !== 3;
+}
+function directRequest(remoteAddress: string) {
+  const request = createDirectRequest();
+  return { ...request, socket: { remoteAddress } };
+}
+
+describe("pairing security review", () => {
+  beforeEach(() => {
+    sessionMock.instances.length = 0;
+  });
+
+  test("H1: a removed device gets no session, also with many connections at a time", async () => {
+    const home = createTempDirSync("review-h1-");
+    const server = createServer({ paseoHome: home });
+    let admittedAfterRemoval = 0;
+    try {
+      for (let round = 0; round < 300; round++) {
+        const device = oldDevice(round);
+        writeOldDevices(home, [device]);
+        const connect = (i: number) =>
+          connectOld(server, home, device.publicKeyB64, `h1-${round}-${i}`);
+        const sockets: Promise<MockSocket>[] = [];
+        let removal: Promise<unknown> | undefined;
+        for (let i = 0; i < 20; i++) {
+          // The removal starts while the reads of other connections are under way, at another
+          // point in each round.
+          if (i === 1 + (round % 19)) removal = control(server).revoke(device.deviceId);
+          sockets.push(connect(i));
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+        await removal;
+        for (const socket of await Promise.all(sockets)) {
+          if (await open(socket)) admittedAfterRemoval++;
+        }
+      }
+      expect(admittedAfterRemoval).toBe(0);
+    } finally {
+      await server.close();
+    }
+  }, 120_000);
+
+  test("H2: a removal that cannot be saved still closes and refuses", async () => {
+    const home = createTempDirSync("review-h2-");
+    const device = oldDevice(1);
+    writeOldDevices(home, [device]);
+    const server = createServer({ paseoHome: home });
+    try {
+      const before = await connectOld(server, home, device.publicKeyB64, "h2");
+      expect(await open(before)).toBe(true);
+      mkdirSync(path.join(home, ".pairing.lock"));
+      writeFileSync(path.join(home, ".pairing.lock", `owner-${process.pid}-held`), "");
+
+      await expect(control(server).revoke(device.deviceId)).rejects.toThrow(/not saved/);
+
+      expect(before.readyState).toBe(3);
+      expect(await open(await connectOld(server, home, device.publicKeyB64, "h2-again"))).toBe(
+        false,
+      );
+      expect(listPairedDevices(home, () => false).warning).toContain("not saved");
+      // After a restart the owner still sees it, and the device is still refused.
+      const restarted = createTempDirSync("review-h2-restart-");
+      cpSync(home, restarted, { recursive: true });
+      const logger = createLogger();
+      noteExistingDevicesSetting(restarted, true, createStub<pino.Logger>(logger));
+      expect(JSON.stringify(logger.warn.mock.calls)).toContain("not saved");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("H2: a second removal closes what is still open", async () => {
+    const home = createTempDirSync("review-h2b-");
+    const device = oldDevice(1);
+    writeOldDevices(home, [device]);
+    const server = createServer({ paseoHome: home });
+    try {
+      const socket = await connectOld(server, home, device.publicKeyB64, "h2b");
+      expect(await open(socket)).toBe(true);
+      writeOldDevices(home, []);
+      await expect(control(server).revoke(device.deviceId)).rejects.toThrow(
+        "No such paired device",
+      );
+      expect(socket.readyState).toBe(3);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("L3: a removal shows the devices that paired in the last 7 days", async () => {
+    const home = createTempDirSync("review-l3-");
+    writeOldDevices(home, [oldDevice(1)]);
+    const server = createServer({ paseoHome: home });
+    try {
+      const ids: string[] = [];
+      for (const credential of ["g".repeat(43), "h".repeat(43)]) {
+        const claim = mintPairingClaim(home);
+        const socket = await deviceHello(server, {
+          kind: "device",
+          credential,
+          claim: { id: claim.id, secret: claim.secret },
+        });
+        expect(JSON.stringify(socket.sent)).toContain("server_info");
+        ids.push(listPairedDevices(home, () => false).devices.at(-1)!.deviceId);
+      }
+      expect(await control(server).revoke(ids[0])).toMatchObject({
+        recent: [{ deviceId: ids[1] }],
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
+  async function deviceHello(
+    server: VoiceAssistantWebSocketServer,
+    auth: object,
+    metadata: Parameters<VoiceAssistantWebSocketServer["attachExternalSocket"]>[1] = PROTECTED,
+  ) {
+    const socket = new MockSocket();
+    await server.attachExternalSocket(socket, metadata);
+    const capabilities = { [CLIENT_CAPS.evolvableHelloRejection]: true };
+    const message = createHelloMessage("review-device", { capabilities });
+    socket.emit("message", JSON.stringify({ ...message, auth }));
+    await vi.waitFor(() => expect(socket.sent.length > 0 || socket.readyState === 3).toBe(true));
+    return socket;
+  }
+
+  test("M2: a stranger learns nothing about the password", async () => {
+    const home = createTempDirSync("review-m2-");
+    const password = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
+    const server = createServer({ paseoHome: home, auth: { password } });
+    try {
+      for (const guess of [undefined, "wrong", "correct-password"]) {
+        const socket = await deviceHello(server, {
+          kind: "device",
+          credential: "d".repeat(43),
+          ...(guess ? { password: guess } : {}),
+        });
+        expect(JSON.stringify(socket.sent)).toContain("device_not_paired");
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("M4: a device credential needs a protected channel", async () => {
+    const home = createTempDirSync("review-m4-");
+    const claim = mintPairingClaim(home);
+    const auth = {
+      kind: "device",
+      credential: "e".repeat(43),
+      claim: { id: claim.id, secret: claim.secret },
+    };
+    const server = createServer({ paseoHome: home });
+    try {
+      for (const securityMode of ["legacy" as const, undefined]) {
+        const socket = await deviceHello(server, auth, { transport: "relay", securityMode });
+        expect(JSON.stringify(socket.sent)).not.toContain("server_info");
+      }
+      expect(JSON.stringify((await deviceHello(server, auth)).sent)).toContain("server_info");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("L1: a fault of the device file is not 'not paired'", async () => {
+    const home = createTempDirSync("review-l1-");
+    writeFileSync(path.join(home, "paired-credentials.json"), "half");
+    const server = createServer({ paseoHome: home });
+    try {
+      const socket = await deviceHello(server, { kind: "device", credential: "f".repeat(43) });
+      await vi.waitFor(() => expect(socket.readyState).toBe(3));
+      expect(socket.closeCode).toBe(1013);
+      expect(socket.closeReason).toBe("Cannot read the paired device file on the computer");
+      expect(JSON.stringify(socket.sent)).not.toContain("device_not_paired");
+    } finally {
+      await server.close();
+    }
+  });
+
+  const PAIRING_REQUESTS = [
+    { type: "daemon.get_pairing_offer.request", requestId: "p1" },
+    { type: "daemon.list_paired_devices.request", requestId: "p2" },
+    { type: "daemon.revoke_paired_device.request", requestId: "p3", deviceId: "made-up" },
+  ];
+  test.each([
+    ["a direct owner of another computer", "100.64.0.9", false],
+    ["a routed session", "127.0.0.1", true],
+    ["a local owner", "127.0.0.1", false],
+  ])("M3: pairing requests from %s", async (name, address, routed) => {
+    const server = createServer({ paseoHome: createTempDirSync("review-m3-") });
+    const socket = new MockSocket();
+    try {
+      await asInternals<WebSocketServerInternals>(server).attachSocket(
+        socket,
+        directRequest(address),
+      );
+      socket.emit("message", JSON.stringify({ ...createHelloMessage(`m3-${name}`), routed }));
+      await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
+      const session = sessionMock.instances[0];
+      for (const message of PAIRING_REQUESTS) {
+        socket.emit("message", JSON.stringify({ type: "session", message }));
+      }
+      if (name === "a local owner") {
+        await vi.waitFor(() => expect(session.handleMessage).toHaveBeenCalledTimes(3));
+      } else {
+        await vi.waitFor(() =>
+          expect(JSON.stringify(socket.sent).match(/rpc_error/g)).toHaveLength(3),
+        );
+        expect(session.handleMessage).not.toHaveBeenCalled();
+      }
+    } finally {
+      await server.close();
+    }
   });
 });

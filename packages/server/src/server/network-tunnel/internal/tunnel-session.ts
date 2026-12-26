@@ -51,6 +51,8 @@ export interface TunnelSessionOptions {
   idleTimeoutMs?: number;
   idleCheckIntervalMs?: number;
   resolveHost?: HostResolver;
+  /** Destinations that the daemon does not dial, after the name is resolved. */
+  refuses?: (addresses: ResolvedAddress[], port: number) => boolean;
   onClose?: () => void;
 }
 
@@ -146,6 +148,7 @@ export class TunnelSession {
   private readonly connectTimeoutMs: number;
   private readonly idleTimeoutMs: number;
   private readonly resolveHost: HostResolver | undefined;
+  private readonly refuses: TunnelSessionOptions["refuses"];
   private readonly onCloseCallback: (() => void) | undefined;
 
   private readonly streams = new Map<number, TunnelStreamState>();
@@ -181,6 +184,7 @@ export class TunnelSession {
       options.idleCheckIntervalMs ??
       Math.min(DEFAULT_IDLE_CHECK_INTERVAL_MS, Math.max(10, Math.floor(this.idleTimeoutMs / 3)));
     this.resolveHost = options.resolveHost;
+    this.refuses = options.refuses;
     this.onCloseCallback = options.onClose;
 
     this.connectionSendWindowBytes = this.initialConnectionWindowBytes;
@@ -401,6 +405,17 @@ export class TunnelSession {
         streamId,
         reason,
         message: resolution.message,
+      });
+      return;
+    }
+
+    if (this.refuses?.(resolution.addresses, port)) {
+      this.cleanupStream(stream);
+      this.sendFrame({
+        type: "close",
+        streamId,
+        reason: mapPolicyCodeToCloseReason("policy_denied"),
+        message: "The daemon does not open a tunnel to itself",
       });
       return;
     }

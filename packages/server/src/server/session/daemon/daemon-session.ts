@@ -96,7 +96,9 @@ export interface PairedDevicesControl {
     Extract<SessionOutboundMessage, { type: "daemon.list_paired_devices.response" }>["payload"],
     "requestId"
   >;
-  revoke: (deviceId: string) => Promise<void>;
+  revoke: (deviceId: string) => Promise<{
+    recent: { deviceId: string; name: string; createdAt: string }[];
+  }>;
 }
 
 /**
@@ -376,7 +378,6 @@ export class DaemonSession {
         relayUseTls: relay?.useTls,
         relayPublicUseTls: relay?.publicUseTls,
         relayRequireProtectedSecurity: relay?.requireProtectedSecurity ?? true,
-        appBaseUrl: this.daemonRuntimeConfig?.appBaseUrl,
         includeQr: true,
         logger: this.logger,
       });
@@ -418,8 +419,11 @@ export class DaemonSession {
         });
         return;
       }
-      await this.pairedDevices.revoke(msg.deviceId);
-      this.host.emit({ type: "daemon.revoke_paired_device.response", payload: { requestId } });
+      const { recent } = await this.pairedDevices.revoke(msg.deviceId);
+      this.host.emit({
+        type: "daemon.revoke_paired_device.response",
+        payload: { requestId, recent },
+      });
     } catch (error) {
       this.logger.error({ err: error }, "Failed to handle paired device request");
       this.host.emit({

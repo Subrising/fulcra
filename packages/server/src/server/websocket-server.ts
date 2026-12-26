@@ -85,7 +85,7 @@ import {
   type WSTunnelHelloMessage,
   wrapSessionMessage,
 } from "./messages.js";
-import { NetworkTunnelService } from "./network-tunnel/index.js";
+import { isDaemonDestination, NetworkTunnelService } from "./network-tunnel/index.js";
 import {
   asUint8Array,
   decodeBinaryFrame,
@@ -183,9 +183,16 @@ import {
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
-import { DEVICE_NOT_PAIRED, resolveDeviceAdmission } from "./pairing/device-admission.js";
 import {
+  DEVICE_NOT_PAIRED,
+  DEVICE_STORE_UNAVAILABLE,
+  resolveDeviceAdmission,
+} from "./pairing/device-admission.js";
+import {
+  isRemovedPrincipal,
   listPairedDevices,
+  recentlyPairedDevices,
+  refusePairedDevice,
   revokePairedDevice,
   startPairingSweep,
 } from "./pairing/paired-devices.js";
@@ -791,7 +798,10 @@ export class VoiceAssistantWebSocketServer {
   private readonly logger: pino.Logger;
   private readonly wss: WebSocketServer;
   private readonly hostLinks = new Map<WebSocketLike, DaemonLinkEndpoint>();
-  private readonly networkTunnel = new NetworkTunnelService();
+  private daemonPorts: () => number[] = () => [];
+  private readonly networkTunnel = new NetworkTunnelService({
+    refuses: (addresses, port) => isDaemonDestination(addresses, port, this.daemonPorts()),
+  });
   private readonly handedOffTunnelSockets = new WeakSet<WebSocketLike>();
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
@@ -1489,6 +1499,11 @@ export class VoiceAssistantWebSocketServer {
     this.broadcastCapabilitiesUpdate();
   }
 
+  /** The ports where this daemon listens. A network tunnel must not open them. */
+  public setDaemonPorts(ports: () => number[]): void {
+    this.daemonPorts = ports;
+  }
+
   public async attachExternalSocket(
     ws: WebSocketLike,
     metadata?: ExternalSocketMetadata,
@@ -1497,6 +1512,11 @@ export class VoiceAssistantWebSocketServer {
   ): Promise<void> {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
+    }
+    // A device can be removed while its admission is read.
+    if (isRemovedPrincipal(this.paseoHome, admission?.principalId)) {
+      ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Device unpaired");
+      throw new Error("Paired device removed");
     }
     // A caller that names no transport did not prove that the socket is local.
     const external = metadata ?? { transport: "relay" as const };
@@ -2374,11 +2394,7 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const pluginId = this.pluginSocketIds.get(ws);
-    const expectedPluginClientId = pluginId ? createPluginClientId(pluginId) : null;
-    if (
-      (expectedPluginClientId !== null && clientId !== expectedPluginClientId) ||
-      (expectedPluginClientId === null && isPluginClientId(clientId))
-    ) {
+    if (!isAllowedClientId(pluginId, clientId)) {
       this.clearPendingConnection(ws);
       pending.connectionLogger.warn({ clientId }, "Rejected reserved plugin clientId");
       ws.close(WS_CLOSE_INVALID_HELLO, "Invalid plugin clientId");
@@ -2386,12 +2402,14 @@ export class VoiceAssistantWebSocketServer {
     }
 
     this.clearPendingConnection(ws);
+    // The last step before the session: no await follows this check.
+    if (isRemovedPrincipal(this.paseoHome, pending.admission?.principalId)) {
+      ws.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Device unpaired");
+      return;
+    }
     const admitted = applySessionPermissionCeiling(pending.admission, message.sessionPermissions);
     pending.admission = admitted;
-    pending.identity.clientId = clientId;
-    if (message.appVersion) {
-      pending.identity.appVersion = message.appVersion;
-    }
+    notePendingClient(pending, clientId, message.appVersion);
     const sessionKey = sessionConnectionKey(
       admitted.principalId,
       clientId,
@@ -2477,6 +2495,9 @@ export class VoiceAssistantWebSocketServer {
         this.clearPendingConnection(ws);
         if (resolved.rejection === "throttled") {
           this.closeThrottledHello(ws);
+        } else if (resolved.rejection === "device_store_unavailable") {
+          // Not a refusal of the pairing: the client keeps it and tries again.
+          ws.close(WS_CLOSE_TRY_AGAIN_LATER, DEVICE_STORE_UNAVAILABLE);
         } else if (resolved.rejection === "device_not_paired") {
           await this.rejectHello(ws, message, DEVICE_NOT_PAIRED);
         } else {
@@ -2527,6 +2548,7 @@ export class VoiceAssistantWebSocketServer {
       hello: message,
       passwordHash,
       verifyPassword,
+      securityMode: pending.identity.securityMode,
       logger: pending.connectionLogger,
     });
   }
@@ -3106,9 +3128,14 @@ export class VoiceAssistantWebSocketServer {
       listPairedDevices(this.paseoHome, (deviceId) =>
         [...this.sessions.values()].some((c) => c.principalId === `device:${deviceId}`),
       ),
+    // Refuse, close, then write: a write that fails leaves the device out.
     revoke: async (deviceId: string) => {
+      refusePairedDevice(this.paseoHome, deviceId);
+      await this.disconnectDevice(deviceId).catch((error: unknown) => {
+        this.logger.error({ err: error }, "Failed to close the connections of a removed device");
+      });
       await revokePairedDevice(this.paseoHome, deviceId);
-      await this.disconnectDevice(deviceId);
+      return { recent: recentlyPairedDevices(this.paseoHome) };
     },
   };
 
@@ -3530,7 +3557,7 @@ export class VoiceAssistantWebSocketServer {
     this.applicationSocketLease.release(ws);
 
     const redeemed = this.networkTunnel.redeemTicket(message.ticket);
-    if (!redeemed) {
+    if (!redeemed || isRemovedPrincipal(this.paseoHome, redeemed.principalId)) {
       pending.connectionLogger.warn("Rejected tunnel_hello with invalid or expired ticket");
       this.rejectTunnelHello(
         ws,
@@ -3719,11 +3746,55 @@ export class VoiceAssistantWebSocketServer {
     return link;
   }
 
+  /**
+   * A direct loopback or local-socket owner of this computer: not a plugin, not a routed or relayed
+   * session. Only it may make a pairing link or see and remove paired devices.
+   */
+  private isLocalOwner(ws: WebSocketLike, connection: SessionConnection): boolean {
+    const identity = this.socketIdentities.get(ws);
+    return (
+      !this.pluginSocketIds.has(ws) &&
+      !this.socketViaSessionIds.has(ws) &&
+      !connection.session.isRouted() &&
+      connection.principalId === "owner" &&
+      identity?.transport === "direct" &&
+      (identity.peer === "loopback" || identity.peer === "local_ipc")
+    );
+  }
+
+  private async refuseRemotePairingRequest(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    request: Extract<WSInboundMessage, { type: "session" }>["message"] & { requestId: string },
+  ): Promise<void> {
+    const { delivery } = connection.session;
+    await delivery.request(ws, request, async () => {
+      const reply: SessionOutboundMessage = {
+        type: "rpc_error",
+        payload: {
+          requestId: request.requestId,
+          requestType: request.type,
+          error: "Pairing and paired devices: do this on the computer that runs the daemon",
+        },
+      };
+      if (!delivery.reply(reply)) this.sendToClient(ws, { type: "session", message: reply });
+    });
+  }
+
   private async dispatchSessionMessage(
     ws: WebSocketLike,
     activeConnection: SessionConnection,
     message: Extract<WSInboundMessage, { type: "session" }>,
   ): Promise<void> {
+    const request = message.message;
+    if (
+      (request.type === "daemon.get_pairing_offer.request" ||
+        request.type === "daemon.list_paired_devices.request" ||
+        request.type === "daemon.revoke_paired_device.request") &&
+      !this.isLocalOwner(ws, activeConnection)
+    ) {
+      return this.refuseRemotePairingRequest(ws, activeConnection, request);
+    }
     const link =
       message.message.type === "hosts.link.open.request" || this.hostLinks.has(ws)
         ? this.hostLink(ws, activeConnection)
@@ -4373,6 +4444,21 @@ function toConnectionLogFields(identity: WebSocketConnectionIdentity): Record<st
     ...(identity.sessionId ? { sessionId: identity.sessionId } : {}),
     ...(identity.appVersion ? { appVersion: identity.appVersion } : {}),
   };
+}
+
+/** A plugin socket has its own client id, and nobody else may use such an id. */
+function isAllowedClientId(pluginId: string | undefined, clientId: string): boolean {
+  if (pluginId) return clientId === createPluginClientId(pluginId);
+  return !isPluginClientId(clientId);
+}
+
+function notePendingClient(
+  pending: PendingConnection,
+  clientId: string,
+  appVersion: string | undefined,
+): void {
+  pending.identity.clientId = clientId;
+  if (appVersion) pending.identity.appVersion = appVersion;
 }
 
 function resolveConnectionPeer(

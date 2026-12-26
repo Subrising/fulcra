@@ -1,7 +1,14 @@
 import path from "node:path";
 import { z } from "zod";
 import type { Logger } from "pino";
-import { readStore, withPairingLockRetry, writeStore } from "./file-store.js";
+import {
+  clearRemovalMark,
+  markRemoval,
+  readRemovalMarks,
+  readStore,
+  withPairingLockRetry,
+  writeStore,
+} from "./file-store.js";
 import {
   listPairedCredentials,
   revokePairedCredential,
@@ -33,6 +40,46 @@ const oldSchema = z.object({
 });
 
 const oldDevicesRefused = new Set<string>();
+/** Removed device ids, for each home. A removal counts from here, also before its write. */
+const removedDevices = new Map<string, Set<string>>();
+const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
+
+function removedSet(home: string): Set<string> {
+  const key = path.resolve(home);
+  let set = removedDevices.get(key);
+  if (!set) removedDevices.set(key, (set = new Set()));
+  return set;
+}
+
+export function isRemovedPrincipal(home: string, principalId: string | undefined): boolean {
+  if (!principalId?.startsWith("device:")) return false;
+  return removedSet(home).has(principalId.slice("device:".length));
+}
+
+function isStored(home: string, deviceId: string): boolean {
+  try {
+    return [...readOldDevices(home), ...listPairedCredentials(home)].some(
+      (device) => device.deviceId === deviceId,
+    );
+  } catch {
+    return true;
+  }
+}
+
+/** The first step of a removal: from now on the daemon refuses this device. */
+export function refusePairedDevice(home: string, deviceId: string): void {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(deviceId) || !isStored(home, deviceId)) return;
+  removedSet(home).add(deviceId);
+  markRemoval(home, deviceId);
+}
+
+function unsavedRemovals(home: string): string[] {
+  return readRemovalMarks(home).filter((deviceId) => isStored(home, deviceId));
+}
+
+function unsavedWarning(deviceIds: string[]): string {
+  return `The removal of ${deviceIds.join(", ")} is not saved. The daemon refuses these devices. Remove them again.`;
+}
 
 function readOldDevices(home: string) {
   return oldSchema.parse(readStore(home, OLD_DEVICES_FILE) ?? { v: 1, devices: [] }).devices;
@@ -42,8 +89,14 @@ function refusedWarning(count: number): string {
   return `${count} paired devices are refused; set fulcra.existingDevices to true in config.json or FULCRA_EXISTING_DEVICES=1, then restart.`;
 }
 
-/** Says at start when devices that 0.2.48 paired cannot connect because the setting is off. */
+/**
+ * At the start: refuses again what a removal could not save, and says when devices that 0.2.48 paired
+ * cannot connect because the setting is off.
+ */
 export function noteExistingDevicesSetting(home: string, enabled: boolean, logger: Logger): void {
+  const unsaved = unsavedRemovals(home);
+  for (const deviceId of unsaved) removedSet(home).add(deviceId);
+  if (unsaved.length > 0) logger.warn({ deviceIds: unsaved }, unsavedWarning(unsaved));
   const key = path.resolve(home);
   oldDevicesRefused.delete(key);
   if (enabled) return;
@@ -81,11 +134,41 @@ export function listPairedDevices(home: string, connected: (deviceId: string) =>
     ),
   ];
   const refused = old.length > 0 && oldDevicesRefused.has(path.resolve(home));
-  return { devices, ...(refused ? { warning: refusedWarning(old.length) } : {}) };
+  const unsaved = unsavedRemovals(home);
+  const warnings = [
+    ...(refused ? [refusedWarning(old.length)] : []),
+    ...(unsaved.length > 0 ? [unsavedWarning(unsaved)] : []),
+  ];
+  return { devices, ...(warnings.length > 0 ? { warning: warnings.join(" ") } : {}) };
 }
 
-/** Removes a device from the store that holds it. The caller closes its open connections. */
+/** Devices that paired in the last 7 days: a removed device can have paired a second one. */
+export function recentlyPairedDevices(home: string, now = Date.now()) {
+  return [...readOldDevices(home), ...listPairedCredentials(home)]
+    .filter((device) => Date.parse(device.createdAt) > now - RECENT_MS)
+    .map(({ deviceId, name, createdAt }) => ({ deviceId, name, createdAt }));
+}
+
+/**
+ * Removes a device from the store that holds it. The caller refuses it first and closes its open
+ * connections. A write that fails leaves the device refused.
+ */
 export async function revokePairedDevice(home: string, deviceId: string): Promise<void> {
+  refusePairedDevice(home, deviceId);
+  try {
+    await removeFromStore(home, deviceId);
+  } catch (error) {
+    if (!removedSet(home).has(deviceId)) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `The removal is not saved (${reason}). The daemon refuses the device. Remove it again.`,
+      { cause: error },
+    );
+  }
+  clearRemovalMark(home, deviceId);
+}
+
+async function removeFromStore(home: string, deviceId: string): Promise<void> {
   if (await revokePairedCredential(home, deviceId)) return;
   await withPairingLockRetry(home, () => {
     const stored = readStore(home, OLD_DEVICES_FILE) as {

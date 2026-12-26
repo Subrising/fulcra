@@ -6540,7 +6540,13 @@ export const DaemonListPairedDevicesResponseSchema = z.object({
 
 export const DaemonRevokePairedDeviceResponseSchema = z.object({
   type: z.literal("daemon.revoke_paired_device.response"),
-  payload: z.object({ requestId: z.string() }),
+  payload: z.object({
+    requestId: z.string(),
+    /** Devices that paired in the last 7 days. */
+    recent: z
+      .array(z.object({ deviceId: z.string(), name: z.string(), createdAt: z.string() }))
+      .optional(),
+  }),
 });
 
 export const DaemonGetPairingOfferResponseSchema = z.object({

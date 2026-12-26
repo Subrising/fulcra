@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { networkInterfaces } from "node:os";
 
 export interface ResolvedAddress {
   address: string;
@@ -185,6 +186,37 @@ async function resolveHostnameAddresses(
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, message: `Failed to resolve ${normalized}: ${message}` };
   }
+}
+
+function addressBytes(ip: string): Uint8Array | null {
+  const unbracketed = stripIpv6Brackets(ip.trim());
+  const ipv4 = parseIpv4Bytes(unbracketed);
+  if (!ipv4) return parseIpv6Bytes(unbracketed);
+  return new Uint8Array([...IPV4_MAPPED_IPV6_PREFIX, ...ipv4]);
+}
+
+/** Loopback, unspecified, or an address of one of the interfaces of this computer. */
+function isThisComputer(ip: string): boolean {
+  const bytes = addressBytes(ip);
+  if (!bytes) return true;
+  const key = bytes.join(".");
+  if (bytesMatchPrefix(bytes, IPV4_MAPPED_IPV6_PREFIX)) {
+    if (bytes[12] === 127 || bytes.subarray(12).every((byte) => byte === 0)) return true;
+  } else if (bytes.subarray(0, 15).every((byte) => byte === 0) && bytes[15] <= 1) {
+    return true;
+  }
+  return Object.values(networkInterfaces())
+    .flatMap((entries) => entries ?? [])
+    .some((entry) => addressBytes(entry.address)?.join(".") === key);
+}
+
+/** A tunnel to the daemon itself would arrive as a local owner. */
+export function isDaemonDestination(
+  addresses: ResolvedAddress[],
+  port: number,
+  daemonPorts: number[],
+): boolean {
+  return daemonPorts.includes(port) && addresses.some((entry) => isThisComputer(entry.address));
 }
 
 export async function resolveAndValidateTunnelDestination(

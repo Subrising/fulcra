@@ -12,6 +12,7 @@ const MAX_OPEN_OFFERS = 4;
 const MAX_ENDED_OFFERS = 200;
 const MAX_DEVICES = 32;
 const CLOCK_SLACK_MS = 60 * 1000;
+const MAX_FAILED_CLAIMS_PER_MINUTE = 10;
 
 const offerSchema = z.object({
   id: z.string(),
@@ -58,20 +59,33 @@ function save(home: string, store: Store): void {
   writeStore(home, PAIRED_CREDENTIALS_FILE, { ...store, offers: [...ended, ...open] });
 }
 
+/** Times of the failed claims of the last minute, for each home. Known devices are never counted. */
+const failedClaims = new Map<string, number[]>();
+
+function recentFailures(home: string, now: number): number[] {
+  const recent = (failedClaims.get(home) ?? []).filter((at) => at <= now && at > now - 60_000);
+  failedClaims.set(home, recent);
+  return recent;
+}
+
 /**
  * Ends offers that are past their time. An ended offer stays ended, so a clock that jumps back
  * cannot open it again; a clock that jumps back while an offer is open ends it.
  */
-function endExpired(offers: Offer[], now: number): boolean {
-  let changed = false;
+function endExpired(offers: Offer[], now: number) {
+  let ended = false;
+  let seen = false;
   for (const offer of offers) {
     if (offer.state !== "open") continue;
-    if (now >= offer.expiresAt || now < offer.seenAt - CLOCK_SLACK_MS) offer.state = "ended";
-    else if (now > offer.seenAt) offer.seenAt = now;
-    else continue;
-    changed = true;
+    if (now >= offer.expiresAt || now < offer.seenAt - CLOCK_SLACK_MS) {
+      offer.state = "ended";
+      ended = true;
+    } else if (now > offer.seenAt) {
+      offer.seenAt = now;
+      seen = true;
+    }
   }
-  return changed;
+  return { ended, seen };
 }
 
 export function mintPairingClaim(home: string, now = Date.now()) {
@@ -100,20 +114,81 @@ export function sweepPairingClaims(home: string, now = Date.now()): void {
   if (!load(home).offers.some((offer) => offer.state === "open")) return;
   withPairingLock(home, () => {
     const store = load(home);
-    if (endExpired(store.offers, now)) save(home, store);
+    const { ended, seen } = endExpired(store.offers, now);
+    if (ended || seen) save(home, store);
   });
 }
 
-function takeOffer(store: Store, claim: { id: string; secret: string }): boolean {
+interface Claim {
+  id: string;
+  secret: string;
+}
+interface CredentialInput {
+  credential: string;
+  claim?: Claim;
+  name: string;
+}
+
+const findDevice = (store: Store, credential: string) =>
+  store.devices.find((device) => matches(credential, device.credentialHash));
+
+/** The open offer that this claim names and proves. A wrong secret counts against that offer. */
+function openOffer(store: Store, claim: Claim): { offer?: Offer; wrong: boolean } {
   const offer = store.offers.find((entry) => entry.id === claim.id);
-  if (!offer || offer.state !== "open") return false;
-  if (!matches(claim.secret, offer.secretHash)) {
-    offer.wrong += 1;
-    if (offer.wrong >= MAX_WRONG_TRIES) offer.state = "ended";
-    return false;
+  if (!offer || offer.state !== "open") return { wrong: false };
+  if (matches(claim.secret, offer.secretHash)) return { offer, wrong: false };
+  offer.wrong += 1;
+  if (offer.wrong >= MAX_WRONG_TRIES) offer.state = "ended";
+  return { wrong: true };
+}
+
+/**
+ * Says if this device may go on to the password check: its credential is known, or its claim is open
+ * and correct. It does not use up the claim. A missing or wrong claim writes nothing, unless it is a
+ * wrong secret for an open link.
+ */
+export async function checkCredential(
+  home: string,
+  input: Pick<CredentialInput, "credential" | "claim">,
+  now = Date.now(),
+): Promise<boolean> {
+  const store = load(home);
+  if (findDevice(store, input.credential)) return true;
+  const claim = input.claim;
+  if (!claim) return false;
+  const failures = recentFailures(home, now);
+  if (failures.length >= MAX_FAILED_CLAIMS_PER_MINUTE) return false;
+  const named = store.offers.some((offer) => offer.id === claim.id && offer.state === "open");
+  const open =
+    named &&
+    store.devices.length < MAX_DEVICES &&
+    (await withPairingLockRetry(home, () => {
+      const current = load(home);
+      const { ended } = endExpired(current.offers, now);
+      const { offer, wrong } = openOffer(current, claim);
+      if (ended || wrong) save(home, current);
+      return offer !== undefined;
+    }));
+  if (!open) failures.push(now);
+  return open;
+}
+
+/** Writes "last seen" and uses up a link of a device that is already known. */
+function noteKnownDevice(home: string, input: CredentialInput, now: number): void {
+  try {
+    withPairingLock(home, () => {
+      const store = load(home);
+      const known = findDevice(store, input.credential);
+      if (!known) return;
+      endExpired(store.offers, now);
+      known.lastSeenAt = new Date(now).toISOString();
+      const offer = input.claim && openOffer(store, input.claim).offer;
+      if (offer) offer.state = "used";
+      save(home, store);
+    });
+  } catch {
+    // The device is known. A busy lock or a full disk must not lock the owner out.
   }
-  offer.state = "used";
-  return true;
 }
 
 /**
@@ -121,26 +196,26 @@ function takeOffer(store: Store, claim: { id: string; secret: string }): boolean
  * under one lock, so only one of two devices with the same link wins. A device that lost the answer
  * to its claim is already known and connects again with the same credential.
  */
-export function admitCredential(
+export async function admitCredential(
   home: string,
-  input: { credential: string; claim?: { id: string; secret: string }; name: string },
+  input: CredentialInput,
   now = Date.now(),
 ): Promise<{ deviceId: string } | null> {
+  const known = findDevice(load(home), input.credential);
+  if (known) {
+    noteKnownDevice(home, input, now);
+    return { deviceId: known.deviceId };
+  }
+  if (!(await checkCredential(home, input, now))) return null;
   return withPairingLockRetry(home, () => {
     const store = load(home);
-    const changed = endExpired(store.offers, now);
+    const winner = findDevice(store, input.credential);
+    if (winner) return { deviceId: winner.deviceId };
+    endExpired(store.offers, now);
+    const offer = input.claim && openOffer(store, input.claim).offer;
+    if (!offer || store.devices.length >= MAX_DEVICES) return null;
+    offer.state = "used";
     const seen = new Date(now).toISOString();
-    const known = store.devices.find((device) => matches(input.credential, device.credentialHash));
-    if (known) {
-      known.lastSeenAt = seen;
-      save(home, store);
-      return { deviceId: known.deviceId };
-    }
-    const full = store.devices.length >= MAX_DEVICES;
-    if (!input.claim || full || !takeOffer(store, input.claim)) {
-      if (changed || input.claim) save(home, store);
-      return null;
-    }
     const deviceId = `cred_${randomBytes(12).toString("base64url")}`;
     store.devices.push({
       deviceId,

@@ -132,6 +132,7 @@
                 "readFileSync",
                 "readdirSync",
                 "rmdirSync",
+                "statSync",
                 "unlinkSync",
                 "writeFileSync"
               ],

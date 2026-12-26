@@ -2557,6 +2557,11 @@ async function assemblePaseoDaemon({
               workspaceArchiveFactory,
               projectIconStore,
             );
+            wsServer.setDaemonPorts(() =>
+              [boundListenTarget, loopbackAgentEndpoint?.getTarget()].flatMap((target) =>
+                target?.type === "tcp" ? [target.port] : [],
+              ),
+            );
             pluginRuntime.bindPaseoSessionHost(wsServer);
             await pluginRuntime.start();
             // Scheduled runs open agents, so dispatch waits until plugins have started.
