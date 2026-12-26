@@ -21,6 +21,7 @@ import { resolveRunAccount } from "../account.js";
 import { readPromptFile } from "../../utils/prompt-file.js";
 import { resolveProviderAndModel } from "../../utils/provider-model.js";
 import { buildWorkspaceSource } from "../workspace/create.js";
+import { buildRunToolOptions } from "./mcp-options.js";
 
 export { resolveProviderAndModel } from "../../utils/provider-model.js";
 
@@ -82,6 +83,16 @@ export function addRunOptions(cmd: Command): Command {
       .option(
         "--env <key=value>",
         "Set environment variable(s) for the agent process (can be used multiple times)",
+        collectMultiple,
+        [],
+      )
+      .option(
+        "--mcp-config <file>",
+        "JSON file with MCP servers for this agent ({ mcpServers: { name: {...} } })",
+      )
+      .option(
+        "--preapprove <server.tool>",
+        "Run this MCP tool without a prompt (repeatable; the server must be in --mcp-config)",
         collectMultiple,
         [],
       )
@@ -149,6 +160,8 @@ export interface AgentRunOptions extends CommandOptions {
   env?: string[];
   account?: string;
   label?: string[];
+  mcpConfig?: string;
+  preapprove?: string[];
   waitTimeout?: string;
   outputSchema?: string;
 }
@@ -660,6 +673,11 @@ export async function runRunCommand(
       );
     }
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
+    // FU-107: the MCP servers and the tools that need no prompt go in the same create request.
+    const toolOptions = buildRunToolOptions({
+      mcpConfig: options.mcpConfig,
+      preapprove: options.preapprove,
+    });
 
     const callerAgentId = await resolveCallerAgentId(client);
     const workspace = await resolveRunWorkspace(client, options, cwd, callerAgentId);
@@ -685,6 +703,7 @@ export async function runRunCommand(
             images,
             env: requestEnv,
             labels: Object.keys(labels).length > 0 ? labels : undefined,
+            ...toolOptions,
           });
         } else {
           await client.sendMessage(structuredAgent.id, structuredPrompt);
@@ -755,6 +774,7 @@ export async function runRunCommand(
       images,
       env: requestEnv,
       labels: Object.keys(labels).length > 0 ? labels : undefined,
+      ...toolOptions,
     });
 
     // Default run behavior is foreground: wait for completion unless --no-wait is set.
