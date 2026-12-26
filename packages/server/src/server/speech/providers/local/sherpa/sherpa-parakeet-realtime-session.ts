@@ -65,8 +65,18 @@ export class SherpaParakeetRealtimeTranscriptionSession
       return;
     }
 
+    const segmentId = this.currentSegmentId;
+    const previousSegmentId = this.previousSegmentId;
+    const committedPcm16 = this.pcm16;
+    this.previousSegmentId = segmentId;
+    this.currentSegmentId = uuidv4();
+    this.lastPartialText = "";
+    this.pcm16 = Buffer.alloc(0);
+    this.emit("committed", { segmentId, previousSegmentId });
+
     void (async () => {
       try {
+<<<<<<< HEAD
         const finalText = decodeDictationFinal({
           engine: this.engine,
           detector: this.speechSpans,
@@ -76,12 +86,10 @@ export class SherpaParakeetRealtimeTranscriptionSession
         const previousSegmentId = this.previousSegmentId;
 
         this.emit("committed", { segmentId, previousSegmentId });
+=======
+        const finalText = await this.decodePcm16(committedPcm16);
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
         this.emit("transcript", { segmentId, transcript: finalText, isFinal: true });
-
-        this.previousSegmentId = segmentId;
-        this.currentSegmentId = uuidv4();
-        this.lastPartialText = "";
-        this.pcm16 = Buffer.alloc(0);
       } catch (err) {
         this.emit("error", err instanceof Error ? err : new Error(String(err)));
       }
@@ -120,12 +128,15 @@ export class SherpaParakeetRealtimeTranscriptionSession
 
     this.decoding = true;
     try {
-      const text = await this.decodeNow();
-      this.lastDecodeAt = Date.now();
+      const segmentId = this.currentSegmentId;
+      const text = await this.decodePcm16(this.pcm16);
+      if (!this.connected || this.currentSegmentId !== segmentId) {
+        return;
+      }
       if (text !== this.lastPartialText) {
         this.lastPartialText = text;
         this.emit("transcript", {
-          segmentId: this.currentSegmentId,
+          segmentId,
           transcript: text,
           isFinal: false,
         });
@@ -139,7 +150,41 @@ export class SherpaParakeetRealtimeTranscriptionSession
     }
   }
 
+<<<<<<< HEAD
   private async decodeNow(): Promise<string> {
     return decodeDictationPartial(this.engine, this.pcm16);
+=======
+  private async decodePcm16(pcm16: Buffer): Promise<string> {
+    if (pcm16.length === 0) {
+      return "";
+    }
+
+    const peak = pcm16lePeakAbs(pcm16);
+    const peakFloat = peak / 32768.0;
+    const targetPeak = 0.6;
+    const maxGain = 50;
+    const gain =
+      peakFloat > 0 && peakFloat < targetPeak ? Math.min(maxGain, targetPeak / peakFloat) : 1;
+
+    const stream = this.engine.createStream();
+    try {
+      const floatSamples = pcm16leToFloat32(pcm16, gain);
+      this.engine.acceptWaveform(stream, this.engine.sampleRate, floatSamples);
+      this.engine.recognizer.decode(stream);
+      const result = this.engine.recognizer.getResult(stream);
+      this.lastDecodeAt = Date.now();
+      return String(
+        (typeof result === "object" && result && "text" in result ? result.text : undefined) ??
+          result ??
+          "",
+      ).trim();
+    } finally {
+      try {
+        stream.free?.();
+      } catch {
+        // ignore
+      }
+    }
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
   }
 }

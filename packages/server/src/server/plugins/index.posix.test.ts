@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+<<<<<<< HEAD
 import { randomUUID } from "node:crypto";
 import {
   cp,
@@ -13,13 +14,14 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
+=======
+import { writeFile } from "node:fs/promises";
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import pino from "pino";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { DaemonConfigStore } from "../daemon-config-store.js";
-import { PluginService } from "./index.js";
+import { describe, expect, it } from "vitest";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
+<<<<<<< HEAD
 import { ManagedPluginSources } from "./managed-source.js";
 import {
   startNpmRegistry,
@@ -454,322 +456,36 @@ describe("PluginService", () => {
     expect(await service.listPlugins()).toMatchObject([
       expect.objectContaining({ id: "work-plugin", status: "failed", error: expect.any(String) }),
     ]);
+=======
+import { createPluginTestService } from "./test-fixtures/plugin-service-harness.js";
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 
+describe.skipIf(process.platform === "win32")("PluginService POSIX-only", () => {
+  // Inspects POSIX process table (`ps -axo ppid=,stat=,command=`) for zombie/lingering children.
+  it("reaps compiler children after starting and reloading a client-only directory plugin", async () => {
+    const directory = await createTempDir("paseo-plugin-reaping-");
+    const id = "client-only-reaping";
+    await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id }));
     await writeFile(
-      path.join(directory, "index.server.ts"),
-      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+      path.join(directory, "index.client.ts"),
+      "export default function contribute() {}",
     );
-    await expect(service.reloadPlugin("work-plugin")).resolves.toMatchObject({ status: "running" });
-    await service.stopAllPlugins();
-  }, 20_000);
-
-  it("lists manifest metadata for running and disabled plugins without hiding malformed entries", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const running = await createPlugin("running", "export default () => () => {};");
-    const disabled = await createPlugin("disabled", "export default () => () => {};");
-    const malformed = await createPlugin("malformed", "export default () => () => {};");
-    await writeFile(
-      path.join(running, "paseo-plugin.json"),
-      JSON.stringify({
-        id: "running",
-        description: "Runs checks",
-        name: "Checks",
-        icon: "icon.png",
-        media: ["screenshot.png", "https://example.com/demo.mp4"],
-      }),
+    const service = createPluginTestService(
+      directory,
+      { [id]: { source: "directory", path: directory } },
+      { builtinPlugins: new BuiltinPluginLoader(directory, []) },
     );
-    await writeFile(
-      path.join(disabled, "paseo-plugin.json"),
-      JSON.stringify({ id: "disabled", description: "Waits until enabled" }),
-    );
-    await writeFile(path.join(malformed, "paseo-plugin.json"), "{");
-    const service = createService(home, {
-      running: { source: "directory", path: running },
-      disabled: { source: "directory", path: disabled, enabled: false },
-      malformed: { source: "directory", path: malformed },
-    });
-
-    await service.start();
-
-    expect(
-      (await service.listPlugins()).map(({ id, description, name, icon, media }) => ({
-        id,
-        description,
-        name,
-        icon,
-        media,
-      })),
-    ).toEqual([
-      { id: "disabled", description: "Waits until enabled" },
-      { id: "malformed", description: undefined },
-      {
-        id: "running",
-        description: "Runs checks",
-        name: "Checks",
-        icon: "icon.png",
-        media: ["screenshot.png", "https://example.com/demo.mp4"],
-      },
-    ]);
-    await service.stopAllPlugins();
-  });
-
-  it("resolves a bare registry id even when a matching directory exists in the daemon cwd", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    const owner = path.join(process.cwd(), `registry-shadow-${randomUUID()}`);
-    await mkdir(owner);
-    roots.push(home, owner);
-    const source = `${path.basename(owner)}/example`;
-    const repository = await createPlugin("registry-example", "export default () => () => {};\n");
-    await mkdir(path.join(owner, "example"));
-    await cp(repository, path.join(owner, "example"), { recursive: true });
-    await runGitCommand(["init", "-b", "main"], { cwd: repository });
-    await runGitCommand(["add", "-A"], { cwd: repository });
-    await runGitCommand(
-      [
-        "-c",
-        "user.name=Paseo Tests",
-        "-c",
-        "user.email=paseo@example.test",
-        "commit",
-        "-m",
-        "fixture",
-      ],
-      { cwd: repository },
-    );
-    const { stdout } = await runGitCommand(["rev-parse", "HEAD"], { cwd: repository });
-    const requests: Array<string | undefined> = [];
-    const server = createServer((request, response) => {
-      requests.push(request.url);
-      response.setHeader("Content-Type", "application/json");
-      response.end(
-        JSON.stringify({
-          id: source,
-          name: "Example",
-          description: "Test",
-          categories: [],
-          author: { github: path.basename(owner) },
-          repository: { url: "https://github.com/fixture/example" },
-          artifact: {
-            kind: "git",
-            remote: pathToFileURL(repository).href,
-            commit: stdout.trim(),
-            pluginPath: ".",
-          },
-          media: [],
-          submittedAt: "2026-10-03",
-          reviewedAt: "2026-10-03",
-          updatedAt: "2026-10-03",
-          publishedAt: "2026-10-03",
-          readme: "# Test",
-        }),
-      );
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("Missing registry address");
-    const url = `http://127.0.0.1:${address.port}`;
-    const store = createStore(home);
-    await store.patch({ pluginsEnabled: false });
-    const service = bindTestSessionHost(
-      new PluginService(pino({ level: "silent" }), store, "0.4.0", {
-        managedSources: new ManagedPluginSources(home, { defaultUrl: url }),
-      }),
-    );
-    try {
-      await service.start();
-      await expect(service.installSource({ source })).resolves.toMatchObject({
-        id: "registry-example",
-        status: "disabled",
-        installation: {
-          identity: { kind: "git", registry: { url, id: source } },
-          currentRevision: stdout.trim(),
-        },
-      });
-      expect(requests).toEqual([`/plugins/${source}.json`]);
-      await expect(
-        service.installSource({ source: `./${source}`, id: "local-example" }),
-      ).resolves.toMatchObject({
-        installation: { identity: { kind: "directory", path: path.join(owner, "example") } },
-      });
-      expect(requests).toEqual([`/plugins/${source}.json`]);
-    } finally {
-      await service.stopAllPlugins();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  }, 30_000);
-
-  it("names a missing explicit directory instead of trying a managed source", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const directory = path.join(home, "missing");
-    const service = createService(home);
-    await expect(service.installSource({ source: directory })).rejects.toThrow(
-      `Plugin directory does not exist: ${directory}`,
-    );
-  });
-
-  it("installs an explicit directory and its selected plugin subdirectory", async () => {
-    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
-    roots.push(home);
-    const repository = await mkdtemp(path.join(tmpdir(), "owner-repository-"));
-    roots.push(repository);
-    const pluginDirectory = path.join(repository, "plugins", "review");
-    await mkdir(pluginDirectory, { recursive: true });
-    await writeFile(
-      path.join(pluginDirectory, "paseo-plugin.json"),
-      JSON.stringify({ id: "local-monorepo" }),
-    );
-    await writeFile(
-      path.join(pluginDirectory, "index.server.ts"),
-      "export default function contribute(plugin: unknown) { void plugin; return () => undefined; }",
-    );
-    const service = createService(home);
-    await service.start();
-
-    await expect(
-      service.installSource({ source: `${repository}:plugins/review` }),
-    ).resolves.toMatchObject({ id: "local-monorepo", path: pluginDirectory, status: "running" });
-    await service.stopAllPlugins();
-  }, 20_000);
-
-  it.each([true, false])(
-    "updates the shipped legacy Git layout with enabled=%s",
-    async (enabled) => {
-      const home = await mkdtemp(path.join(tmpdir(), "paseo-legacy-layout-"));
-      roots.push(home);
-      const repository = await mkdtemp(path.join(tmpdir(), "paseo-legacy-remote-"));
-      roots.push(repository);
-      const id = "legacy-review";
-      const pluginPath = "plugins/review";
-      await mkdir(path.join(repository, pluginPath), { recursive: true });
-      await writeFile(
-        path.join(repository, pluginPath, "paseo-plugin.json"),
-        JSON.stringify({ id, requirements: { paseo: ">=0.8.0" } }),
-      );
-      await writeFile(
-        path.join(repository, pluginPath, "index.server.ts"),
-        `import { defineSettings } from "@getpaseo/plugin";
-import { z } from "zod";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
-export default function contribute(server: PluginServerContext) {
-  server.registerSettings(defineSettings({ id: "preferences", scope: "host", version: 1, schema: z.object({ message: z.string().default("default") }) }));
-  return () => {};
-}`,
-      );
-      for (const args of [
-        ["init", "-b", "main"],
-        ["add", "."],
-        ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "initial"],
-        ["tag", "v1"],
-      ])
-        await runGitCommand(args, { cwd: repository });
-      const initial = (
-        await runGitCommand(["rev-parse", "HEAD"], { cwd: repository })
-      ).stdout.trim();
-      const remote = pathToFileURL(repository).href;
-      const legacyRoot = path.join(home, "plugins", id, `${initial.slice(0, 12)}-${randomUUID()}`);
-      const checkoutRoot = path.join(legacyRoot, "checkout");
-      const directory = path.join(checkoutRoot, pluginPath);
-      await mkdir(legacyRoot, { recursive: true });
-      await runGitCommand(["clone", remote, checkoutRoot], { cwd: home });
-      await runGitCommand(["checkout", "--detach", "v1"], { cwd: checkoutRoot });
-      await writeFile(
-        path.join(home, "plugins", "sources.json"),
-        JSON.stringify({
-          [id]: {
-            remote,
-            requestedRef: "v1",
-            trackingBranch: null,
-            commit: "f".repeat(40),
-            pluginPath,
-            checkoutRoot,
-          },
-        }),
-      );
-      const settingsDirectory = path.join(home, "plugin-settings");
-      await mkdir(path.join(settingsDirectory, id), { recursive: true });
-      const settingsFile = path.join(settingsDirectory, id, "preferences.json");
-      const savedSettings = JSON.stringify({ version: 1, values: { message: "keep my settings" } });
-      await writeFile(settingsFile, savedSettings);
-      const store = createStore(home, { [id]: { source: "directory", path: directory, enabled } });
-      const open = () =>
-        bindTestSessionHost(
-          new PluginService(pino({ level: "silent" }), store, "0.8.0", {
-            managedSources: new ManagedPluginSources(home),
-            settingsDirectory,
-          }),
-        );
-      let service = open();
-      try {
-        await service.start();
-        const expected = {
-          identity: { kind: "git", remote, pluginPath },
-          currentRevision: initial,
-        };
-        await rename(repository, `${repository}-offline`);
-        try {
-          expect(await new ManagedPluginSources(home).describe(id, directory)).toEqual(expected);
-          expect(await service.listPlugins()).toMatchObject([
-            { id, enabled, status: enabled ? "running" : "disabled", installation: expected },
-          ]);
-        } finally {
-          await rename(`${repository}-offline`, repository);
-        }
-        await service.stopAllPlugins();
-        service = open();
-        await service.start();
-        await runGitCommand(["checkout", "-b", "new-default"], { cwd: repository });
-        await writeFile(path.join(repository, pluginPath, "revision.txt"), "new default");
-        for (const args of [
-          ["add", "."],
-          ["-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-m", "update"],
-        ])
-          await runGitCommand(args, { cwd: repository });
-        const latest = (
-          await runGitCommand(["rev-parse", "HEAD"], { cwd: repository })
-        ).stdout.trim();
-        const [preview] = await service.previewUpdates({ pluginId: id });
-        expect(preview).toMatchObject({
-          outcome: "update",
-          current: expected,
-          target: { kind: "git", commit: latest },
-        });
-        const [updated] = await service.applyUpdates([preview!.proposal!]);
-        expect(updated).toMatchObject({
-          outcome: "updated",
-          plugin: {
-            id,
-            enabled,
-            status: enabled ? "running" : "disabled",
-            installation: { identity: expected.identity, currentRevision: latest },
-          },
-        });
-        await expect(stat(legacyRoot)).rejects.toMatchObject({ code: "ENOENT" });
-        expect(await readFile(settingsFile, "utf8")).toBe(savedSettings);
-        await service.disablePlugin(id);
-        await service.enablePlugin(id);
-        expect(await service.reloadPlugin(id)).toMatchObject({ status: "running" });
-        expect(await service.invokePluginRpc(id, "settings.preferences.read", {})).toMatchObject({
-          status: "ready",
-          values: { message: "keep my settings" },
-        });
-        await service.removePlugin(id);
-        await expect(stat(path.join(home, "plugins", id))).rejects.toMatchObject({
-          code: "ENOENT",
-        });
-        expect(await stat(repository)).toBeDefined();
-        const sources = new ManagedPluginSources(home);
-        // A record cannot confer ownership on another plugin's tree or a malformed version name.
-        sources.commit(id, { kind: "git", remote });
-        for (const outside of [
-          path.join(home, "plugins", "other", path.basename(legacyRoot), "checkout"),
-          path.join(home, "plugins", id, "f".repeat(36), "checkout"),
-          path.join(home, "plugins", id, `${initial.slice(0, 12)}-invalid`, "checkout"),
-        ])
-          await expect(sources.describe(id, outside)).rejects.toThrow(
-            "outside its managed installation",
+    const compilerChildren = () =>
+      execFileSync("ps", ["-axo", "ppid=,stat=,command="], { encoding: "utf8" })
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => {
+          const [parent, state, ...command] = line.split(/\s+/);
+          return (
+            parent === String(process.pid) &&
+            (state?.startsWith("Z") || /esbuild|compiler-worker/.test(command.join(" ")))
           );
+<<<<<<< HEAD
       } finally {
         await service.stopAllPlugins();
       }
@@ -1527,160 +1243,22 @@ export default function contribute() {
           id,
           status: "running",
           installation: { currentRevision: version },
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
         });
-      }
-      const [preview] = await service.previewUpdates({ pluginId: "exact" });
-      expect(preview).toMatchObject({
-        outcome: "update",
-        current: { currentRevision: "1.0.0" },
-        target: { version: "1.1.0" },
-      });
-      const before = (await service.listPlugins()).find((item) => item.id === "exact")!;
-      await service.disablePlugin("exact");
-      registry.setTag("paseo-fixture-plugin", "latest", "2.0.0");
-      const results = await service.applyUpdates([
-        { ...preview!.proposal!, id: "missing-plugin" },
-        preview!.proposal!,
-      ]);
-      expect(results).toMatchObject([
-        { outcome: "error" },
-        {
-          outcome: "updated",
-          plugin: { enabled: false, installation: { currentRevision: "1.1.0" } },
-        },
-      ]);
-      expect(results[1]?.plugin?.installation?.identity).toEqual(before.installation?.identity);
-      registry.setTag("paseo-fixture-plugin", "latest", "1.1.0");
-      expect(await service.applyUpdates([preview!.proposal!])).toMatchObject([
-        { outcome: "error", error: expect.stringContaining("changed since review") },
-      ]);
-      await service.enablePlugin("exact");
-      const [future] = await service.previewUpdates({
-        pluginId: "exact",
-        target: { kind: "npm", version: "future" },
-      });
-      expect(await service.applyUpdates([future!.proposal!])).toMatchObject([
-        { outcome: "updated", plugin: { installation: { currentRevision: "2.0.0" } } },
-      ]);
-      const [newer] = await service.previewUpdates({ pluginId: "exact" });
-      expect(newer).toMatchObject({
-        outcome: "installed-newer",
-        current: { currentRevision: "2.0.0" },
-        target: { version: "1.1.0" },
-      });
-      expect(newer?.proposal).toBeUndefined();
-      const [downgrade] = await service.previewUpdates({
-        pluginId: "exact",
-        target: { kind: "npm", version: "1.0.0" },
-      });
-      const wrongArtifact = {
-        ...downgrade!.proposal!,
-        target: { ...downgrade!.proposal!.target, integrity: "sha512-invalid" },
-      };
-      expect(await service.applyUpdates([wrongArtifact])).toMatchObject([{ outcome: "error" }]);
-      expect(await service.applyUpdates([downgrade!.proposal!])).toMatchObject([
-        { outcome: "updated", plugin: { installation: { currentRevision: "1.0.0" } } },
-      ]);
-      expect((await service.previewUpdates({ pluginId: "exact" }))[0]?.outcome).toBe("update");
-      await expect(service.updateSources("exact")).rejects.toThrow("Update the client");
-      const prepared = await service.installSource({
-        source: "npm:paseo-prepared-plugin@1.0.0:nested",
-      });
-      expect(prepared).toMatchObject({ id: "prepared", status: "running" });
-      expect(await readFile(path.join(prepared.path, "server/generated.js"), "utf8")).toBe(
-        "export default 42;",
-      );
-      expect(prepared.installation).toMatchObject({ identity: { pluginPath: "nested" } });
-      await service.removePlugin("prepared");
-      expect(registry.requests).not.toContain("/@getpaseo/plugin");
-      await expect(service.installSource({ source: "npm:missing-plugin" })).rejects.toThrow();
-      await expect(
-        service.installSource({ source: "npm:paseo-fixture-plugin", ref: "main" }),
-      ).rejects.toThrow("--ref is only valid for Git");
-      await expect(service.installSource({ source: "npm:paseo-fixture-plugin" })).rejects.toThrow(
-        "already configured",
-      );
-      expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-      for (const name of [
-        "bad-manifest",
-        "bad-build",
-        "bad-requirements",
-        "bad-code",
-        "bad-activation",
-      ]) {
-        await expect(service.installSource({ source: `npm:${name}`, id: name })).rejects.toThrow();
-        expect((await service.listPlugins()).map((plugin) => plugin.id)).toEqual([
-          "exact",
-          "npm-review",
-          "scoped",
-          "tag",
-        ]);
-        expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-      }
-      await service.disablePlugin("scoped");
-      await service.stopAllPlugins();
-      const recordsPath = path.join(home, "plugins", "sources.json");
-      const oldRecords = JSON.parse(await readFile(recordsPath, "utf8"));
-      Object.assign(oldRecords["npm-review"], {
-        requestedSpec: "0.0.1",
-        version: "0.0.1",
-        packageName: "obsolete",
-        installRoot: "/obsolete",
-        integrity: "obsolete",
-      });
-      await writeFile(recordsPath, JSON.stringify(oldRecords));
-      process.env.PATH = path.join(home, "no-executables");
-      service = open();
+    try {
       await service.start();
-      expect(await service.listPlugins()).toMatchObject(
-        expect.arrayContaining([
-          expect.objectContaining({
-            id: "npm-review",
-            status: "running",
-            installation: installed.installation,
-          }),
-          expect.objectContaining({ id: "scoped", enabled: false, status: "disabled" }),
-        ]),
-      );
-      expect(await service.reloadPlugin("npm-review")).toMatchObject({
-        status: "running",
-        installation: installed.installation,
-      });
-      await expect(
-        service.installSource({ source: "npm:paseo-fixture-plugin", id: "missing-npm" }),
-      ).rejects.toThrow("npm is required on the daemon host");
-      expect(await readdir(path.join(home, "plugins", ".staging"))).toEqual([]);
-      const packagePath = path.join(installed.path, "package.json");
-      const packageJson = await readFile(packagePath, "utf8");
-      await writeFile(
-        packagePath,
-        JSON.stringify({ ...JSON.parse(packageJson), version: "99.0.0" }),
-      );
-      const corrupt = (await service.listPlugins()).find((plugin) => plugin.id === "npm-review")!;
-      expect(corrupt.status).toBe("running");
-      expect(corrupt.installation).toEqual({ identity: installed.installation!.identity });
-      expect((await service.previewUpdates({ pluginId: "npm-review" }))[0]).toMatchObject({
-        outcome: "error",
-        error: expect.stringContaining("Installed revision is unavailable"),
-      });
-      expect(await service.reloadPlugin("npm-review")).toMatchObject({ status: "running" });
-      await writeFile(packagePath, packageJson);
-      await service.removePlugin("npm-review");
-      await expect(stat(installRoot)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(
-        JSON.parse(await readFile(path.join(home, "plugins", "sources.json"), "utf8"))[
-          "npm-review"
-        ],
-      ).toBeUndefined();
+      expect(service.catalog()[0]?.id).toBe(id);
+      await expect.poll(compilerChildren, { timeout: 5_000 }).toEqual([]);
+      await service.reloadPlugin(id);
+      expect(service.catalog()[0]?.id).toBe(id);
+      await expect.poll(compilerChildren, { timeout: 5_000 }).toEqual([]);
     } finally {
-      process.env.PATH = previousPath;
-      if (previousConfig === undefined) delete process.env.npm_config_userconfig;
-      else process.env.npm_config_userconfig = previousConfig;
       await service.stopAllPlugins();
-      await registry.close();
     }
-  }, 120_000);
+  }, 20_000);
 });
+<<<<<<< HEAD
 
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {
   const [preview] = await service.previewUpdates({ pluginId });
@@ -1717,3 +1295,5 @@ it("only the verified embedding-host path enables a trusted claimed bundle", asy
     trusted.close();
   }
 });
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.2

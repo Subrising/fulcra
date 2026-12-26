@@ -1,4 +1,5 @@
 import type { ForgeSearchKind } from "@getpaseo/protocol/messages";
+import type { ChangeRequestSource } from "./change-request-source.js";
 
 export type ForgeSearchRequestKind = ForgeSearchKind | "github-issue" | "github-pr" | "pr";
 
@@ -131,10 +132,14 @@ export interface CurrentPullRequestStatus {
   state: string;
   baseRefName: string;
   headRefName: string;
+<<<<<<< HEAD
   /** 40-hex commit of the base branch tip, when the forge reports it (CONTRACTS v1.16). */
   baseRefOid?: string;
   /** 40-hex commit of the PR head, when the forge reports it. */
   headRefOid?: string;
+=======
+  headSha?: string;
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
   isMerged: boolean;
   isDraft?: boolean;
   mergeable: PullRequestMergeable;
@@ -238,10 +243,14 @@ export type ForgeReadOptions =
   | {
       force?: false;
       reason?: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     }
   | {
       force: true;
       reason: string;
+      /** Origin remote URL already resolved by WorkspaceGitService, avoiding redundant `git config` spawns. */
+      remoteUrl?: string | null;
     };
 
 export type ListPullRequestsOptions = {
@@ -442,6 +451,53 @@ export interface CreatePullRequestOptions {
   body?: string;
 }
 
+export interface CurrentPullRequestLookup {
+  cwd: string;
+  headRef: string;
+  headSha?: string;
+  headRepositoryOwner?: string;
+  /** Repository remote already resolved by workspace status polling. */
+  pollRemoteUrl?: string;
+  /** Local branch name when it differs from the PR source ref. */
+  currentBranch?: string;
+}
+
+export function isOnDefaultBranch(
+  lookup: Pick<CurrentPullRequestLookup, "currentBranch" | "headRef">,
+  defaultBranch: string | null | undefined,
+): boolean {
+  return (lookup.currentBranch ?? lookup.headRef) === defaultBranch;
+}
+
+/**
+ * Resolves the caller-supplied origin remote URL across `ForgeReadOptions.remoteUrl`
+ * and `CurrentPullRequestLookup.pollRemoteUrl`, preferring `remoteUrl` whenever set.
+ */
+export function resolveForgeRemoteUrl(
+  options: Pick<ForgeReadOptions, "remoteUrl"> &
+    Partial<Pick<CurrentPullRequestLookup, "pollRemoteUrl">>,
+): string | null | undefined {
+  if (options.remoteUrl !== undefined) {
+    return options.remoteUrl;
+  }
+  return options.pollRemoteUrl;
+}
+
+/**
+ * Returns the caller-supplied origin remote URL when present (including explicit
+ * `null`), or loads it via `loadRemoteUrl` when omitted.
+ */
+export async function resolveForgeRemoteUrlOrLoad(input: {
+  cwd: string;
+  remoteUrl: string | null | undefined;
+  loadRemoteUrl: (cwd: string) => Promise<string | null>;
+}): Promise<string | null> {
+  if (input.remoteUrl !== undefined) {
+    return input.remoteUrl;
+  }
+  return input.loadRemoteUrl(input.cwd);
+}
+
 export interface ForgeService {
   listPullRequests(options: ListPullRequestsOptions): Promise<PullRequestSummary[]>;
   listIssues(options: ListIssuesOptions): Promise<IssueSummary[]>;
@@ -473,13 +529,15 @@ export interface ForgeService {
    * Others reject a cross-repo checkout that carries no refs.
    */
   supportsCrossRepoCheckoutWithoutRefs?: boolean;
+  /**
+   * Repository path that owns the issue and change-request numbers of the
+   * checkout's origin repository when that is a different repository, such as a
+   * fork's parent. Null when the origin owns its numbers. Adapters whose forge
+   * has no fork model omit it.
+   */
+  getReferenceRepository?(options: { cwd: string } & ForgeReadOptions): Promise<string | null>;
   getCurrentPullRequestStatus(
-    options: {
-      cwd: string;
-      headRef: string;
-      headSha?: string;
-      headRepositoryOwner?: string;
-    } & ForgeReadOptions,
+    options: CurrentPullRequestLookup & ForgeReadOptions,
   ): Promise<CurrentPullRequestStatus | null>;
   getPullRequestTimeline(options: GetPullRequestTimelineOptions): Promise<PullRequestTimeline>;
   getCheckDetails(options: GetCheckDetailsOptions): Promise<CheckDetails>;
@@ -515,14 +573,14 @@ export interface ForgeService {
    * cannot change the outcome and is pure overhead.
    */
   authProbeCanThrow?: boolean;
-  retainCurrentPullRequestStatusPoll?(options: {
-    cwd: string;
-    headRef: string;
-    headSha?: string;
-    headRepositoryOwner?: string;
-    onStatus?: (status: CurrentPullRequestStatus | null) => void;
-    onError?: (error: unknown) => void;
-  }): { unsubscribe: () => void };
+  retainCurrentPullRequestStatusPoll?(
+    options: CurrentPullRequestLookup & {
+      onStatus?: (status: CurrentPullRequestStatus | null) => void;
+      onError?: (error: unknown) => void;
+    },
+  ): { unsubscribe: () => void };
+  /** Exact-URL change request observation adapter for watches, when supported by the forge. */
+  changeRequests?: ChangeRequestSource;
   invalidate(options: { cwd: string }): void;
   dispose?(): void;
 }

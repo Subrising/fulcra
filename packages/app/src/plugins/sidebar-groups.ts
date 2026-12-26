@@ -1,5 +1,5 @@
 import {
-  getPreferredPluginContributionHost,
+  getPluginContributionHosts,
   legacySidebarItemHostKey,
   pluginScreensHostKey,
 } from "./contribution-host";
@@ -32,17 +32,33 @@ interface PluginSidebarGroupBase {
   title: string;
 }
 
+export type PluginSidebarItemGroup = PluginSidebarGroupBase & {
+  kind: "item";
+  targets: PluginSidebarTarget[];
+};
+
 /**
  * One sidebar item, coalesced across every host that contributes it. A `legacy` group is an
  * `addSidebarItem` row: the app draws it with its registered icon and it opens its sidebar route.
  */
 export type PluginSidebarGroup =
-  | (PluginSidebarGroupBase & { kind: "item"; targets: PluginSidebarTarget[] })
+  | PluginSidebarItemGroup
   | (PluginSidebarGroupBase & {
       kind: "legacy";
       icon: PluginIcon;
       targets: PluginLegacySidebarTarget[];
     });
+
+/**
+ * A footer plugin sidebar item scoped to the single host selected for this arrangement. Carrying
+ * the selected target and presentation on its own type guarantees layout, overflow, and rendering
+ * read the exact same installation.
+ */
+export type PluginFooterSidebarGroup = PluginSidebarGroupBase & {
+  kind: "footer";
+  target: PluginSidebarTarget;
+  presentation: "row" | "icon";
+};
 
 function groupKey(pluginId: string, section: PluginSidebarSection, itemId: string) {
   return section === "header"
@@ -50,6 +66,14 @@ function groupKey(pluginId: string, section: PluginSidebarSection, itemId: strin
     : `${pluginId}/sidebar-${section}/${itemId}`;
 }
 
+export function groupPluginSidebarItems(
+  plugins: InstalledPlugin[],
+  section: "footer",
+): PluginSidebarItemGroup[];
+export function groupPluginSidebarItems(
+  plugins: InstalledPlugin[],
+  section: PluginSidebarSection,
+): PluginSidebarGroup[];
 export function groupPluginSidebarItems(
   plugins: InstalledPlugin[],
   section: PluginSidebarSection,
@@ -100,8 +124,9 @@ export function groupPluginSidebarItems(
 export function selectPluginSidebarTarget<Group extends PluginSidebarGroup>(
   group: Group,
   currentHostId: string | null,
+  preferredHosts = getPluginContributionHosts(),
 ): Group["targets"][number] {
-  const rememberedHostId = getPreferredPluginContributionHost(
+  const rememberedHostId = preferredHosts.get(
     group.kind === "legacy" ? group.key : pluginScreensHostKey(group.pluginId),
   );
   const targets: Group["targets"] = group.targets;
@@ -112,6 +137,7 @@ export function selectPluginSidebarTarget<Group extends PluginSidebarGroup>(
   );
 }
 
+<<<<<<< HEAD
 // FULCRA(plugin-host): an untrusted host's plugin keeps a visible header row that opens the
 // host-owned explanation; its code is never evaluated.
 export type PluginCompanySidebarGroup = Extract<PluginSidebarGroup, { kind: "legacy" }>;
@@ -147,4 +173,26 @@ export function groupPluginSidebarContributions(
     }
   }
   return [...groups.values()];
+=======
+/** Footer placement and rendering must use the same installation for this arrangement. */
+export function scopePluginSidebarFooterGroup(
+  group: PluginSidebarItemGroup,
+  currentHostId: string | null,
+  preferredHosts = getPluginContributionHosts(),
+): PluginFooterSidebarGroup {
+  const target = selectPluginSidebarTarget(group, currentHostId, preferredHosts);
+  return {
+    kind: "footer",
+    key: group.key,
+    pluginId: group.pluginId,
+    contributionId: group.contributionId,
+    title: target.plugin.i18n.resolve(target.item.title, target.plugin.locale),
+    target,
+    presentation: target.item.presentation === "icon" ? "icon" : "row",
+  };
+}
+
+export function isPluginSidebarFooterIcon(group: PluginFooterSidebarGroup): boolean {
+  return group.presentation === "icon";
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 }

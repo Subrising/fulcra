@@ -1,67 +1,31 @@
-import { resolveChangesPresentation } from "./changes/presentation";
-import { useCallback, useMemo, type ReactNode } from "react";
-import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { FileDiff, GitCommitHorizontal } from "lucide-react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import invariant from "tiny-invariant";
-import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useIsCompactFormFactor } from "@/constants/layout";
-import { PaneContentToolbar } from "@/components/ui/pane-content-toolbar";
-import { isWeb, isNative } from "@/constants/platform";
-import { DiffDocument } from "@/git/diff-document";
-import { ChangesSurface, DiffLayoutToggle, resolveDiffLayout } from "@/git/diff-pane";
-import { useCommitDiffFiles } from "@/git/use-diff-files";
-import { useChangesPreferences } from "@/hooks/use-changes-preferences";
-import { useAppSettings } from "@/hooks/use-settings";
-import { usePaneContext } from "@/panels/pane-context";
+import FileDiff from "lucide-react-native/icons/file-diff";
+import GitCommitHorizontal from "lucide-react-native/icons/git-commit-horizontal";
+import { withUnistyles } from "react-native-unistyles";
+import { createLazyPanel } from "@/panels/lazy-panel";
+import { PanelLoading } from "@/panels/panel-loading";
 import { definePanel, type PanelDescriptor, type PanelPresentation } from "@/panels/panel-registry";
-import { useAddFileToChat } from "@/panels/use-add-file-to-chat";
-import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
+import { commitDiffTabLabel } from "@/panels/tab-labels";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+<<<<<<< HEAD
 import { defaultChangesState, changesStateSchema } from "@/panels/changes/state";
 import { usePanelState } from "@/panels/use-panel-state";
 import { ArchitectureEntry } from "./architecture-entry";
 import { RenderProfile } from "@/utils/render-profiler";
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 
 const ThemedFileDiff = withUnistyles(FileDiff);
 const ThemedGitCommitHorizontal = withUnistyles(GitCommitHorizontal);
 
-function useDiffPanelPreferences() {
-  const { settings } = useAppSettings();
-  const { preferences, updatePreferences } = useChangesPreferences();
-  const isCompact = useIsCompactFormFactor();
-  const canUseSplitLayout = isWeb && !isCompact;
-  const effectiveLayout = resolveDiffLayout(preferences.layout, canUseSplitLayout);
-  const displayPreferences = useMemo(
-    () => ({
-      layout: effectiveLayout,
-      wrapLines: preferences.wrapLines,
-      codeFontSize: settings.codeFontSize,
-      monoFontFamily: settings.monoFontFamily,
-    }),
-    [effectiveLayout, preferences.wrapLines, settings.codeFontSize, settings.monoFontFamily],
-  );
-  const toggleLayout = useCallback(() => {
-    void updatePreferences({ layout: preferences.layout === "unified" ? "split" : "unified" });
-  }, [preferences.layout, updatePreferences]);
-  const toggleWrapLines = useCallback(() => {
-    void updatePreferences({ wrapLines: !preferences.wrapLines });
-  }, [preferences.wrapLines, updatePreferences]);
-  const toggleHideWhitespace = useCallback(() => {
-    void updatePreferences({ hideWhitespace: !preferences.hideWhitespace });
-  }, [preferences.hideWhitespace, updatePreferences]);
-  return {
-    preferences,
-    isCompact,
-    canUseSplitLayout,
-    displayPreferences,
-    toggleLayout,
-    toggleWrapLines,
-    toggleHideWhitespace,
-  };
-}
+// Diff panels pull in DiffDocument, ChangesSurface, and diff review models, so load their
+// implementation on first render rather than shipping them in the entry bundle.
+const ChangesPanel = createLazyPanel(
+  async () => (await import("./diff-panel-content")).ChangesPanel,
+  <PanelLoading testID="changes-panel-loading" />,
+);
 
+<<<<<<< HEAD
 function PanelState({
   message,
   tone = "muted",
@@ -210,6 +174,12 @@ function CommitDiffPanel() {
     </View>
   );
 }
+=======
+const CommitDiffPanel = createLazyPanel(
+  async () => (await import("./diff-panel-content")).CommitDiffPanel,
+  <PanelLoading testID="commit-diff-panel-loading" />,
+);
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 
 const workingDiffPresentation = {
   label: (t) => t("panels.diff.diffLabel"),
@@ -230,7 +200,7 @@ function useCommitDiffPanelDescriptor(
 ): PanelDescriptor {
   const { t } = useTranslation();
   return {
-    label: target.sha.slice(0, 7),
+    label: commitDiffTabLabel(target.sha),
     subtitle: t("panels.diff.commitSubtitle"),
     tooltip: target.sha,
     titleState: "ready",
@@ -253,44 +223,3 @@ export const commitDiffPanelRegistration = definePanel("commit_diff", {
   component: CommitDiffPanel,
   useDescriptor: useCommitDiffPanelDescriptor,
 });
-
-const styles = StyleSheet.create((theme) => ({
-  container: {
-    flex: 1,
-    minHeight: 0,
-  },
-  toolbar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-    paddingRight: theme.spacing[2],
-  },
-  toolbarActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: theme.spacing[1],
-  },
-  body: {
-    flex: 1,
-    minHeight: 0,
-  },
-  centerState: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: theme.spacing[6],
-    paddingTop: theme.spacing[16],
-  },
-  mutedText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.foregroundMuted,
-    textAlign: "center",
-  },
-  errorText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.destructive,
-    textAlign: "center",
-  },
-}));

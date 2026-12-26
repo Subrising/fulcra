@@ -1,121 +1,168 @@
 ---
+<<<<<<< HEAD
 title: CLI reference
 description: "Fulcra CLI reference: manage projects, workspaces, agents, plugins, scripts, schedules, daemons, and permissions from your terminal."
 nav: CLI reference
 order: 35
 category: Orchestration
+=======
+title: The CLI
+description: Target daemons, workspaces, and agents from the terminal, format machine-readable output, and script multi-agent workflows with the Paseo CLI.
+nav: The CLI
+order: 30
+category: Automate
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 ---
 
-# CLI reference
+# The CLI
 
+<<<<<<< HEAD
 The Fulcra CLI lets you manage agents from your terminal. It's the same interface exposed by the daemon's API, so anything you can do in the app you can do from the command line.
 
 > **Agent orchestration:** You can tell coding agents to use the Fulcra CLI to spawn and manage other agents. Fulcra recognizes the calling agent, so CLI-created workers get the same workspace and parent defaults as MCP-created workers.
 
 ## Quick reference
+=======
+`paseo` is the command-line interface to a Paseo daemon. Use it to run and monitor agents from a terminal, write shell scripts, and let coding agents orchestrate other agents.
+
+Running `paseo` with no arguments starts onboarding (`paseo onboard`). Passing an existing directory path such as `paseo .` or `paseo ~/dev/my-app` opens that directory in Paseo Desktop. Run `paseo --help` or `paseo <command> --help` for inline usage, or use the [CLI commands reference](/docs/reference/cli) for every command and flag.
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
 
 ```bash
-paseo run "fix the tests"            # Start an agent
-paseo ls                             # List running agents
-paseo attach <id>                    # Stream agent output
-paseo send <id> "also fix linting"   # Send follow-up task
-paseo logs <id>                      # View agent timeline
-paseo stop <id>                      # Stop an agent
-paseo usage                          # Show account quotas and balances
+paseo ls                                        # List active agents
+paseo run --provider codex "fix the flaky test" # Start an agent and wait for it
+paseo logs <agent-id> --tail 20                 # Read curated timeline output
+paseo status                                    # Check local daemon status
 ```
 
-## Account usage
+## Context and targets
 
-Show account quotas and balances from the host's usage sources:
+Every daemon-connected command resolves a target daemon, a workspace when needed, and any resource identifiers you pass on the command line.
+
+### Selecting a daemon
+
+Pass the [global options](/docs/reference/cli#global-options) `--home <path>` or `--host <target>` before or after the command name to choose which daemon runs the command. When you omit both flags, the CLI checks `PASEO_HOME` and `PASEO_HOST`, then falls back to `~/.paseo`.
+
+| Selectors                                   | Daemon targeted                                             |
+| ------------------------------------------- | ----------------------------------------------------------- |
+| `--home <path>`                             | Local daemon home, overriding `PASEO_HOME` and `PASEO_HOST` |
+| `--host <target>`                           | Explicit endpoint, overriding `PASEO_HOME` and `PASEO_HOST` |
+| Both flags or conflicting duplicate flags   | Fails with `TARGET_AMBIGUOUS`                               |
+| Only `PASEO_HOME` or only `PASEO_HOST`      | The configured local home or endpoint                       |
+| Both `PASEO_HOME` and `PASEO_HOST`, no flag | Fails with `TARGET_AMBIGUOUS`                               |
+| Neither flag nor environment variable       | Default local home, `~/.paseo`                              |
+
+Local-only commands (`onboard`, `start`, `daemon run`, `daemon config`, and `daemon set-password`) reject `--host` and ignore `PASEO_HOST`.
+
+The `--host` option and `PASEO_HOST` accept any standard Paseo daemon endpoint:
+
+| Endpoint format             | Example                                      |
+| --------------------------- | -------------------------------------------- |
+| `host:port`                 | `devbox:6767` or `100.64.0.12:6767`          |
+| `ws://` or `wss://`         | `wss://paseo.example.com/ws`                 |
+| Unix socket or Windows pipe | `/run/paseo/daemon.sock` or `\\.\pipe\paseo` |
+| `ssh://`                    | `ssh://deploy@build-box?daemonPort=6767`     |
+| Relay pairing offer URL     | `https://app.paseo.sh/#offer=...`            |
+
+Relay pairing connections allow up to 90 seconds for the initial handshake. If the target daemon requires authentication under its [access and permissions](/docs/server/access-and-permissions) configuration, set `PASEO_PASSWORD` in your environment or add `?password=...` to an `ssh://` URI. Local commands targeting `--home` connect over the user-private owner IPC socket and do not require `PASEO_PASSWORD`.
+
+### Workspace placement
+
+When you run `paseo run`, the CLI picks the target workspace in this order:
+
+1. `--new-workspace local|worktree` creates a separate local or worktree-backed workspace for the run, overriding `PASEO_AGENT_ID` and `PASEO_WORKSPACE_ID` (cannot be combined with `--workspace`).
+2. `--workspace <id>` selects an existing workspace explicitly.
+3. `PASEO_AGENT_ID`, validated against the target daemon: when an agent running inside Paseo invokes `paseo run` against its own daemon without `--new-workspace` or `--workspace`, the new agent starts as its subagent in the caller's workspace. Passing `--workspace <id>` or `--new-workspace` places that subagent in the requested workspace while keeping its parent link. If the command targets a different daemon via `--host` or `--home`, `PASEO_AGENT_ID` does not match on that daemon and is ignored.
+4. `PASEO_WORKSPACE_ID`, set inside workspace terminals and agent sessions to the current workspace ID.
+5. Otherwise, `paseo run` creates a new local workspace for `--cwd` (or the current directory).
+
+Workspace-scoped commands such as `paseo script` and `paseo terminal` accept `--workspace <id>` to disambiguate directories that hold multiple workspaces. `paseo workspace setup`, `rename`, and `archive` take the workspace ID as a positional argument.
+
+### Resolving IDs
+
+Identifier matching depends on the resource type:
+
+- **Agents**: match a full UUID, an unambiguous case-insensitive ID prefix, or an exact or partial agent title. Ambiguous prefixes or titles fail without making changes.
+- **Terminals**: match an exact terminal ID, an unambiguous case-insensitive ID prefix, or an exact or partial terminal name.
+- **Connected hosts (`paseo host`)**: require the exact `registrationId` (such as `hst_...`), never the host label.
+- **Workspaces, projects, schedules, and usage reports**: require the exact ID returned by their `ls` or `create` commands.
+
+Titles and labels can change or collide, so scripts should capture and pass full IDs.
+
+## Machine-readable output and scripting
+
+Most commands print human-readable tables by default. Use the global output flags to produce stable data for shell scripts and pipelines:
+
+| Flag                               | Behavior                                  |
+| ---------------------------------- | ----------------------------------------- |
+| `-o, --format <table\|json\|yaml>` | Select output format (`table` by default) |
+| `--json`                           | Alias for `--format json`                 |
+| `-q, --quiet`                      | Print minimal output (resource IDs only)  |
+| `--no-headers`                     | Omit header rows from table output        |
+| `--no-color`                       | Disable ANSI color codes                  |
+
+To enforce structured output from an agent run, pass `--output-schema` to `paseo run` with either a JSON Schema file path or an inline JSON Schema object. The command prints only the validated JSON payload to stdout and cannot be combined with `--no-wait`.
+
+Capture an agent ID, wait for completion, verify that it reached `idle`, and inspect the result:
 
 ```bash
-paseo usage
-paseo usage ls --refresh
-paseo usage ls --agent <agent-id>
-paseo usage inspect <report-id>
-paseo usage inspect <report-id> --refresh
+agent_id=$(paseo run --provider codex --no-wait -q --title api-tests "run the API test suite and fix failures")
+status=$(paseo wait "$agent_id" --json | jq -r '.status')
+if [ "$status" = "idle" ]; then
+  paseo logs "$agent_id" --tail 10
+else
+  echo "Agent stopped with status: $status" >&2
+  exit 1
+fi
 ```
 
-`paseo usage` is equivalent to `paseo usage ls`. The summary groups windows and balances by account, with report IDs, source and account labels, status, and fetch timestamps. Missing values appear as `-`; unavailable and failed reports include their reasons.
-
-Copy the full report ID from the list into `inspect` to see reset times, balances and units, plan details, supplied forecasts, and login failures with recovery instructions. Report IDs require exact matches.
-
-`--agent` selects the account quota associated with an agent. It does not measure that agent's token consumption or cost. Use the full agent ID, and do not combine `--agent` with `inspect`.
-
-Queries use the host's five-minute cache when available. Add `--refresh` to bypass it. Use `--host` or `--home` to [select a daemon](#select-one-daemon). Hosts without usage-source support return an update message.
-
-### Usage in scripts
+Stream live timeline entries as newline-delimited JSON (NDJSON):
 
 ```bash
-paseo usage ls --json
-paseo usage inspect <report-id> --json
-paseo usage ls --quiet
+paseo attach "$agent_id" --json | jq -r '.type'
+paseo logs "$agent_id" -f --json | jq -c 'select(.type == "tool_call")'
 ```
 
-List JSON is always an array, including `[]` when no reports are returned. Inspect JSON is one report entry. Each entry includes `id`, `sourceId`, `sourceLabel`, `account`, `fetchedAt`, and a nested `report`. Read `report.status` before accessing its data:
+In streaming JSON mode, status notices go to stderr so stdout stays valid NDJSON.
 
-| Status        | Fields                                                                 |
-| ------------- | ---------------------------------------------------------------------- |
-| `available`   | `windows`, with optional `planLabel`, `balances`, and `details`        |
-| `unavailable` | `problem`, describing expired or rejected credentials or missing quota |
-| `error`       | `error`, the failure message                                           |
-
-Entries may also include `loginErrors`. Structured output preserves numeric values and optional fields. Standard `--format yaml`, `--no-headers`, and `--no-color` options are supported; `--quiet` prints full report IDs.
-
-A completed query exits with status `0`, including when individual reports are unavailable or failed. Connection or request failures, unsupported hosts, unknown report IDs, and conflicting selectors exit with status `1` and write the error to stderr. Human output says **No usage reports returned** for an empty result; this does not establish whether account discovery succeeded for every source.
-
-## Connected hosts
-
-`--host` selects the daemon whose saved connections you manage. Registrations use their
-`registrationId`, not their label.
-
-```sh
-paseo --host localhost:6767 host add 'ssh://deploy@build-box' --label build-box --meta team=infra
-paseo --host localhost:6767 host ls --json
-paseo --host localhost:6767 host inspect hst_123
-paseo --host localhost:6767 host update hst_123 --meta team=tools --remove-meta obsolete
-paseo --host localhost:6767 host update hst_123 --connection 'ssh://deploy@new-address'
-paseo --host localhost:6767 host disable hst_123
-paseo --host localhost:6767 host enable hst_123
-paseo --host localhost:6767 host rm hst_123
-```
-
-Add accepts TCP/host-and-port, `ws://`/`wss://`, local socket/pipe, SSH, and relay/pairing URLs.
-SSH connects to an already running daemon. Add `?password=...` to an SSH URI when that daemon requires a password (`&password=...` after `daemonPort`). Unreachable targets remain saved and retry automatically.
-`ls` includes disabled and failed hosts. `inspect` includes safe connection details and recovery guidance.
-JSON output never includes connection credentials.
-
-`update --meta` replaces supplied keys; `--remove-meta` removes keys. Replacing a connection retains
-the pinned daemon identity. Add `--replace-identity` with `--connection` only after verifying a changed
-destination. `rm` removes the saved connection; agents and workspaces on that host keep running.
-
-## Provider diagnostics
-
-Ask the daemon to inspect the provider environment it actually uses:
+Validate a structured verdict in a loop:
 
 ```bash
-paseo provider diagnostic claude
-paseo provider diagnostic codex --json
-paseo --host devbox:6767 provider diagnostic opencode
+verdict=$(paseo run --provider claude \
+  --output-schema '{"type":"object","properties":{"passed":{"type":"boolean"},"summary":{"type":"string"}},"required":["passed","summary"],"additionalProperties":false}' \
+  "verify that all unit tests pass and summarize any remaining failures")
+
+echo "$verdict" | jq -e '.passed == true' >/dev/null
 ```
 
-The diagnostic includes the configured command, daemon `PATH` and shell, matching binaries, resolved path, version, model count, and provider status. Use the global `--host` option for a remote daemon. This is the same diagnostic shown under **Settings → your host → Providers → provider → Diagnostic**.
+## Exit codes
 
-## Running agents
+| Code                 | Meaning                                                                                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0`                  | Command succeeded. `paseo usage` also exits `0` when individual usage reports are unavailable or failed.                                                                                  |
+| `1`                  | Command failed because of invalid arguments, an ambiguous or missing target, an unreachable daemon, or a blocked action such as `PROJECT_REMOVE_BLOCKED` or a non-forced archive warning. |
+| Supervisor exit code | `paseo daemon run` stays attached in the foreground and exits with the supervisor process's exit code.                                                                                    |
 
-Use `paseo run` to start a new agent with a task:
+Errors are written to stderr. Commands that use the structured error renderer format errors as JSON when `--json` is set, while commands such as `paseo attach` write plain-text errors. Commands handle closed stdout pipes (`EPIPE`, such as `paseo ls | head -n 1`) cleanly without raising an uncaught error.
+
+## Common workflows
+
+### Run an agent and wait for completion
+
+Use [`paseo run`](/docs/reference/cli#paseo-run) to start an agent with a chosen provider and model, [`paseo wait`](/docs/reference/cli#paseo-wait) with `--json` to verify the agent reached `idle` (rather than `permission`, `timeout`, or `error`), and `paseo logs` to inspect its final output:
 
 ```bash
-paseo run "implement user authentication"
-paseo run --provider codex "refactor the API layer"
-paseo run --no-wait "run the focused test suite"
-paseo run --output-schema schema.json "name this branch"
-paseo run --new-workspace worktree --worktree-mode branch-off --new-branch feature/x --base origin/main "implement feature X"
-paseo run --workspace <workspace-id> "review the current diff"
-paseo run --output-schema schema.json "extract release notes"
-paseo run --output-schema '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}' "summarize release notes"
+agent_id=$(paseo run --provider codex/gpt-5.4 --no-wait -q "audit error handling in src/api")
+status=$(paseo wait "$agent_id" --timeout 300 --json | jq -r '.status')
+if [ "$status" = "idle" ]; then
+  paseo logs "$agent_id" --tail 20
+else
+  echo "Agent stopped with status: $status" >&2
+  exit 1
+fi
 ```
 
+<<<<<<< HEAD
 From a human shell, `paseo run` reuses an active workspace for the current directory or the explicit `--cwd` directory. It creates a local workspace when no match exists. Use `--workspace <id>` to select a workspace when several share the directory. Use `--new-workspace local|worktree` to create a separate workspace.
 
 Worktree creation accepts `--worktree-mode branch-off|checkout-branch|checkout-pr` plus the matching `--new-branch`/`--base`, `--branch`, or `--pr-number`/`--forge` options. Use `--worktree-slug` to choose the managed directory slug.
@@ -169,49 +216,42 @@ Create a workspace independently when you want to prepare its files before start
 paseo workspace create --isolation local --path ~/dev/my-app --title main
 
 paseo workspace create \
+=======
+### Launch work in an isolated worktree
+
+Use [`paseo workspace`](/docs/reference/cli#paseo-workspace) to create a worktree-backed workspace from `origin/main` so an agent edits files without touching your active branch, then launch it inside that workspace with [`paseo run`](/docs/reference/cli#paseo-run):
+
+```bash
+ws_id=$(paseo workspace create \
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
   --isolation worktree \
   --path ~/dev/my-app \
   --mode branch-off \
-  --new-branch feature/auth \
-  --worktree-slug feature-auth \
-  --base origin/main
+  --new-branch feat/oauth-cleanup \
+  --base origin/main \
+  -q)
 
-paseo workspace create \
-  --isolation worktree \
-  --path ~/dev/my-app \
-  --mode checkout-branch \
-  --branch feature/existing \
-  --worktree-slug existing-copy
-
-paseo workspace create \
-  --isolation worktree \
-  --path ~/dev/my-app \
-  --mode checkout-pr \
-  --pr-number 2186
+paseo run --provider codex --workspace "$ws_id" "simplify OAuth token validation and run focused tests"
 ```
 
-Add `--background` to hide a workspace from default discovery. Its agents and terminals keep
-ordinary history, persistence, hooks, and restart recovery. `--no-background` explicitly overrides
-caller-workspace inheritance; omission inherits when run by a Paseo agent and defaults to false
-from a human shell. Visibility is creation-only.
+### Target a remote host over SSH
+
+Target a remote [`paseo daemon`](/docs/reference/cli#paseo-daemon) directly over SSH, or register it as a persistent connected host on your local daemon with [`paseo host`](/docs/reference/cli#paseo-host):
 
 ```bash
-paseo workspace create --isolation local --background --path /path/to/repo
-paseo run --workspace <workspace-id> --no-wait "review the checkout flow"
+paseo --host ssh://deploy@build-box ls
+paseo host add ssh://deploy@build-box --label build-box --meta role=ci
+paseo host ls --json
 ```
 
-Exact workspace and agent IDs remain accessible regardless of listing visibility.
+### Schedule a recurring task
 
-Then list, use, rename, or archive it:
+Use [`paseo schedule`](/docs/reference/cli#paseo-schedule) to launch a fresh agent every 30 minutes:
 
 ```bash
-paseo workspace ls
-paseo workspace ls --background               # Also include background workspaces
-paseo run --workspace <workspace-id> "implement authentication"
-paseo workspace rename <workspace-id> "Auth rework"
-paseo workspace rename <workspace-id> --reset   # back to the branch or directory name
-paseo workspace archive <workspace-id>
+paseo schedule create --every 30m --provider codex --cwd ~/dev/my-app "Check CI status and summarize failures"
 ```
+<<<<<<< HEAD
 
 Add `--forge <name>` to PR checkout when Fulcra cannot infer the forge from the source checkout. See [Git worktrees](worktrees.md) for setup hooks and services.
 
@@ -525,3 +565,5 @@ paseo ls -q                    # IDs only (quiet)
 - `--json`, JSON output
 - `-q, --quiet`, minimal output
 - `--no-color`, disable colors
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.22.2
