@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import ChartNoAxesColumn from "lucide-react-native/icons/chart-no-axes-column";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
 import {
   HoverCard,
@@ -132,10 +133,17 @@ function TurnMetricsDetails({ metrics }: { metrics: AgentMetric[] }) {
   );
 }
 
+// Fulcra: touch-sized, one touch target.
+const TRIGGER_MIN = bySizing({ touch: TOUCH_TARGET, pointer: 0 });
+
 const styles = StyleSheet.create((theme) => ({
   // Matches the Copy and Fork buttons beside it, so the glyphs share one row and one spacing.
   trigger: {
     alignSelf: "center",
+    alignItems: "center",
+    justifyContent: "center",
+    minWidth: TRIGGER_MIN,
+    minHeight: TRIGGER_MIN,
     padding: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
   },

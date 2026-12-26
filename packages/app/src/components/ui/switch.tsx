@@ -16,6 +16,7 @@ import Animated, {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { switchGeometryForLayout, type SwitchGeometry } from "@/components/ui/control-geometry";
 import { useContainedControlSize } from "@/components/ui/control-size";
+import { TouchArea } from "@/components/ui/touch-area";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 
@@ -163,6 +164,7 @@ export function Switch({
       style={pressableStyle}
     >
       <ThemedSwitchTrack value={value} geometry={geometry} />
+      <TouchArea />
     </Pressable>
   );
 }

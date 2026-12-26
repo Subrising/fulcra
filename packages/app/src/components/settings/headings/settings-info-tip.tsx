@@ -3,6 +3,7 @@ import { Pressable, Text } from "react-native";
 import { useTranslation } from "react-i18next";
 import Info from "lucide-react-native/icons/info";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
@@ -61,7 +62,12 @@ export function SettingsInfoTip({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Touch: a real 48 box. A press area that only floats over the row loses to the hint text below it.
   button: {
+    minWidth: bySizing({ touch: TOUCH_TARGET, pointer: 0 }),
+    minHeight: bySizing({ touch: TOUCH_TARGET, pointer: 0 }),
+    alignItems: "center",
+    justifyContent: "center",
     padding: theme.spacing[1],
     marginLeft: -theme.spacing[1],
   },

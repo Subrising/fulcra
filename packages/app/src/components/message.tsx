@@ -83,6 +83,7 @@ import {
   type TextStyle,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import { capAssistantMessageForRender, getUtf8ByteLength } from "./assistant-message-render-limit";
 import { getTurnDurationLabel } from "./assistant-turn-footer-label";
 import { getCompactionMarkerLabel } from "./message-compaction-label";
@@ -256,6 +257,10 @@ function shouldStopDetailWheelPropagation(detailRoot: HTMLElement, event: WheelE
   }
   return canScrollHorizontally;
 }
+
+// Fulcra: touch-sized, the footer of a turn is one touch target tall, and so are its buttons.
+const FOOTER_LINE = bySizing({ touch: TOUCH_TARGET, pointer: 24 });
+const COPY_BUTTON_MIN = bySizing({ touch: TOUCH_TARGET, pointer: 0 });
 
 const userMessageStylesheet = StyleSheet.create((theme) => ({
   container: {
@@ -536,13 +541,13 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
   container: {
     flex: 1,
     minWidth: 0,
-    minHeight: 24,
+    minHeight: FOOTER_LINE,
     flexDirection: "row",
     alignItems: "flex-start",
     gap: theme.spacing[2],
   },
   actions: {
-    height: 24,
+    height: FOOTER_LINE,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
@@ -556,7 +561,7 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
   },
   labelButton: {
     flex: 1,
-    minHeight: 24,
+    minHeight: FOOTER_LINE,
     flexDirection: "row",
     alignItems: "center",
     minWidth: 0,
@@ -808,6 +813,10 @@ const turnCopyButtonStylesheet = StyleSheet.create((theme) => ({
     padding: theme.spacing[2],
     paddingTop: 0,
     marginTop: theme.spacing[2],
+    minWidth: COPY_BUTTON_MIN,
+    minHeight: COPY_BUTTON_MIN,
+    alignItems: "center",
+    justifyContent: "center",
   },
   iconColor: {
     color: theme.colors.foregroundMuted,
@@ -913,6 +922,7 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   disclosureButton: {
     flex: 1,
     minWidth: 0,
+    minHeight: COPY_BUTTON_MIN,
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
     flexDirection: "row",

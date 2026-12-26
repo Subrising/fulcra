@@ -39,6 +39,7 @@ import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 import {
   controlSizingForLayout,
+  type ControlSizing,
   TOOLBAR_CONTROL_GAP,
   TOOLBAR_CONTROL_HEIGHT,
   TOOLBAR_DISC_GLYPH_SIZES,
@@ -48,7 +49,7 @@ import {
   type ToolbarGlyph,
   toolbarSlot,
 } from "@/components/ui/control-geometry";
-import { bySizing } from "@/components/ui/control-sizing";
+import { bySizing, TOUCH_TARGET } from "@/components/ui/control-sizing";
 import {
   COMPOSER_PADDING_BOTTOM,
   COMPOSER_PADDING_HORIZONTAL,
@@ -271,6 +272,11 @@ export interface MessageInputRef {
 const DEFAULT_MAX_INPUT_HEIGHT = 160;
 const MAX_INPUT_VIEWPORT_RATIO = 0.5;
 const MIN_INPUT_HEIGHT = composerMinInputHeight;
+function minInputHeightFor(sizing: ControlSizing): number {
+  return isWeb && sizing === "touch"
+    ? Math.max(composerMinInputHeight, TOUCH_TARGET)
+    : MIN_INPUT_HEIGHT;
+}
 type WebTextInputKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {
     metaKey?: boolean;
@@ -785,7 +791,10 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
     },
     [focusHintLabel],
   );
+  // Fulcra: a phone or a touch screen has no key to press for this.
+  const touchSized = controlSizingForLayout(useIsCompactFormFactor()) === "touch";
   const shouldShowFocusHint =
+    !touchSized &&
     isActiveComposer &&
     focusHintVisible &&
     Boolean(focusInputKeys) &&
@@ -1503,7 +1512,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const composerHeight = useComposerHeight({
       getText: getLiveText,
       textareaRef: webTextareaRef,
-      minHeight: MIN_INPUT_HEIGHT,
+      // The text box is a press target: a touch layout gives it the full 48.
+      minHeight: minInputHeightFor(controlSizing),
       maxHeight: maxInputHeight,
       onRenderedLinesChange: setRenderedLines,
       presentationKey: isFullscreen,
