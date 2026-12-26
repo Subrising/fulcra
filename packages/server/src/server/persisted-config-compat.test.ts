@@ -82,7 +82,7 @@ describe("a 0.2.48 config.json", () => {
     { agents: { history: { retention: 3 } } },
     { features: { voiceMode: { turnDetection: { pauseMs: 4000 } } } },
     { integrations: { oauthClientIds: {} } },
-    { daemon: { aKeyNobodyKnows: 1, relay: { somethingNew: true } } },
+    { daemon: { aKeyNobodyKnows: 1, relay: { pairingOfferTtlSeconds: 600 } } },
   ])("starts with %o", async (section) => {
     const { dir } = await home({ version: 1, ...section });
     expect(() => loadPersistedConfig(dir)).not.toThrow();
@@ -93,6 +93,14 @@ describe("a 0.2.48 config.json", () => {
     expect(() => loadPersistedConfig(wrong.dir)).toThrow("daemon.listen");
     const typo = await home({ version: 1, agnets: {} });
     expect(() => loadPersistedConfig(typo.dir)).toThrow("agnets");
+  });
+
+  test.each([
+    [{ auth: { pasword: "made-up" } }, "pasword"],
+    [{ relay: { enbled: false } }, "enbled"],
+  ])("does not start with a mistyped key that guards access: %o", async (daemon, name) => {
+    const { dir } = await home({ version: 1, daemon });
+    expect(() => loadPersistedConfig(dir)).toThrow(name);
   });
 
   test("keeps one private copy of the file from before the first write", async () => {
@@ -115,11 +123,22 @@ describe("a 0.2.48 config.json", () => {
 
   test("a changed setting goes to the fulcra block and wins over the old place", async () => {
     const { dir, file } = await home({ version: 1, daemon: OLD_DAEMON });
-    editPersistedConfig(dir, "fulcra", { value: { autoResumeOnLimit: true } });
+    editPersistedConfig(dir, "fulcra.autoResumeOnLimit", { value: true });
     const saved = JSON.parse(await readFile(file, "utf8"));
-    expect(saved.daemon.autoResumeOnLimit).toBe(false);
+    expect(saved.daemon.autoResumeOnLimit).toBeUndefined();
+    expect(saved.daemon.ledgerDispatchEnabled).toBe(false);
     expect(saved.fulcra).toEqual({ autoResumeOnLimit: true });
     expect(readPersistedConfig(dir).fulcra?.autoResumeOnLimit).toBe(true);
+  });
+
+  test("a removed setting does not come back from the old place", async () => {
+    const { dir } = await home({ version: 1, daemon: OLD_DAEMON });
+    editPersistedConfig(dir, "fulcra.projectDispatch", { unset: true });
+    editPersistedConfig(dir, "fulcra.memoryGuard.warnAllowAvailableGB", { unset: true });
+    const fulcra = readPersistedConfig(dir).fulcra;
+    expect(fulcra?.projectDispatch).toBeUndefined();
+    expect(fulcra?.memoryGuard).toEqual({ enabled: true });
+    expect(fulcra?.autoResumeOnLimit).toBe(false);
   });
 
   test.each([

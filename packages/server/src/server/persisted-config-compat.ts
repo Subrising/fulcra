@@ -44,6 +44,15 @@ interface Issue {
 }
 
 /**
+ * A mistyped key here must stop the start, as it did in 0.2.48: without it the daemon could start
+ * with less protection than the file asks for.
+ */
+function guardsAccess(path: string[]): boolean {
+  if (path.slice(0, -1).includes("auth")) return true;
+  return path[1] === "relay" && path.at(-1) !== "pairingOfferTtlSeconds";
+}
+
+/**
  * Removes from `value` (in memory) the keys that may not stop a start: any unknown key under
  * `daemon`, and the 0.2.48 keys elsewhere. Returns their paths. Other faults stay for the schema.
  */
@@ -62,6 +71,7 @@ export function dropIgnoredKeys(
       for (const key of issue.keys ?? []) {
         const path = [...issue.path.map(String), key];
         if (path[0] !== "daemon" && !OLD_KEYS_ELSEWHERE.has(path.join("."))) continue;
+        if (guardsAccess(path)) continue;
         if (!parent || !(key in parent)) continue;
         delete parent[key];
         dropped.push(path);
@@ -72,11 +82,29 @@ export function dropIgnoredKeys(
   return dropped;
 }
 
+function keepMovedKeys(output: ConfigRecord, disk: ConfigRecord, loaded: unknown): void {
+  const oldDaemon = recordAt(disk, ["daemon"]);
+  for (const key of MOVED_DAEMON_KEYS) {
+    const old = oldDaemon?.[key];
+    if (old === undefined) continue;
+    const section = recordAt(output, ["fulcra"]);
+    // A changed or removed value: the old place must not bring the earlier value back.
+    if (!isDeepStrictEqual(section?.[key], recordAt(loaded, ["fulcra"])?.[key])) continue;
+    output.daemon = { ...(output.daemon as ConfigRecord | undefined), [key]: old };
+    if (recordAt(disk, ["fulcra"])?.[key] === undefined) delete section?.[key];
+  }
+}
+
 /**
  * Puts back what the reader left out or moved in memory, so that a save changes only what the
- * caller changed. `disk` is the file as it is now; `ignored` comes from `dropIgnoredKeys`.
+ * caller changed. `disk` is the file as it is now, `loaded` is what this build reads from it, and
+ * `ignored` comes from `dropIgnoredKeys`.
  */
-export function keepDiskKeys(next: ConfigRecord, disk: unknown, ignored: string[][]): ConfigRecord {
+export function keepDiskKeys(
+  next: ConfigRecord,
+  disk: unknown,
+  { loaded, ignored }: { loaded: unknown; ignored: string[][] },
+): ConfigRecord {
   if (!isConfigRecord(disk)) return next;
   const output = structuredClone(next);
   for (const path of ignored) {
@@ -89,16 +117,7 @@ export function keepDiskKeys(next: ConfigRecord, disk: unknown, ignored: string[
     }
     if (source) target[key] = source[key];
   }
-  const oldDaemon = recordAt(disk, ["daemon"]);
-  for (const key of MOVED_DAEMON_KEYS) {
-    const old = oldDaemon?.[key];
-    if (old === undefined) continue;
-    output.daemon = { ...(output.daemon as ConfigRecord | undefined), [key]: old };
-    const section = recordAt(output, ["fulcra"]);
-    if (recordAt(disk, ["fulcra"])?.[key] === undefined && isDeepStrictEqual(section?.[key], old)) {
-      delete section![key];
-    }
-  }
+  keepMovedKeys(output, disk, loaded);
   const section = recordAt(output, ["fulcra"]);
   // The schema fills this default. It is not a choice that a person made.
   if (

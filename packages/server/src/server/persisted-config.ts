@@ -787,7 +787,8 @@ function withDiskKeys(configPath: string, data: PersistedConfig): string {
   const probe = structuredClone(disk);
   migrateFulcraConfig(probe);
   const ignored = dropIgnoredKeys(probe, (value) => PersistedConfigSchema.safeParse(value));
-  return JSON.stringify(keepDiskKeys(data, disk, ignored), null, 2) + "\n";
+  const loaded = PersistedConfigSchema.safeParse(probe).data;
+  return JSON.stringify(keepDiskKeys(data, disk, { loaded, ignored }), null, 2) + "\n";
 }
 
 export function parsePersistedConfigFile(
