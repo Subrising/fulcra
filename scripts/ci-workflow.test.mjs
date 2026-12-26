@@ -1765,3 +1765,23 @@ test("ci-passed needs every other CI job, the called packaging workflows include
   delete missing["server-tests-macos"];
   assert.equal(run(missing).status, 1, "a job that is not in the results");
 });
+
+test("ci-passed rejects a needs list cut short by a comment", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "ci-gate-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, ".github/workflows"), { recursive: true });
+  const path = join(cwd, ".github/workflows/ci.yml");
+  const workflow = readFileSync(ciWorkflowPath, "utf8");
+  writeFileSync(path, workflow.replace(/^      - nix$/m, "      # Packaging jobs\n$&"));
+
+  const names = loadWorkflowYaml(path).jobs["ci-passed"].needs;
+  const needs = Object.fromEntries(names.map((name) => [name, { result: "success" }]));
+  const gate = join(import.meta.dirname, "../.github/scripts/ci-gate.mjs");
+  const { status, stderr } = spawnSync(process.execPath, [gate], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, NEEDS: JSON.stringify(needs) },
+  });
+  assert.equal(status, 1);
+  assert.match(stderr, /missing.*nix.*desktop-packages/i);
+});

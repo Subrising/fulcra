@@ -36,8 +36,17 @@ function skipError(name) {
   }
 }
 
-for (const line of list.trimEnd().split("\n")) {
-  const name = line.slice("      - ".length).trim();
+const names = list
+  .trimEnd()
+  .split("\n")
+  .map((line) => line.slice("      - ".length).trim());
+const missing = Object.keys(needs).filter((name) => !names.includes(name));
+if (missing.length) {
+  console.error(`Jobs missing from the parsed ci-passed needs list: ${missing.join(", ")}`);
+  process.exitCode = 1;
+}
+
+for (const name of names) {
   const result = needs[name]?.result;
   const status = JSON.stringify(result) ?? "missing result";
   let error;
