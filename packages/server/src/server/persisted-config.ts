@@ -767,13 +767,12 @@ export function readPersistedConfig(
   return parsePersistedConfigFile(configPath, raw);
 }
 
-const warnedConfigs = new Set<string>();
+const ignoredByConfig = new Map<string, string>();
 
-function warnIgnoredKeys(configPath: string, ignored: string[][], logger?: LoggerLike): void {
-  if (!logger?.warn || warnedConfigs.has(configPath)) return;
-  warnedConfigs.add(configPath);
-  const names = ignored.map((path) => path.join(".")).join(", ");
-  logger.warn(`Settings in config.json with no effect in this version: ${names}`);
+/** The line for the settings that the last read left out. The daemon logs it when it has a logger. */
+export function ignoredSettingsNotice(paseoHome: string): string | undefined {
+  const names = ignoredByConfig.get(getConfigPath(paseoHome));
+  return names && `Settings in config.json with no effect in this version: ${names}`;
 }
 
 /** The text to write: the caller's settings, plus what this build read differently than the file. */
@@ -810,7 +809,7 @@ export function parsePersistedConfigFile(
   const input = normalizeSpeechProviderConfig(parsed, logger);
   const ignored = dropIgnoredKeys(input, (value) => PersistedConfigSchema.safeParse(value));
   const result = PersistedConfigSchema.safeParse(input);
-  if (ignored.length > 0) warnIgnoredKeys(configPath, ignored, logger);
+  ignoredByConfig.set(configPath, ignored.map((path) => path.join(".")).join(", "));
   if (!result.success) {
     const issues = result.error.issues
       .map((i) => `  - ${i.path.join(".")}: ${i.message}`)

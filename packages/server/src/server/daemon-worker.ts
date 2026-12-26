@@ -7,7 +7,7 @@ import { loadConfig } from "./config.js";
 import { resolvePaseoHome } from "./paseo-home.js";
 import { findOtherHomeOwner, formatOtherHomeOwner } from "./home-owner-guard.js";
 import { createRootLogger } from "./logger.js";
-import { removeOldDefaultOrigin } from "./persisted-config.js";
+import { ignoredSettingsNotice, removeOldDefaultOrigin } from "./persisted-config.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
 import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
@@ -86,6 +86,8 @@ function bootstrapFromEnvironment(): BootstrapResult {
     const removedOrigin = removeOldDefaultOrigin(paseoHome);
     const config = loadConfig(paseoHome);
     const logger = createRootLogger({ log: config.log }, { paseoHome, file: false });
+    const ignored = ignoredSettingsNotice(paseoHome);
+    if (ignored) logger.warn(ignored);
     if (removedOrigin) {
       logger.warn(
         "Removed https://app.paseo.sh from daemon.cors.allowedOrigins in config.json: an earlier build wrote it as the default",

@@ -5,6 +5,7 @@ import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { loadConfig } from "./config.js";
 import {
   editPersistedConfig,
+  ignoredSettingsNotice,
   loadPersistedConfig,
   readPersistedConfig,
   savePersistedConfig,
@@ -46,36 +47,20 @@ const OLD_DAEMON = {
   git: { backgroundFetch: false },
 };
 
-function logLines() {
-  const warnings: string[] = [];
-  const logger = {
-    info() {},
-    warn(message: string) {
-      warnings.push(message);
-    },
-    child() {
-      return logger;
-    },
-  };
-  return { warnings, logger: logger as never };
-}
-
 describe("a 0.2.48 config.json", () => {
   test("starts, is not rewritten, and names the keys with no effect in one line", async () => {
     const { dir, file, raw } = await home({ version: 1, daemon: OLD_DAEMON });
-    const { warnings, logger } = logLines();
-    const config = loadPersistedConfig(dir, logger);
-    loadPersistedConfig(dir, logger);
+    const config = loadPersistedConfig(dir);
     expect(await readFile(file, "utf8")).toBe(raw);
     expect(config.fulcra).toMatchObject({
       memoryGuard: { enabled: true, warnAllowAvailableGB: 4 },
       autoResumeOnLimit: false,
       idleLeadNudgeSkipOwners: ["someone"],
     });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("daemon.idleSleepMinutes");
-    expect(warnings[0]).toContain("daemon.directRoutes");
-    expect(warnings[0]).not.toContain("memoryGuard");
+    const notice = ignoredSettingsNotice(dir);
+    expect(notice).toContain("daemon.idleSleepMinutes");
+    expect(notice).toContain("daemon.directRoutes");
+    expect(notice).not.toContain("memoryGuard");
   });
 
   test.each([
