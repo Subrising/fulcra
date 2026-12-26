@@ -15,6 +15,13 @@ export function isRelayPreimageRouteId(value: string): boolean {
   return RELAY_ROUTE_ID_PATTERN.test(value);
 }
 
+/** FULCRA(pairing): the one-time claim of a link. */
+export interface ConnectionOfferPairing {
+  id: string;
+  secret: string;
+  expiresAt: string;
+}
+
 export interface ConnectionOfferV2 {
   v: 2;
   serverId: string;
@@ -26,6 +33,7 @@ export interface ConnectionOfferV2 {
   // COMPAT(relayProtectedSecurity): added in v0.13.0. Present when the daemon requires
   // protected endpoint security; clients pin it before their first handshake.
   minimumSecurityMode?: "protected";
+  pairing?: ConnectionOfferPairing;
 }
 
 export interface ConnectionOfferV3 {
@@ -38,6 +46,7 @@ export interface ConnectionOfferV3 {
     routeId: string;
   };
   minimumSecurityMode?: "protected";
+  pairing?: ConnectionOfferPairing;
 }
 
 export type ConnectionOffer = ConnectionOfferV2 | ConnectionOfferV3;
@@ -82,6 +91,7 @@ export function buildConnectionOffer(input: {
   useTls?: boolean;
   routeId?: string;
   minimumSecurityMode?: "protected";
+  pairing?: ConnectionOfferPairing;
 }): ConnectionOffer {
   const relay = {
     endpoint: input.endpoint,
@@ -89,6 +99,7 @@ export function buildConnectionOffer(input: {
   };
   const minimumSecurity: { minimumSecurityMode?: "protected" } =
     input.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
+  const pairing = input.pairing ? { pairing: input.pairing } : {};
   if (input.routeId !== undefined) {
     return {
       v: 3,
@@ -96,6 +107,7 @@ export function buildConnectionOffer(input: {
       daemonPublicKeyB64: input.daemonPublicKeyB64,
       relay: { ...relay, routeId: input.routeId },
       ...minimumSecurity,
+      ...pairing,
     };
   }
   return {
@@ -104,7 +116,17 @@ export function buildConnectionOffer(input: {
     daemonPublicKeyB64: input.daemonPublicKeyB64,
     relay,
     ...minimumSecurity,
+    ...pairing,
   };
+}
+
+function parseOfferPairing(value: unknown): ConnectionOfferPairing | undefined {
+  if (value === undefined) return undefined;
+  const { id, secret, expiresAt } = (value ?? {}) as Record<string, unknown>;
+  if (typeof id !== "string" || typeof secret !== "string" || typeof expiresAt !== "string") {
+    throw new Error("Invalid connection offer pairing");
+  }
+  return { id, secret, expiresAt };
 }
 
 function parseBaseConnectionOfferRelay(relay: unknown): {
@@ -163,6 +185,7 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
     useTls: relay.useTls,
     routeId,
     minimumSecurityMode,
+    pairing: parseOfferPairing(record.pairing),
   });
 }
 

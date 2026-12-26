@@ -30,6 +30,7 @@ import {
   type WSHelloMessage,
 } from "@getpaseo/protocol/messages";
 import { webSocketProxyAgent } from "../network/index.js";
+import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
 
 function resolveNodeHostOs(platform: NodeJS.Platform): {
   platform: HelloClientPlatform;
@@ -85,6 +86,8 @@ export class ConnectedHosts {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly ready: Promise<void>;
   private closed = false;
+  /** FULCRA(pairing): behind this daemon's credential for hosts it reaches by a pairing link. */
+  private deviceSecret: Uint8Array | undefined;
   private readonly home: string;
   private readonly self: HostDirectory["self"] & { version?: string };
   private readonly logger?: Logger;
@@ -104,6 +107,7 @@ export class ConnectedHosts {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         throw new Error("Cannot read saved connected hosts", { cause: error });
     }
+    this.deviceSecret = (await loadOrCreateDaemonKeyPair(this.home)).keyPair.secretKey;
     if (this.closed) return;
     for (const row of this.rows) {
       row.status = row.enabled ? "connecting" : "disabled";
@@ -293,6 +297,7 @@ export class ConnectedHosts {
       clientId: `host-link-${this.self.serverId}-${row.registrationId}`,
       connectTimeoutMs: 10000,
       transportFactory: transports,
+      ...(this.deviceSecret ? { deviceSecret: this.deviceSecret } : {}),
       ...(this.self.version ? { appVersion: this.self.version } : {}),
       clientInfo: {
         name: this.self.label,

@@ -127,6 +127,14 @@
               // CLI-side check before a stop or restart: it reads the parent process chain of the command.
               "server/own-session-guard.ts": ["execFileSync"],
               // Guard for files that a person changed: each check and its replacement must not be split by an await.
+              "server/pairing/file-store.ts": [
+                "mkdirSync",
+                "readFileSync",
+                "readdirSync",
+                "rmdirSync",
+                "unlinkSync",
+                "writeFileSync"
+              ],
               "server/instruction-files.ts": [
                 "linkSync",
                 "lstatSync",

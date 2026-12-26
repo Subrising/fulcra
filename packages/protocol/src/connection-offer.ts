@@ -20,6 +20,13 @@ export {
  * `serverId` is a stable daemon identifier scoped to `PASEO_HOME`, and is also
  * used as the relay session identifier.
  */
+/** FULCRA(pairing): the one-time claim of a link. The daemon refuses it after use or at `expiresAt`. */
+export const ConnectionOfferPairingSchema = z.object({
+  id: z.string().min(1).max(64),
+  secret: z.string().min(1).max(128),
+  expiresAt: z.string(),
+});
+
 export const ConnectionOfferV2Schema = z.object({
   v: z.literal(2),
   serverId: z.string().min(1),
@@ -31,6 +38,7 @@ export const ConnectionOfferV2Schema = z.object({
   // COMPAT(relayProtectedSecurity): added in v0.13.0. Present when the daemon requires
   // protected endpoint security; clients pin it before their first handshake.
   minimumSecurityMode: z.literal("protected").optional(),
+  pairing: ConnectionOfferPairingSchema.optional(),
 });
 
 /**
@@ -46,6 +54,7 @@ export const ConnectionOfferV3Schema = z.object({
     routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN),
   }),
   minimumSecurityMode: z.literal("protected").optional(),
+  pairing: ConnectionOfferPairingSchema.optional(),
 });
 
 export const ConnectionOfferSchema = z.discriminatedUnion("v", [

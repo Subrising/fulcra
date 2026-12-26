@@ -1,6 +1,10 @@
 import os from "node:os";
 
-import { ConnectionOfferV2Schema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import {
+  ConnectionOfferV2Schema,
+  type ConnectionOffer,
+  type ConnectionOfferV2,
+} from "@getpaseo/protocol/connection-offer";
 
 interface BuildOfferEndpointsArgs {
   listenHost: string;
@@ -32,6 +36,7 @@ export async function createConnectionOfferV2(args: {
   daemonPublicKeyB64: string;
   relay: { endpoint: string; useTls?: boolean };
   minimumSecurityMode?: "protected";
+  pairing?: ConnectionOfferV2["pairing"];
 }): Promise<ConnectionOffer> {
   return ConnectionOfferV2Schema.parse({
     v: 2,
@@ -39,6 +44,7 @@ export async function createConnectionOfferV2(args: {
     daemonPublicKeyB64: args.daemonPublicKeyB64,
     relay: args.relay,
     ...(args.minimumSecurityMode ? { minimumSecurityMode: args.minimumSecurityMode } : {}),
+    ...(args.pairing ? { pairing: args.pairing } : {}),
   });
 }
 

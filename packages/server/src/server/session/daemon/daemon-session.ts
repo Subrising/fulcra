@@ -87,6 +87,16 @@ export interface DaemonSessionOptions {
   getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => Promise<DaemonConfigReloadResult>;
+  /** FULCRA(pairing): the paired device list and removal, which also closes connections. */
+  pairedDevices?: PairedDevicesControl;
+}
+
+export interface PairedDevicesControl {
+  list: () => Omit<
+    Extract<SessionOutboundMessage, { type: "daemon.list_paired_devices.response" }>["payload"],
+    "requestId"
+  >;
+  revoke: (deviceId: string) => Promise<void>;
 }
 
 /**
@@ -121,6 +131,7 @@ export class DaemonSession {
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly reloadConfig: () => Promise<DaemonConfigReloadResult>;
+  private readonly pairedDevices: PairedDevicesControl | undefined;
 
   constructor(options: DaemonSessionOptions) {
     this.host = options.host;
@@ -144,6 +155,7 @@ export class DaemonSession {
     this.getPermissions = options.getPermissions;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
+    this.pairedDevices = options.pairedDevices;
     this.selfUpdate = new DaemonSelfUpdateSessionController({
       clientId: this.clientId,
       daemonVersion: this.daemonVersion ?? null,
@@ -384,6 +396,37 @@ export class DaemonSession {
         payload: {
           requestId: msg.requestId,
           requestType: "daemon.get_pairing_offer.request",
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handlePairedDevicesRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "daemon.list_paired_devices.request" | "daemon.revoke_paired_device.request" }
+    >,
+  ): Promise<void> {
+    const { requestId } = msg;
+    try {
+      if (!this.pairedDevices) throw new Error("This host has no paired devices");
+      if (msg.type === "daemon.list_paired_devices.request") {
+        this.host.emit({
+          type: "daemon.list_paired_devices.response",
+          payload: { requestId, ...this.pairedDevices.list() },
+        });
+        return;
+      }
+      await this.pairedDevices.revoke(msg.deviceId);
+      this.host.emit({ type: "daemon.revoke_paired_device.response", payload: { requestId } });
+    } catch (error) {
+      this.logger.error({ err: error }, "Failed to handle paired device request");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: msg.type,
           error: error instanceof Error ? error.message : String(error),
         },
       });

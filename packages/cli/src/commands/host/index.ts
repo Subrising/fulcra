@@ -1,3 +1,4 @@
+import { text as readText } from "node:stream/consumers";
 import { Command } from "commander";
 import type { HostSummary, HostUpdate } from "@getpaseo/client";
 import {
@@ -41,6 +42,8 @@ async function run(
   id: string | undefined,
   options: Options,
 ): Promise<CommandResult<HostSummary>> {
+  // FULCRA(pairing): a pairing link is a secret; `-` keeps it out of the process list.
+  if (action === "add" && id === "-") id = (await readText(process.stdin)).trim();
   const client = await connectToDaemon({ target: options.daemonTarget });
   try {
     if (action === "add")
@@ -88,7 +91,7 @@ export function createHostCommand(): Command {
   addJsonAndDaemonHostOptions(
     host
       .command("add")
-      .argument("<connection>")
+      .argument("<connection>", "Host connection; - reads it from stdin")
       .option("--label <name>")
       .option("--meta <key=value>", "Set metadata", collectMultiple, []),
   ).action(

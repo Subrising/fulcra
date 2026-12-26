@@ -302,10 +302,19 @@ function compatibleBearerPassword(password: string | null): string | null {
   return password && /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(password) ? password : null;
 }
 
+/** Subprotocol of a direct socket where the device key signs in. The daemon names the same one. */
+const DIRECT_DEVICE_PROTOCOL = "fulcra.device.v1";
+
 type HelloAuth =
   | { kind: "password"; password: string }
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   | { kind: "localCredential"; token: string }
+  | {
+      kind: "device";
+      credential: string;
+      claim?: { id: string; secret: string };
+      password?: string;
+    }
   | undefined;
 
 export interface DaemonHelloRejection {
@@ -504,11 +513,19 @@ function chooseConnectionAuth(config: DaemonClientConfig): {
   headers: Record<string, string>;
   protocols?: string[];
 } {
+  if (config.e2ee?.enabled === true && config.e2ee.directDevice === true) {
+    // The device key signs in. No credential travels in the upgrade request, which is not encrypted.
+    return { helloAuth: undefined, headers: {}, protocols: [DIRECT_DEVICE_PROTOCOL] };
+  }
   const password = normalizePassword(config.password);
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   const legacyLocalCredential = normalizePassword(config.legacyLocalCredential);
   let helloAuth: HelloAuth;
-  if (password) helloAuth = { kind: "password", password };
+  if (config.deviceAuth) {
+    const { credential, claim } = config.deviceAuth;
+    const claimPart = claim ? { claim } : {};
+    helloAuth = { kind: "device", credential, ...claimPart, ...(password ? { password } : {}) };
+  } else if (password) helloAuth = { kind: "password", password };
   else if (legacyLocalCredential)
     helloAuth = { kind: "localCredential", token: legacyLocalCredential };
   const headers: Record<string, string> = {};
@@ -672,7 +689,21 @@ export interface DaemonClientConfig {
     minimumMode?: RelaySecurityMode;
     /** Called with the negotiated mode after each authenticated relay handshake. */
     onSecurityMode?: (mode: RelaySecurityMode) => void;
+    /**
+     * FULCRA(existing-devices): the device key of a device that 0.2.48 paired. Set it only for a
+     * host that knows the device by this key; the client then speaks the device-key handshake.
+     */
+    getDeviceKeyPair?: () => Promise<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
+    /** Sign in with the device key on a direct socket. */
+    directDevice?: boolean;
+    /** Host id that the device-key handshake names, when the URL does not carry it. */
+    serverId?: string;
   };
+  /**
+   * FULCRA(pairing): this device's own credential for a host behind a pairing link. Set it only for
+   * an end-to-end encrypted connection. `claim` is the one-time part of the link.
+   */
+  deviceAuth?: { credential: string; claim?: { id: string; secret: string } };
   reconnect?: {
     enabled?: boolean;
     baseDelayMs?: number;
@@ -2029,33 +2060,24 @@ export class DaemonClientCore {
       const baseTransportFactory =
         this.config.transportFactory ??
         createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
-      const isRelayTransport = isRelayClientWebSocketUrl(this.config.url);
+      const directDevice = this.config.e2ee?.directDevice === true;
+      const isRelayTransport = isRelayClientWebSocketUrl(this.config.url) || directDevice;
       this.assertEncryptedRelayAuth(selected.helloAuth, isRelayTransport);
 
       // Relay upgrades are routing only: credentials never reach the relay socket.
-      let transportFactory = isRelayTransport
-        ? createRelayUpgradeTransportFactory(baseTransportFactory)
-        : baseTransportFactory;
+      // A direct device socket must carry its subprotocol to the host.
+      let transportFactory =
+        isRelayTransport && !directDevice
+          ? createRelayUpgradeTransportFactory(baseTransportFactory)
+          : baseTransportFactory;
       // Endpoint security is selected by configuration, never inferred from the URL.
       if (this.config.e2ee?.enabled === true) {
         const daemonPublicKeyB64 = this.config.e2ee.daemonPublicKeyB64;
         if (!daemonPublicKeyB64) {
           throw new Error("daemonPublicKeyB64 is required for relay E2EE");
         }
-        // Load relay E2EE crypto lazily so non-E2EE clients never import @getpaseo/relay.
-        const { createRelayE2eeTransportFactory } =
-          await import("./daemon-client-relay-e2ee-transport.js");
+        transportFactory = await this.wrapRelayEncryption(transportFactory, daemonPublicKeyB64);
         if (this.connectionAttempt !== attempt) return;
-        transportFactory = createRelayE2eeTransportFactory({
-          baseFactory: transportFactory,
-          daemonPublicKeyB64,
-          logger: this.logger,
-          ...(this.relaySecurityFloorValue ? { minimumMode: this.relaySecurityFloorValue } : {}),
-          onSecurityMode: (mode) => {
-            if (mode === "protected") this.relaySecurityFloorValue = "protected";
-            this.config.e2ee?.onSecurityMode?.(mode);
-          },
-        });
       }
       const transportUrl = this.resolveTransportUrlForAttempt();
       const transport = transportFactory({
@@ -7423,6 +7445,24 @@ export class DaemonClientCore {
     });
   }
 
+  /** FULCRA(pairing): the devices paired with this host. */
+  async listPairedDevices(requestId?: string) {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "daemon.list_paired_devices.request" },
+      responseType: "daemon.list_paired_devices.response",
+    });
+  }
+
+  /** Removes a paired device and ends its open connections. */
+  async revokePairedDevice(deviceId: string, requestId?: string) {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "daemon.revoke_paired_device.request", deviceId },
+      responseType: "daemon.revoke_paired_device.response",
+    });
+  }
+
   async collectDiagnostics(requestId?: string): Promise<DiagnosticsPayload> {
     return this.sendNamespacedCorrelatedSessionRequest({
       requestId,
@@ -8720,6 +8760,39 @@ export class DaemonClientCore {
     if (this.lastServerInfoMessage?.features?.daemonPasswordManagement !== true) {
       throw new Error("Update the host to manage the daemon password.");
     }
+  }
+
+  /** Encrypts the relay channel. Loaded lazily so non-E2EE clients never import @getpaseo/relay. */
+  private async wrapRelayEncryption(
+    baseFactory: DaemonTransportFactory,
+    daemonPublicKeyB64: string,
+  ): Promise<DaemonTransportFactory> {
+    const options = {
+      baseFactory,
+      daemonPublicKeyB64,
+      logger: this.logger,
+      ...(this.relaySecurityFloorValue ? { minimumMode: this.relaySecurityFloorValue } : {}),
+      onSecurityMode: (mode: RelaySecurityMode) => {
+        if (mode === "protected") this.relaySecurityFloorValue = "protected";
+        this.config.e2ee?.onSecurityMode?.(mode);
+      },
+    };
+    const getDeviceKeyPair = this.config.e2ee?.getDeviceKeyPair;
+    if (!getDeviceKeyPair) {
+      const { createRelayE2eeTransportFactory } =
+        await import("./daemon-client-relay-e2ee-transport.js");
+      return createRelayE2eeTransportFactory(options);
+    }
+    const { createExistingDeviceTransportFactory } =
+      await import("./daemon-client-relay-existing-device-transport.js");
+    const directDevice = this.config.e2ee?.directDevice === true;
+    const urlServerId = () => new URL(this.config.url).searchParams.get("serverId") ?? "";
+    return createExistingDeviceTransportFactory({
+      ...options,
+      serverId: this.config.e2ee?.serverId ?? (directDevice ? "" : urlServerId()),
+      getDeviceKeyPair,
+      ...(directDevice ? { directDevice: true } : {}),
+    });
   }
 
   private resolveTransportUrlForAttempt(): string {

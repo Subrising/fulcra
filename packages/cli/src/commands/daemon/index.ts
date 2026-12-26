@@ -53,6 +53,12 @@ const DAEMON_SUBCOMMAND_MANIFEST: readonly DaemonSubcommandManifestEntry[] = [
     load: async () => (await import("./pair.js")).pairCommand(),
   },
   {
+    name: "devices",
+    description: "List or remove paired devices of a host",
+    hasOptions: true,
+    load: async () => (await import("./devices.js")).devicesCommand(),
+  },
+  {
     name: "config",
     description: "Read or edit persistent local configuration (local operation)",
     hasOptions: false,

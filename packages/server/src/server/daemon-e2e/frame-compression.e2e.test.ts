@@ -667,6 +667,7 @@ describe("FrameTransport deflate-raw E2E", () => {
             clientId: `relay-bench-${label}`,
             webSocketFactory: metered.webSocketFactory,
             e2ee: { enabled: true, daemonPublicKeyB64: offer.daemonPublicKeyB64 },
+            deviceAuth: { credential: "f".repeat(43), claim: offer.pairing },
             ...(frameCodecs ? { frameCodecs } : {}),
             reconnect: { enabled: false },
           });

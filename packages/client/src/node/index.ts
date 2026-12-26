@@ -13,19 +13,22 @@ import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { DaemonClient, type DaemonClientConfig } from "../daemon-client.js";
 import { HostTransportBudget } from "./buffering.js";
 import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+import { hostDeviceAuth } from "./device-auth.js";
 
 export function createHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url"> & Pick<HostTransportOptions, "webSocketAgent" | "sshEnv">,
+  config: Omit<DaemonClientConfig, "url"> &
+    Pick<HostTransportOptions, "webSocketAgent" | "sshEnv"> & { deviceSecret?: Uint8Array },
   budget?: HostTransportBudget,
 ): DaemonClient {
   const target = parseHostTarget(connection);
-  const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
+  const { webSocketAgent, sshEnv, transportFactory, deviceSecret, ...clientConfig } = config;
   return new DaemonClient({
     ...clientConfig,
     frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
+    ...hostDeviceAuth(connection, deviceSecret),
     transportFactory:
       transportFactory ??
       createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),

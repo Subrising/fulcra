@@ -4,6 +4,7 @@ import { DaemonClientCore, type DaemonClientConfig } from "../daemon-client-core
 import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
 import { HostTransportBudget } from "./buffering.js";
 import { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+import { hostDeviceAuth } from "./device-auth.js";
 
 export { parseHostTarget };
 export { HostTransportBudget } from "./buffering.js";
@@ -26,17 +27,19 @@ export {
  */
 export function createLeanHostClient(
   connection: string,
-  config: Omit<DaemonClientConfig, "url"> & Pick<HostTransportOptions, "webSocketAgent" | "sshEnv">,
+  config: Omit<DaemonClientConfig, "url"> &
+    Pick<HostTransportOptions, "webSocketAgent" | "sshEnv"> & { deviceSecret?: Uint8Array },
   budget?: HostTransportBudget,
 ): DaemonClientCore {
   const target = parseHostTarget(connection);
-  const { webSocketAgent, sshEnv, transportFactory, ...clientConfig } = config;
+  const { webSocketAgent, sshEnv, transportFactory, deviceSecret, ...clientConfig } = config;
   return new DaemonClientCore({
     ...clientConfig,
     frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
     protocolCodec: clientConfig.protocolCodec ?? leanProtocolCodec,
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
+    ...hostDeviceAuth(connection, deviceSecret),
     transportFactory:
       transportFactory ??
       createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),

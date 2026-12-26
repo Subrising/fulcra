@@ -1855,6 +1855,18 @@ export const DaemonGetPairingOfferRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// FULCRA(pairing): the two messages have the names and fields of 0.2.48.
+export const DaemonListPairedDevicesRequestSchema = z.object({
+  type: z.literal("daemon.list_paired_devices.request"),
+  requestId: z.string(),
+});
+
+export const DaemonRevokePairedDeviceRequestSchema = z.object({
+  type: z.literal("daemon.revoke_paired_device.request"),
+  requestId: z.string(),
+  deviceId: z.string(),
+});
+
 export const DaemonConfigReloadRequestSchema = z.object({
   type: z.literal("daemon.config.reload.request"),
   requestId: z.string(),
@@ -4200,6 +4212,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonGetStatusRequestSchema,
   DaemonTailscaleSetRequestSchema,
   DaemonGetPairingOfferRequestSchema,
+  DaemonListPairedDevicesRequestSchema,
+  DaemonRevokePairedDeviceRequestSchema,
   DaemonConfigReloadRequestSchema,
   DaemonAuthPasswordSetRequestSchema,
   HubManagementDaemonConnectRequestSchema,
@@ -6502,6 +6516,31 @@ export const HubManagementDaemonDisconnectResponseSchema = z.object({
 export const HubManagementDaemonPermissionsUpdateResponseSchema = z.object({
   type: z.literal("hub.management.daemon.permissions.update.response"),
   payload: z.object({ requestId: z.string(), status: HubRelationshipStatusSchema }),
+});
+
+export const DaemonListPairedDevicesResponseSchema = z.object({
+  type: z.literal("daemon.list_paired_devices.response"),
+  payload: z.object({
+    requestId: z.string(),
+    devices: z.array(
+      z
+        .object({
+          deviceId: z.string(),
+          name: z.string(),
+          createdAt: z.string(),
+          firstSeenAt: z.string().nullable().optional(),
+          lastSeenAt: z.string().nullable(),
+          connected: z.boolean(),
+        })
+        .passthrough(),
+    ),
+    warning: z.string().optional(),
+  }),
+});
+
+export const DaemonRevokePairedDeviceResponseSchema = z.object({
+  type: z.literal("daemon.revoke_paired_device.response"),
+  payload: z.object({ requestId: z.string() }),
 });
 
 export const DaemonGetPairingOfferResponseSchema = z.object({
@@ -8830,6 +8869,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonGetStatusResponseSchema,
   DaemonTailscaleSetResponseSchema,
   DaemonGetPairingOfferResponseSchema,
+  DaemonListPairedDevicesResponseSchema,
+  DaemonRevokePairedDeviceResponseSchema,
   DaemonConfigReloadResponseSchema,
   DaemonAuthPasswordSetResponseSchema,
   HubManagementDaemonConnectResponseSchema,
@@ -9535,6 +9576,13 @@ export const WSHelloMessageSchema = z.object({
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("password"), password: z.string() }),
       z.object({ kind: z.literal("localCredential"), token: z.string() }),
+      // FULCRA(pairing): a paired relay device. `claim` comes from a pairing link and works once.
+      z.object({
+        kind: z.literal("device"),
+        credential: z.string().min(32).max(128),
+        claim: z.object({ id: z.string().max(64), secret: z.string().max(128) }).optional(),
+        password: z.string().optional(),
+      }),
     ])
     .optional(),
   appVersion: z.string().optional(),

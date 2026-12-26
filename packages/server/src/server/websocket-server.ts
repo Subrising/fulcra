@@ -183,6 +183,12 @@ import {
 import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
+import { DEVICE_NOT_PAIRED, resolveDeviceAdmission } from "./pairing/device-admission.js";
+import {
+  listPairedDevices,
+  revokePairedDevice,
+  startPairingSweep,
+} from "./pairing/paired-devices.js";
 import { EXISTING_DEVICE_PROTOCOL } from "./websocket/secure-relay-ingress.js";
 import {
   WebSocketRuntimeMetricsWindow,
@@ -229,6 +235,7 @@ export interface ExternalSocketMetadata {
 export type SessionAuthMethod =
   | "existing_device"
   | "local_credential"
+  | "paired_device"
   | "password"
   | "unprotected"
   | "header_bearer"
@@ -644,6 +651,7 @@ interface SocketSessionOptions {
   onLifecycleIntent?: (intent: SessionLifecycleIntent) => void;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
+  pairedDevices?: SessionOptions["pairedDevices"];
   listConnectedClients?: SessionOptions["listConnectedClients"];
   observeConnectedClients?: SessionOptions["observeConnectedClients"];
   getSessionIdForTunnel?: () => string | undefined;
@@ -818,6 +826,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly workspaceAutoName: WorkspaceAutoName;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly paseoHome: string;
+  private readonly stopPairingSweep: () => void;
   private readonly connectedHosts: ConnectedHosts;
   private readonly connectedClientsNotifier = createConnectedClientsNotifier();
 
@@ -1131,6 +1140,7 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceAutoName = workspaceAutoName;
     this.downloadTokenStore = downloadTokenStore;
     this.paseoHome = paseoHome;
+    this.stopPairingSweep = startPairingSweep(paseoHome);
     this.connectedHosts = new ConnectedHosts({
       home: paseoHome,
       self: { serverId, label: getHostName(), version: this.daemonVersion },
@@ -1488,7 +1498,9 @@ export class VoiceAssistantWebSocketServer {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
     }
-    await this.attachSocket(ws, undefined, metadata, false, admission, initialHello);
+    // A caller that names no transport did not prove that the socket is local.
+    const external = metadata ?? { transport: "relay" as const };
+    await this.attachSocket(ws, undefined, external, false, admission, initialHello);
   }
 
   public async attachPluginSocket(
@@ -1575,6 +1587,7 @@ export class VoiceAssistantWebSocketServer {
     this.archiveHeads.close();
     this.connectedClientsNotifier.close();
     await this.agentMessages.close();
+    this.stopPairingSweep();
     await this.connectedHosts.close();
     this.unsubscribeSpeechReadiness?.();
     this.unsubscribeSpeechReadiness = null;
@@ -2032,6 +2045,7 @@ export class VoiceAssistantWebSocketServer {
         this.listConnectedClientsForSession(connection?.session ?? null, options),
       observeConnectedClients: (listener) => this.connectedClientsNotifier.observe(listener),
       getSessionIdForTunnel: () => connection?.session.getSessionId(),
+      pairedDevices: this.pairedDevicesControl,
       getPasswordStatus: () => this.passwordStore.getStatus(),
       setDaemonPassword: (input) => {
         if (!connection) {
@@ -2197,6 +2211,7 @@ export class VoiceAssistantWebSocketServer {
       providerSnapshotManager: this.providerSnapshotManager,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
+      pairedDevices: options.pairedDevices,
       scriptRuntimeStore: this.scriptRuntimeStore ?? undefined,
       workspaceSetupObservation: this.workspaceSetupObservation,
       workspaceSetupRuntime: this.workspaceSetupRuntime,
@@ -2456,16 +2471,14 @@ export class VoiceAssistantWebSocketServer {
     if (pending.admission) return true;
     try {
       const versionBefore = this.passwordStore.getVersion();
-      const resolved = await resolveSessionAdmission({
-        credential: message.auth,
-        passwordHash: this.passwordStore.getPasswordHash(),
-        verifyPassword: (candidate) => this.passwordStore.verify(candidate),
-      });
+      const resolved = await this.resolveHelloAdmission(message, pending);
       if (this.pendingConnections.get(ws) !== pending) return false;
       if ("rejection" in resolved) {
         this.clearPendingConnection(ws);
         if (resolved.rejection === "throttled") {
           this.closeThrottledHello(ws);
+        } else if (resolved.rejection === "device_not_paired") {
+          await this.rejectHello(ws, message, DEVICE_NOT_PAIRED);
         } else {
           await this.rejectHello(ws, message, {
             reason: resolved.rejection,
@@ -2500,6 +2513,22 @@ export class VoiceAssistantWebSocketServer {
       }
       return false;
     }
+  }
+
+  /** Only the daemon's own listener is a "direct" socket. Everything else needs a paired device. */
+  private resolveHelloAdmission(message: WSHelloMessage, pending: PendingConnection) {
+    const passwordHash = this.passwordStore.getPasswordHash();
+    const verifyPassword = (candidate: string) => this.passwordStore.verify(candidate);
+    if (pending.identity.transport === "direct") {
+      return resolveSessionAdmission({ credential: message.auth, passwordHash, verifyPassword });
+    }
+    return resolveDeviceAdmission({
+      home: this.paseoHome,
+      hello: message,
+      passwordHash,
+      verifyPassword,
+      logger: pending.connectionLogger,
+    });
   }
 
   private closeThrottledHello(ws: WebSocketLike): void {
@@ -3072,9 +3101,51 @@ export class VoiceAssistantWebSocketServer {
     );
   }
 
+  private readonly pairedDevicesControl = {
+    list: () =>
+      listPairedDevices(this.paseoHome, (deviceId) =>
+        [...this.sessions.values()].some((c) => c.principalId === `device:${deviceId}`),
+      ),
+    revoke: async (deviceId: string) => {
+      await revokePairedDevice(this.paseoHome, deviceId);
+      await this.disconnectDevice(deviceId);
+    },
+  };
+
+  /** A removed device loses its open connections too, with everything they opened. */
+  private async disconnectDevice(deviceId: string): Promise<void> {
+    const principalId = `device:${deviceId}`;
+    this.updatePrincipalPermissions(principalId, []);
+    for (const [socket, pending] of this.pendingConnections) {
+      if (pending.admission?.principalId !== principalId) continue;
+      this.clearPendingConnection(socket);
+      socket.close(WS_CLOSE_DAEMON_AUTH_FAILED, "Device unpaired");
+    }
+    const connections = new Set([
+      ...this.sessions.values(),
+      ...this.externalSessionsByKey.values(),
+    ]);
+    for (const connection of connections) {
+      if (connection.principalId !== principalId) continue;
+      await this.endConnection(connection, "Device unpaired", "Paired device removed");
+    }
+  }
+
   private async evictConnectionAfterPasswordChange(
     connection: SessionConnection,
     closeReason: "Password required" | "Incorrect password",
+  ): Promise<void> {
+    await this.endConnection(
+      connection,
+      closeReason,
+      "Session evicted after daemon password change",
+    );
+  }
+
+  private async endConnection(
+    connection: SessionConnection,
+    closeReason: string,
+    logMessage: string,
   ): Promise<void> {
     if (connection.lifecycle === "reconnectable") {
       if (connection.externalDisconnectCleanupTimeout) {
@@ -3098,7 +3169,7 @@ export class VoiceAssistantWebSocketServer {
       }
     }
     this.networkTunnel.revokeSession(connection.session.getSessionId());
-    await this.cleanupConnection(connection, "Session evicted after daemon password change");
+    await this.cleanupConnection(connection, logMessage);
   }
 
   private broadcastDaemonConfigChanged(config: MutableDaemonConfig): void {

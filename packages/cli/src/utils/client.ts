@@ -20,7 +20,7 @@ import {
   normalizeLoopbackToLocalhost,
   parseConnectionUri,
 } from "@getpaseo/protocol/daemon-endpoints";
-import { getOrCreateCliClientId } from "./client-id.js";
+import { getOrCreateCliClientId, getOrCreateCliDeviceSecret } from "./client-id.js";
 import { resolveCliVersion } from "../version.js";
 
 type DaemonClient = DaemonClientCore;
@@ -197,7 +197,10 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
         ? readLegacyLocalCredential(home)
         : await resolveLegacyLocalCredentialForPreIpcEndpoint(home, host);
   }
+  const parsedHost = parseHostTarget(host);
+  const pairedByLink = parsedHost.kind === "socket" && parsedHost.offer !== undefined;
   const client = createLeanHostClient(host, {
+    ...(pairedByLink ? { deviceSecret: await getOrCreateCliDeviceSecret(home) } : {}),
     clientId: await getOrCreateCliClientId(home),
     clientType: "cli",
     clientInfo: resolveCliClientInfo(),

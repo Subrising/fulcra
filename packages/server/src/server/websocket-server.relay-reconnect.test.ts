@@ -23,6 +23,8 @@ import {
 } from "@getpaseo/protocol/terminal-stream-protocol";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { APPLICATION_SOCKET_LEASE_MS } from "./websocket/physical-socket.js";
+import { mintPairingClaim } from "./pairing/claim-store.js";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 
 type SocketListener = (...args: unknown[]) => void;
 
@@ -254,7 +256,15 @@ function createWorkspaceAutoNameStub(): WorkspaceAutoName {
   });
 }
 
+/** The session mechanics below start after admission. The pairing gate has its own tests. */
+const ADMITTED = {
+  principalId: "owner",
+  permissions: DAEMON_PERMISSIONS,
+  authMethod: "unprotected" as const,
+};
+
 function createServer(options?: {
+  paseoHome?: string;
   speechReadiness?: SpeechReadinessSnapshot | null;
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
@@ -287,7 +297,7 @@ function createServer(options?: {
     }),
     createStub<AgentStorage>({ onRecordChange: () => () => {} }),
     createStub<DownloadTokenStore>({}),
-    "/tmp/paseo-test",
+    options?.paseoHome ?? "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
     {
@@ -448,7 +458,7 @@ async function attachRelayAndHello(params: {
   socket: MockSocket;
   clientId: string;
 }) {
-  await params.server.attachExternalSocket(params.socket, { transport: "relay" });
+  await params.server.attachExternalSocket(params.socket, { transport: "relay" }, ADMITTED);
   params.socket.emit("message", JSON.stringify(createHelloMessage(params.clientId)));
   await vi.waitFor(() => expect(params.socket.sent.length).toBeGreaterThan(0));
   const envelope = parseSentEnvelope(params.socket.sent[0]);
@@ -519,14 +529,14 @@ describe("relay external socket reconnect behavior", () => {
     }
     const failed = new ThrowOnceSocket();
     try {
-      await server.attachExternalSocket(failed, { transport: "relay" });
+      await server.attachExternalSocket(failed, { transport: "relay" }, ADMITTED);
       failed.emit("message", JSON.stringify(createHelloMessage("plugin:not-a-plugin")));
       await vi.waitFor(() => expect(failed.readyState).toBe(3));
       const initiallyFailed = new ThrowOnceSocket();
       await server.attachExternalSocket(
         initiallyFailed,
         { transport: "relay" },
-        null,
+        ADMITTED,
         createHelloMessage("plugin:initially-invalid"),
       );
       await vi.waitFor(() => expect(initiallyFailed.readyState).toBe(3));
@@ -550,47 +560,51 @@ describe("relay external socket reconnect behavior", () => {
       await server.close();
     }
   });
-  test("admits a relay hello password, but rejects a wrong or missing password", async () => {
-    const server = createServer({
-      auth: {
-        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
-      },
-    });
+  test("gives a relay socket rights only with a claim or a known credential", async () => {
+    const home = createTempDirSync("relay-gate-");
+    const password = "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW";
+    const server = createServer({ paseoHome: home, auth: { password } });
+    const claim = mintPairingClaim(home);
+    const credential = "c".repeat(43);
+    const hello = async (auth: object | undefined) => {
+      const socket = new MockSocket();
+      await server.attachExternalSocket(socket, { transport: "relay" });
+      const capabilities = { [CLIENT_CAPS.evolvableHelloRejection]: true };
+      const message = createHelloMessage("relay-device", { capabilities });
+      socket.emit("message", JSON.stringify({ ...message, auth }));
+      await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+      return socket;
+    };
+    const refused = async (auth: object | undefined, reason: string) => {
+      const socket = await hello(auth);
+      await vi.waitFor(() => expect(socket.readyState).toBe(3));
+      expect(JSON.stringify(socket.sent)).not.toContain("server_info");
+      expect(JSON.stringify(socket.sent)).toContain(reason);
+    };
     try {
-      const passwordSocket = new MockSocket();
-      await server.attachExternalSocket(passwordSocket, { transport: "relay" });
-      passwordSocket.emit(
-        "message",
-        JSON.stringify({
-          ...createHelloMessage("relay-password"),
-          auth: { kind: "password", password: "correct-password" },
-        }),
-      );
-      await vi.waitFor(() => expect(sentServerInfoEnvelopes(passwordSocket)).toHaveLength(1));
+      await refused(undefined, "device_not_paired");
+      await refused({ kind: "password", password: "correct-password" }, "device_not_paired");
+      await refused({ kind: "device", credential }, "password_required");
+      await refused({ kind: "device", credential, claim, password: "wrong" }, "incorrect_password");
+      const good = { kind: "device", credential, password: "correct-password" };
+      await refused(good, "device_not_paired");
+      await refused({ ...good, claim: { id: claim.id, secret: "wrong" } }, "device_not_paired");
+      expect(sessionMock.instances).toHaveLength(0);
+      await hello({ ...good, claim: { id: claim.id, secret: claim.secret } });
+      await vi.waitFor(() => expect(sessionMock.instances).toHaveLength(1));
+    } finally {
+      await server.close();
+    }
+  });
 
-      const legacySocket = new MockSocket();
-      await server.attachExternalSocket(legacySocket, { transport: "relay" });
-      legacySocket.emit("message", JSON.stringify(createHelloMessage("relay-legacy")));
-      await vi.waitFor(() => expect(legacySocket.readyState).toBe(3));
-      expect(sentServerInfoEnvelopes(legacySocket)).toHaveLength(0);
-
-      const wrongSocket = new MockSocket();
-      await server.attachExternalSocket(wrongSocket, { transport: "relay" });
-      wrongSocket.emit(
-        "message",
-        JSON.stringify({
-          ...createHelloMessage("relay-wrong"),
-          auth: { kind: "password", password: "wrong" },
-        }),
-      );
-      await vi.waitFor(() => expect(wrongSocket.readyState).toBe(3));
-      expect(wrongSocket.sent).toContain(
-        JSON.stringify({
-          type: "hello.rejected",
-          reason: "incorrect_password",
-          accepts: ["password"],
-        }),
-      );
+  test("treats a socket with no transport named as a relay socket", async () => {
+    const server = createServer({ paseoHome: createTempDirSync("relay-gate-") });
+    const socket = new MockSocket();
+    try {
+      await server.attachExternalSocket(socket);
+      socket.emit("message", JSON.stringify(createHelloMessage("no-transport")));
+      await vi.waitFor(() => expect(socket.readyState).toBe(3));
+      expect(sessionMock.instances).toHaveLength(0);
     } finally {
       await server.close();
     }
@@ -748,7 +762,7 @@ describe("relay external socket reconnect behavior", () => {
   test("rejects ordinary sockets that claim the reserved plugin client id", async () => {
     const server = createServer();
     const socket = new MockSocket();
-    await server.attachExternalSocket(socket, { transport: "relay" });
+    await server.attachExternalSocket(socket, { transport: "relay" }, ADMITTED);
     socket.emit("message", JSON.stringify(createHelloMessage("plugin:not-a-plugin")));
 
     await vi.waitFor(() => expect(socket.readyState).toBe(3));
@@ -801,7 +815,7 @@ describe("relay external socket reconnect behavior", () => {
 
     const lateSocket = new MockSocket();
     try {
-      await server.attachExternalSocket(lateSocket, { transport: "relay" });
+      await server.attachExternalSocket(lateSocket, { transport: "relay" }, ADMITTED);
       lateSocket.emit("message", JSON.stringify(createHelloMessage("late-client")));
 
       expect({
@@ -820,7 +834,7 @@ describe("relay external socket reconnect behavior", () => {
   test("accepts plugin startup sessions while application sessions remain paused", async () => {
     const server = createServer({ startPaused: true });
     const applicationSocket = new MockSocket();
-    await server.attachExternalSocket(applicationSocket, { transport: "relay" });
+    await server.attachExternalSocket(applicationSocket, { transport: "relay" }, ADMITTED);
     expect(applicationSocket.readyState).toBe(3);
 
     const pluginSocket = new MockSocket();
@@ -937,7 +951,7 @@ describe("relay external socket reconnect behavior", () => {
       closeReason = typeof reason === "string" ? reason : "";
     });
 
-    await server.attachExternalSocket(socket, { transport: "relay" });
+    await server.attachExternalSocket(socket, { transport: "relay" }, ADMITTED);
     socket.emit(
       "message",
       JSON.stringify({
@@ -959,10 +973,14 @@ describe("relay external socket reconnect behavior", () => {
     const server = createServer({ logger });
     const socket = new MockSocket();
 
-    await server.attachExternalSocket(socket, {
-      transport: "relay",
-      relayConnectionId: "relay-conn-1",
-    });
+    await server.attachExternalSocket(
+      socket,
+      {
+        transport: "relay",
+        relayConnectionId: "relay-conn-1",
+      },
+      ADMITTED,
+    );
     socket.emit("message", JSON.stringify(createHelloMessage("cid-control-log")));
     await vi.waitFor(() => expect(sentServerInfoEnvelopes(socket)).toHaveLength(1));
     socket.emit(

@@ -21,6 +21,9 @@ export function parseDaemonPermissions(values: readonly string[]): DaemonPermiss
 }
 
 export const OWNER_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS;
+/** What a device paired over the relay gets: the owner's rights without access administration. */
+export const RELAY_DEVICE_DEFAULT_PERMISSIONS: readonly DaemonPermission[] =
+  OWNER_PERMISSIONS.filter((permission) => permission !== "access.manage");
 
 export class PermissionCeilingError extends Error {
   readonly missingPermissions: readonly DaemonPermission[];
