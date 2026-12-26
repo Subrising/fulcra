@@ -61,6 +61,7 @@ export function pairCommand(): Command {
     new Command("pair").description("Print the daemon pairing QR code and link"),
   )
     .option("--relay", "Enable relay without prompting")
+    .allowExcessArguments(false)
     .action(
       withGlobalOptions((options: PairOptions, _command: Command) => runPairCommand(options)),
     );

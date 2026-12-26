@@ -10,6 +10,7 @@ import {
   type WorkspaceDescriptorPayload,
 } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../atomic-file.js";
+import { toWireError } from "../wire-error.js";
 import { generateWorkspaceId } from "../workspace-registry-model.js";
 
 type Observer = (snapshot: CreationSnapshot) => void;
@@ -137,6 +138,7 @@ export class CreationService {
 
   async create(input: CreationInput, observer?: Observer): Promise<CreationSnapshot> {
     const identity = identityFor(input.kind, input.key);
+<<<<<<< HEAD
     const previous = this.admission;
     const admitted = withinDeadline(
       this.options.admissionTimeoutMs ?? ADMISSION_TIMEOUT_MS,
@@ -192,6 +194,53 @@ export class CreationService {
         return { completion, snapshot };
       },
     );
+=======
+    const admitted = this.admission.then(async () => {
+      await mkdir(this.directory, { recursive: true });
+      const fingerprint = digest(input.request);
+      let record = await this.read(identity);
+      if (!record) record = await this.readLegacyAgent(input, fingerprint);
+      if (record && record.fingerprint !== fingerprint)
+        throw new Error(`${input.kind}_request_key_conflict`);
+      const running = this.active.get(identity);
+      if (running && record) return { completion: running, snapshot: record.snapshot };
+      if (record && !running) await this.adoptSavedAgent(identity, record, input);
+      if (record?.snapshot.phase === "completed") await this.validateCompleted(record.snapshot);
+      if (record?.snapshot.phase === "completed" || record?.snapshot.outcomeUnknown) {
+        return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
+      }
+      if (record?.inFlight) {
+        await this.publish(identity, record, {
+          phase: "failed",
+          error: `${input.kind}_request_outcome_unknown`,
+          failedStage: record.inFlight,
+          outcomeUnknown: true,
+        });
+        return { completion: Promise.resolve(record.snapshot), snapshot: record.snapshot };
+      }
+      if (!record) {
+        record = initialRecord(input, fingerprint);
+        // Persist identity before claiming resources. A failed admission can only retry these IDs.
+        await this.write(identity, record);
+      }
+      await this.claimResources(identity, record.snapshot, input);
+      if (record.snapshot.phase === "failed") {
+        await this.publish(identity, record, {
+          phase: record.snapshot.workspace ? "workspace_ready" : "accepted",
+          error: null,
+          errorCode: undefined,
+          failedStage: undefined,
+          outcomeUnknown: undefined,
+        });
+      }
+      const snapshot = record.snapshot;
+      // Defer the runner until admission has installed the initiating observer.
+      const completion = Promise.resolve().then(() => this.run(identity, record, input));
+      this.active.set(identity, completion);
+      void completion.finally(() => this.active.delete(identity)).catch(() => undefined);
+      return { completion, snapshot };
+    });
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
     this.admission = admitted.then(
       () => undefined,
       () => undefined,
@@ -290,10 +339,7 @@ export class CreationService {
       const stage = record.inFlight ?? "agent";
       const resourceId =
         stage === "workspace" ? record.snapshot.workspaceId : record.snapshot.agentId;
-      const code =
-        error instanceof Error && "code" in error && typeof error.code === "string"
-          ? error.code
-          : undefined;
+      const { code, message } = toWireError(error);
       const rejectedBeforeProvision = code === "directory_not_found" || code === "source_required";
       const unknown =
         code === "creation_timeout" ||
@@ -306,6 +352,7 @@ export class CreationService {
       // A failed provider startup with no registered resource can retry under the same ID.
       // A partially provisioned resource or an attempted prompt needs reconciliation.
       if (!unknown) record.inFlight = null;
+<<<<<<< HEAD
       try {
         await withinDeadline(this.options.receiptTimeoutMs ?? 10_000, () =>
           this.publish(identity, record, {
@@ -331,8 +378,44 @@ export class CreationService {
           outcomeUnknown: true,
         };
       }
+=======
+      await this.publish(identity, record, {
+        phase: "failed",
+        error: message,
+        errorCode: code,
+        failedStage: stage,
+        outcomeUnknown: unknown,
+      });
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
     }
     return record.snapshot;
+  }
+
+  /**
+   * An agent saved before its creation finished is the creation's outcome when no prompt was
+   * requested: nothing else was attempted, so the retry returns that agent instead of a failure.
+   */
+  private async adoptSavedAgent(
+    identity: string,
+    record: Record,
+    input: CreationInput,
+  ): Promise<void> {
+    const stoppedAtAgent =
+      record.inFlight === "agent" ||
+      (record.snapshot.outcomeUnknown === true && record.snapshot.failedStage === "agent");
+    if (input.kind !== "agent" || input.hasPrompt || !stoppedAtAgent) return;
+    const agent = await input.readAgent(record.snapshot.agentId!);
+    if (!agent) return;
+    record.inFlight = null;
+    await this.publish(identity, record, {
+      phase: "completed",
+      agent,
+      workspaceId: agent.workspaceId ?? record.snapshot.workspaceId,
+      error: null,
+      errorCode: undefined,
+      failedStage: undefined,
+      outcomeUnknown: undefined,
+    });
   }
 
   // COMPAT(agentRequestReceipts): added in v0.8.0, remove after 2027-03-11 once old creation receipts can expire.

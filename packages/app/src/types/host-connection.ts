@@ -1,6 +1,17 @@
-import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import {
+  buildConnectionOffer,
+  RELAY_ROUTE_ID_PATTERN,
+  type ConnectionOffer,
+} from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
+<<<<<<< HEAD
+=======
+  normalizeLoopbackToLocalhost,
+  parseHostPort,
+  serializeConnectionUri,
+  serializeRelayConnectionUri,
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   shouldUseTlsForDefaultHostedRelay,
 } from "@getpaseo/protocol/daemon-endpoints";
 import {
@@ -9,6 +20,7 @@ import {
 } from "@getpaseo/protocol/host-connection-schema";
 import {
   DEFAULT_SSH_DAEMON_PORT,
+  serializeSshTransportUri,
   validatePort,
   validateSshHost,
 } from "@getpaseo/protocol/ssh-transport";
@@ -48,7 +60,11 @@ export interface RelayHostConnection {
   relayEndpoint: string;
   useTls?: boolean;
   daemonPublicKeyB64: string;
+<<<<<<< HEAD
   deviceId?: string;
+=======
+  routeId?: string;
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   /**
    * Pinned once this daemon identity has negotiated protected endpoint
    * security, or when its pairing offer required it. Never cleared by a
@@ -163,15 +179,28 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
     return remoteSshConnectionEquals(left, right);
   }
   if (left.type === "relay" && right.type === "relay") {
+<<<<<<< HEAD
     return (
       left.relayEndpoint === right.relayEndpoint &&
       left.useTls === right.useTls &&
       left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
       left.deviceId === right.deviceId
     );
+=======
+    return relayHostConnectionEquals(left, right);
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   }
 
   return false;
+}
+
+function relayHostConnectionEquals(left: RelayHostConnection, right: RelayHostConnection): boolean {
+  return (
+    left.relayEndpoint === right.relayEndpoint &&
+    left.useTls === right.useTls &&
+    left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
+    left.routeId === right.routeId
+  );
 }
 
 function remoteSshConnectionEquals(
@@ -327,6 +356,7 @@ function hasProfileChanged(input: {
     connections,
   } = input;
   return (
+<<<<<<< HEAD
     (pairedRelay && Boolean(previous.pairingRequired)) ||
     matchingCount > 1 ||
     previous.serverId !== serverId ||
@@ -437,6 +467,33 @@ export function withLearnedDirectDeviceRoutes(
     preferredConnectionId: preferred,
     updatedAt: new Date().toISOString(),
   };
+=======
+    input.matchingCount > 1 ||
+    previous.serverId !== input.serverId ||
+    input.password !== previous.password ||
+    input.createdAt !== previous.createdAt ||
+    input.label !== previous.label ||
+    input.preferredConnectionId !== previous.preferredConnectionId ||
+    !hostLifecycleEquals(previous.lifecycle, input.lifecycle) ||
+    connections.length !== previous.connections.length ||
+    connections.some((candidate, index) => {
+      const old = previous.connections[index];
+      // Identity equality decides profile matching; the pin is policy on top of it.
+      return (
+        !old || !hostConnectionEquals(candidate, old) || !relaySecurityPinEquals(candidate, old)
+      );
+    })
+  );
+}
+
+export interface UpsertHostConnectionResult {
+  profiles: HostProfile[];
+  /**
+   * True when inserting the connection replaced a previously saved relay daemon key,
+   * indicating a new cryptographic daemon identity for that host.
+   */
+  identityReplaced: boolean;
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
 }
 
 export function upsertHostConnectionInProfiles(input: {
@@ -444,10 +501,15 @@ export function upsertHostConnectionInProfiles(input: {
   serverId: string;
   label?: string;
   connection: HostConnection;
+  preferConnection?: boolean;
   password?: string;
   now?: string;
+<<<<<<< HEAD
   preferConnection?: boolean;
 }): HostProfile[] {
+=======
+}): UpsertHostConnectionResult {
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   const serverId = input.serverId.trim();
   if (!serverId) {
     throw new Error("serverId is required");
@@ -485,26 +547,62 @@ export function upsertHostConnectionInProfiles(input: {
       createdAt: now,
       updatedAt: now,
     };
-    return [...existing, profile];
+    return { profiles: [...existing, profile], identityReplaced: false };
   }
 
   const matchedProfiles = matchingIndexes.map((index) => existing[index]);
   const prev = matchedProfiles.find((daemon) => daemon.serverId === serverId) ?? matchedProfiles[0];
+<<<<<<< HEAD
   const pairedRelay = input.connection.type === "relay" && Boolean(input.connection.deviceId);
   const nextConnections = upsertHostConnectionById(
     matchedProfiles
       .flatMap((daemon) => daemon.connections)
       .filter((connection) => !pairedRelay || connection.type !== "relay"),
     input.connection,
+=======
+  const savedConnections = matchedProfiles.flatMap((daemon) => daemon.connections);
+  // A host has one daemon identity. A relay connection with another key
+  // replaces it: routes to the old key go, and so does the password saved for
+  // the old daemon, so it is never sent to the new one.
+  const identityReplaced =
+    normalizedConnection.type === "relay" &&
+    findReplacedRelayKey(savedConnections, normalizedConnection.daemonPublicKeyB64) !== null;
+  const isRandomWindowsOwnerPipe =
+    normalizedConnection.type === "directPipe" &&
+    normalizedConnection.path.startsWith("\\\\.\\pipe\\paseo-owner-");
+  const keptConnections = (
+    identityReplaced
+      ? savedConnections.filter((connection) => connection.type !== "relay")
+      : savedConnections
+  ).filter(
+    (connection) =>
+      !isRandomWindowsOwnerPipe ||
+      connection.type !== "directPipe" ||
+      !connection.path.startsWith("\\\\.\\pipe\\paseo-owner-") ||
+      connection.id === normalizedConnection.id,
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   );
+  const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
+  const { password: savedPassword, ...prevWithoutPassword } = prev;
+  const nextPassword = password || (identityReplaced ? undefined : savedPassword);
   const nextLifecycle = prev.lifecycle;
   const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
+<<<<<<< HEAD
   const nextPreferredConnectionId = preferredConnectionAfter(
     prev.preferredConnectionId,
     nextConnections,
     input.connection.id,
     input.preferConnection,
   );
+=======
+  const keepsPreviousPreference =
+    !input.preferConnection &&
+    Boolean(prev.preferredConnectionId) &&
+    nextConnections.some((connection) => connection.id === prev.preferredConnectionId);
+  const nextPreferredConnectionId = keepsPreviousPreference
+    ? prev.preferredConnectionId!
+    : normalizedConnection.id;
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   const nextCreatedAt = matchedProfiles.reduce(
     (earliest, daemon) => (daemon.createdAt < earliest ? daemon.createdAt : earliest),
     prev.createdAt,
@@ -514,7 +612,7 @@ export function upsertHostConnectionInProfiles(input: {
     pairedRelay,
     matchingCount: matchingIndexes.length,
     serverId,
-    password,
+    password: nextPassword,
     createdAt: nextCreatedAt,
     label: nextLabel,
     preferredConnectionId: nextPreferredConnectionId,
@@ -523,13 +621,18 @@ export function upsertHostConnectionInProfiles(input: {
   });
 
   if (!changed) {
-    return existing;
+    return { profiles: existing, identityReplaced };
   }
 
   const nextProfile: HostProfile = {
+<<<<<<< HEAD
     ...prev,
     ...(pairedRelay ? { pairingRequired: undefined } : {}),
     ...(password ? { password } : {}),
+=======
+    ...prevWithoutPassword,
+    ...(nextPassword ? { password: nextPassword } : {}),
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
     serverId,
     label: nextLabel,
     lifecycle: nextLifecycle,
@@ -543,7 +646,7 @@ export function upsertHostConnectionInProfiles(input: {
   const matchingIndexSet = new Set(matchingIndexes);
   const next = existing.filter((_daemon, index) => !matchingIndexSet.has(index));
   next.splice(firstIndex, 0, nextProfile);
-  return next;
+  return { profiles: next, identityReplaced };
 }
 
 export function connectionFromListen(listen: string): HostConnection | null {
@@ -590,6 +693,41 @@ export function connectionFromListen(listen: string): HostConnection | null {
   }
 }
 
+/**
+ * The host connection string (`@getpaseo/protocol/host-target` grammar) that dials
+ * this connection, or null for a routed connection, which has no address of its own.
+ */
+export function hostConnectionUri(connection: HostConnection, serverId: string): string | null {
+  switch (connection.type) {
+    case "directTcp":
+      return serializeConnectionUri({
+        ...parseHostPort(connection.endpoint),
+        useTls: connection.useTls ?? false,
+      });
+    case "directSocket":
+      return `unix://${connection.path}`;
+    case "directPipe":
+      return `pipe://${connection.path}`;
+    case "remoteSsh":
+      return serializeSshTransportUri(connection);
+    case "relay": {
+      if (!serverId || !connection.daemonPublicKeyB64) return null;
+      return serializeRelayConnectionUri({
+        offer: buildConnectionOffer({
+          serverId,
+          daemonPublicKeyB64: connection.daemonPublicKeyB64,
+          endpoint: connection.relayEndpoint,
+          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          routeId: connection.routeId,
+          minimumSecurityMode: connection.minimumSecurityMode,
+        }),
+      });
+    }
+    case "routed":
+      return null;
+  }
+}
+
 export function relayConnectionFromOffer(offer: ConnectionOffer): RelayHostConnection {
   // COMPAT(oldRelayOfferTls): added in v0.1.73, remove after 2026-11-10.
   const useTls = offer.relay.useTls ?? shouldUseTlsForDefaultHostedRelay(offer.relay.endpoint);
@@ -600,6 +738,7 @@ export function relayConnectionFromOffer(offer: ConnectionOffer): RelayHostConne
     relayEndpoint,
     useTls,
     daemonPublicKeyB64: offer.daemonPublicKeyB64.trim(),
+    ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
     ...(offer.minimumSecurityMode ? { minimumSecurityMode: offer.minimumSecurityMode } : {}),
   };
 }
@@ -666,7 +805,11 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     relayEndpoint: z.string(),
     useTls: z.boolean().optional(),
     daemonPublicKeyB64: z.string(),
+<<<<<<< HEAD
     deviceId: z.string().optional(),
+=======
+    routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN).optional(),
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
     minimumSecurityMode: z.literal("protected").optional(),
   }),
 ]);
@@ -677,12 +820,12 @@ const StoredHostProfileSchema = z.strictObject({
   label: z.string().optional(),
   appearance: HostAppearanceSchema.optional(),
   lifecycle: z.strictObject({}).optional(),
-  connections: z.array(StoredHostConnectionSchema).min(1),
+  // Read one by one, so a connection kind another build wrote skips only that connection.
+  connections: z.array(z.unknown()).min(1),
   preferredConnectionId: z.string().nullable().optional(),
   createdAt: z.string().datetime({ offset: true }).optional(),
   updatedAt: z.string().datetime({ offset: true }).optional(),
 });
-export const StoredHostRegistrySchema = z.array(StoredHostProfileSchema);
 type StoredHostConnection = z.infer<typeof StoredHostConnectionSchema>;
 
 function normalizeStoredConnection(connection: StoredHostConnection): HostConnection | null {
@@ -739,7 +882,11 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
         relayEndpoint,
         ...(useTls !== undefined ? { useTls } : {}),
         daemonPublicKeyB64,
+<<<<<<< HEAD
         ...(connection.deviceId ? { deviceId: connection.deviceId } : {}),
+=======
+        ...(connection.routeId ? { routeId: connection.routeId } : {}),
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
         ...(connection.minimumSecurityMode
           ? { minimumSecurityMode: connection.minimumSecurityMode }
           : {}),
@@ -753,20 +900,37 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
 }
 
 export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
+  return readStoredHost(entry)?.profile ?? null;
+}
+
+interface StoredHostRead {
+  profile: HostProfile;
+  unreadableConnections: unknown[];
+  movedConnectionPassword: boolean;
+}
+
+function readStoredHost(entry: unknown): StoredHostRead | null {
   const result = StoredHostProfileSchema.safeParse(entry);
   if (!result.success) {
     return null;
   }
   const record = result.data;
   const serverId = record.serverId;
+  const storedConnections: StoredHostConnection[] = [];
+  const unreadableConnections: unknown[] = [];
+  for (const stored of record.connections) {
+    const parsed = StoredHostConnectionSchema.safeParse(stored);
+    if (parsed.success) storedConnections.push(parsed.data);
+    else unreadableConnections.push(stored);
+  }
   // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 once stored direct passwords have migrated.
-  const legacyPassword = record.connections.find(
+  const legacyPassword = storedConnections.find(
     (connection) => connection.type === "directTcp" && connection.password,
   );
   const password =
     record.password ?? (legacyPassword?.type === "directTcp" ? legacyPassword.password : undefined);
 
-  const connections = record.connections
+  const connections = storedConnections
     .map((connection) => normalizeStoredConnection(connection))
     .filter((connection): connection is HostConnection => connection !== null);
   if (connections.length === 0) {
@@ -783,6 +947,7 @@ export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
       : (connections[0]?.id ?? null);
 
   return {
+<<<<<<< HEAD
     serverId,
     ...(password ? { password } : {}),
     label,
@@ -793,7 +958,106 @@ export function normalizeStoredHostProfile(entry: unknown): HostProfile | null {
     preferredConnectionId,
     createdAt: record.createdAt ?? now,
     updatedAt: record.updatedAt ?? now,
+=======
+    profile: {
+      serverId,
+      ...(password ? { password } : {}),
+      label,
+      appearance: record.appearance ?? defaultHostAppearance(),
+      lifecycle: defaultLifecycle(),
+      connections,
+      preferredConnectionId,
+      createdAt: record.createdAt ?? now,
+      updatedAt: record.updatedAt ?? now,
+    },
+    unreadableConnections,
+    movedConnectionPassword: legacyPassword !== undefined,
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   };
+}
+
+/**
+ * Stored registry entries this build can't read, such as a connection kind added by a newer
+ * build. `writeHostRegistry` writes them back so that build still finds them.
+ */
+export interface UnreadableHostEntries {
+  hosts: unknown[];
+  connectionsByServerId: Map<string, unknown[]>;
+}
+
+export function readHostRegistry(stored: unknown[]): {
+  hosts: HostProfile[];
+  unreadable: UnreadableHostEntries;
+  // COMPAT(connectionPassword): added in v0.9.1, remove after 2027-03-24 with stored-password migration.
+  movedConnectionPassword: boolean;
+} {
+  const hosts: HostProfile[] = [];
+  const unreadable: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
+  let movedConnectionPassword = false;
+  for (const entry of stored) {
+    const read = readStoredHost(entry);
+    if (!read) {
+      unreadable.hosts.push(entry);
+      continue;
+    }
+    hosts.push(read.profile);
+    if (read.unreadableConnections.length > 0) {
+      unreadable.connectionsByServerId.set(read.profile.serverId, read.unreadableConnections);
+    }
+    movedConnectionPassword ||= read.movedConnectionPassword;
+  }
+  return { hosts, unreadable, movedConnectionPassword };
+}
+
+export function writeHostRegistry(
+  hosts: HostProfile[],
+  unreadable: UnreadableHostEntries,
+): unknown[] {
+  const savedServerIds = new Set(hosts.map((host) => host.serverId));
+  const written: unknown[] = hosts.map((host) => {
+    const kept = unreadable.connectionsByServerId.get(host.serverId);
+    return kept ? { ...host, connections: [...host.connections, ...kept] } : host;
+  });
+  for (const entry of unreadable.hosts) {
+    // A host this build saved again replaces the entry it couldn't read.
+    const serverId = readStoredServerId(entry);
+    if (serverId === null || !savedServerIds.has(serverId)) written.push(entry);
+  }
+  return written;
+}
+
+/** Drops the entries this build couldn't read for a host you removed. */
+export function forgetUnreadableHost(
+  unreadable: UnreadableHostEntries,
+  serverId: string,
+): UnreadableHostEntries {
+  const connectionsByServerId = new Map(unreadable.connectionsByServerId);
+  connectionsByServerId.delete(serverId);
+  return {
+    hosts: unreadable.hosts.filter((entry) => readStoredServerId(entry) !== serverId),
+    connectionsByServerId,
+  };
+}
+
+function readStoredServerId(entry: unknown): string | null {
+  if (typeof entry !== "object" || entry === null || !("serverId" in entry)) return null;
+  return typeof entry.serverId === "string" ? entry.serverId.trim() : null;
+}
+
+/**
+ * The saved relay daemon key that `daemonPublicKeyB64` would replace, or null
+ * when every saved relay connection already uses that key (or there is none).
+ */
+export function findReplacedRelayKey(
+  connections: readonly HostConnection[],
+  daemonPublicKeyB64: string,
+): string | null {
+  for (const connection of connections) {
+    if (connection.type === "relay" && connection.daemonPublicKeyB64 !== daemonPublicKeyB64) {
+      return connection.daemonPublicKeyB64;
+    }
+  }
+  return null;
 }
 
 export function hostHasConnection(host: HostProfile, connection: HostConnection): boolean {

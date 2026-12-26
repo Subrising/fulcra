@@ -1,5 +1,19 @@
+<<<<<<< HEAD
 import { LEGACY_CONTROLLER_PLUGIN_ID } from "@getpaseo/protocol/bundled-controller";
 const preferredHosts = new Map<string, string>();
+=======
+let preferredHosts = new Map<string, string>();
+const listeners = new Set<() => void>();
+
+export function subscribePluginContributionHosts(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getPluginContributionHosts(): ReadonlyMap<string, string> {
+  return preferredHosts;
+}
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
 
 /**
  * Key for the workspaces host chosen in this run of the app. It is held in memory only; the saved choice is
@@ -12,7 +26,9 @@ export function getPreferredPluginContributionHost(contributionId: string): stri
 }
 
 export function rememberPluginContributionHost(contributionId: string, serverId: string): void {
-  preferredHosts.set(contributionId, serverId);
+  if (preferredHosts.get(contributionId) === serverId) return;
+  preferredHosts = new Map(preferredHosts).set(contributionId, serverId);
+  for (const listener of listeners) listener();
 }
 
 /**

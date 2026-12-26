@@ -6,11 +6,35 @@
 </p>
 
 <p align="center">
+<<<<<<< HEAD
   <a href="https://github.com/Subrising/fulcra/releases/tag/v0.2.22"><img src="https://img.shields.io/badge/release-v0.2.22%20source-5E1623?style=flat-square" alt="Release v0.2.22 (source)"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache--2.0-5E1623?style=flat-square" alt="Licence Apache-2.0"></a>
   <img src="https://img.shields.io/badge/macOS-Apple%20silicon-FF8A5B?style=flat-square" alt="macOS Apple silicon">
   <img src="https://img.shields.io/badge/iPhone-build%20from%20source-FF8A5B?style=flat-square" alt="iPhone: build from source">
   <img src="https://img.shields.io/badge/Android-untested-8F857D?style=flat-square" alt="Android: untested">
+=======
+  <a href="https://github.com/getpaseo/paseo/stargazers">
+    <img src="https://img.shields.io/github/stars/getpaseo/paseo?style=flat&logo=github" alt="GitHub stars">
+  </a>
+  <a href="https://github.com/getpaseo/paseo/releases">
+    <img src="https://img.shields.io/github/v/release/getpaseo/paseo?style=flat&logo=github" alt="GitHub release">
+  </a>
+  <a href="https://x.com/moboudra">
+    <img src="https://img.shields.io/badge/%40moboudra-555?logo=x" alt="X">
+  </a>
+  <a href="https://discord.gg/jz8T2uahpH">
+    <img src="https://img.shields.io/badge/Discord-555?logo=discord" alt="Discord">
+  </a>
+  <a href="https://www.reddit.com/r/PaseoAI/">
+    <img src="https://img.shields.io/badge/Reddit-555?logo=reddit" alt="Reddit">
+  </a>
+</p>
+
+<p align="center">One interface for Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, Mistral Vibe, and Muse Code agents.</p>
+
+<p align="center">
+  <img src="https://paseo.sh/hero-mockup.png" alt="Paseo app screenshot" width="100%">
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
 </p>
 
 <p align="center">
@@ -25,6 +49,7 @@
 
 Fulcra keeps your Claude Code and Codex sessions running on your Mac and gives you one place to lead them. Each session keeps its conversation, its own Git worktree and its diffs. The Command Centre shows what needs you, a prime and project leads organise the work, and your phone picks up the same chat while the Mac keeps working. Your code, providers and credentials stay on the host.
 
+<<<<<<< HEAD
 ## Features
 
 <table>
@@ -43,6 +68,30 @@ Fulcra keeps your Claude Code and Codex sessions running on your Mac and gives y
   <tr>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/features/phone-dark.png"><img src="docs/assets/features/phone-light.png" alt="Check in from your phone: pair a phone and continue a chat while the Mac keeps working."></picture></td>
     <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/features/git-dark.png"><img src="docs/assets/features/git-light.png" alt="AI Git help: draft commit subjects and PR descriptions with an editable preview."></picture></td>
+=======
+- **Parallel agents:** Run many agents at once, each in its own worktree.
+- **Built-in orchestration:** Agents in Paseo can create worktrees, launch other agents, and talk to them, across providers.
+- **Complete development workflow:** Edit files, review diffs, open pull requests, and run terminals, in split panes you arrange how you want.
+- **Self-hosted:** Agents run on your machine with your full dev environment. Use your tools, your configs, and your skills.
+- **Multi-provider:** Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, Mistral Vibe, and Muse Code through the same interface. Pick the right model for each job.
+- **Voice control:** Dictate tasks or talk through problems in voice mode. Hands-free when you need it.
+- **Cross-device:** iOS, Android, desktop, web, and CLI. Start work at your desk, check in from your phone, script it from the terminal.
+- **Privacy-first:** No telemetry, tracking, or forced login. Remote access uses an optional end-to-end encrypted relay.
+
+[Run parallel tasks in Paseo](https://paseo.sh/docs/parallel-development): start agents in separate worktrees, review their diffs, run each app, and check it in the built-in browser.
+
+## Sponsors
+
+<!-- Sponsors: one cell per sponsor in the order of packages/website/src/data/sponsors.ts, two to a row, then "become a sponsor" cells up to three. -->
+<table>
+  <tr valign="top">
+    <td align="center" width="50%"><a href="https://hoplite.sh/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/hoplite-on-dark.svg"><img src="packages/website/public/sponsors/hoplite-on-light.svg" alt="Hoplite" height="56"></picture></a><br><sub>Hoplite runs swarms of coding agents in the cloud.</sub></td>
+    <td align="center" width="50%"><a href="https://encore.dev/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/encore-on-dark.svg"><img src="packages/website/public/sponsors/encore-on-light.svg" alt="Encore" height="56"></picture></a><br><sub>Encore lets AI agents ship to production safely, at scale, in your own cloud.</sub></td>
+  </tr>
+  <tr valign="top">
+    <td align="center" width="50%"><a href="https://logits.com/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/logits-on-dark.svg"><img src="packages/website/public/sponsors/logits-on-light.svg" alt="Logits" height="56"></picture></a><br><sub>Logits is a neolab that trains custom models and offers optimized inference for enterprises.</sub></td>
+    <td align="center" width="50%"><a href="https://my.host/?utm_source=paseo&utm_medium=readme&utm_campaign=sponsor"><picture><source media="(prefers-color-scheme: dark)" srcset="packages/website/public/sponsors/myhost-on-dark.svg"><img src="packages/website/public/sponsors/myhost-on-light.svg" alt="my.host" height="56"></picture></a><br><sub>my.host offers fast, affordable VPS servers, ready for your AI agents via MCP.</sub></td>
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
   </tr>
 </table>
 
@@ -96,12 +145,27 @@ Fulcra keeps your Claude Code and Codex sessions running on your Mac and gives y
 
 ## How it works
 
+<<<<<<< HEAD
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.png">
     <img src="docs/assets/how-it-works-light.png" width="900" alt="The Mac app and paired phone or web clients connect to the Fulcra host daemon on your Mac, directly or through an optional end-to-end encrypted relay. The daemon starts and resumes Claude Code and Codex CLI sessions and hosts the Command Centre.">
   </picture>
 </p>
+=======
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
+- [Codex](https://github.com/openai/codex)
+- [GitHub Copilot](https://github.com/features/copilot/cli/)
+- [OpenCode](https://github.com/anomalyco/opencode)
+- [Pi](https://pi.dev)
+- [Antigravity](https://paseo.sh/docs/supported-providers/antigravity)
+- [Mistral Vibe](https://paseo.sh/docs/providers/mistral-vibe)
+- [Muse Code](https://paseo.sh/docs/supported-providers/muse-code)
+- [fx](https://paseo.sh/docs/supported-providers/fx)
+- [Hoplite](https://paseo.sh/docs/supported-providers/hoplite)
+
+Paseo also runs Cursor, Gemini CLI, and many other agents. See [Supported providers](https://paseo.sh/docs/supported-providers) for the full list and setup steps.
+>>>>>>> refs/remotes/upstream/tags/v0.22.3
 
 The daemon on your Mac owns the sessions, worktrees and terminals and starts the provider CLIs. Clients authenticate to the host. The Command Centre controller requests work through the daemon bridge; it does not bypass the daemon to acquire provider or device authority. The relay transports encrypted frames and still sees connection metadata. Provider CLIs may send prompts and code to their configured provider services.
 
