@@ -22,7 +22,7 @@ import { resolvePaseoCliExecutablePath } from "./paseo-cli-path.js";
 import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { connectTerminalWorker, type TerminalWorkerConnection } from "./terminal-worker-client.js";
 import { launchTerminalWorker } from "./terminal-worker-launch.js";
-import { classifyTerminalWorkerProcess } from "./terminal-worker-ownership.js";
+import { identifyTerminalWorker } from "./terminal-worker-ownership.js";
 import {
   createTerminalWorkerProcessInspector,
   type TerminalWorkerProcessInspector,
@@ -52,6 +52,8 @@ import type {
 } from "./terminal-manager.js";
 import {
   classifyTerminalWorkerProtocol,
+  isUnsupportedForWorkerProtocol,
+  TERMINAL_WORKER_PROTOCOL_VERSION,
   type TerminalWorkerProtocolFit,
 } from "./terminal-worker-protocol.js";
 import type {
@@ -269,6 +271,9 @@ export function createWorkerTerminalManager(
     };
 
     const session: TerminalSession = {
+      get createdAt() {
+        return record.state.createdAt;
+      },
       get id() {
         return record.info.id;
       },
@@ -282,11 +287,20 @@ export function createWorkerTerminalManager(
         return record.info.workspaceId;
       },
       send(message: ClientMessage): void {
+        const workerProtocolVersion = worker.protocolVersion ?? TERMINAL_WORKER_PROTOCOL_VERSION;
+        if (isUnsupportedForWorkerProtocol({ type: "send", message }, workerProtocolVersion)) {
+          return;
+        }
         if (message.type === "resize") {
           record.state = {
             ...record.state,
             rows: message.rows,
             cols: message.cols,
+          };
+        } else if (message.type === "palette") {
+          record.state = {
+            ...record.state,
+            defaultColors: message.defaultColors,
           };
         }
         sendBestEffortRequest({ type: "send", terminalId: record.info.id, message });
@@ -356,6 +370,9 @@ export function createWorkerTerminalManager(
           cols: record.state.cols,
         };
       },
+      getDefaultColors() {
+        return record.state.defaultColors;
+      },
       hasOutput(): boolean {
         return record.state.hasOutput;
       },
@@ -374,6 +391,10 @@ export function createWorkerTerminalManager(
         for (const listener of Array.from(record.titleChangeListeners)) {
           listener(manualTitle);
         }
+        emitTerminalsChanged({
+          cwd: record.info.cwd,
+          terminals: listTerminalItemsForCwd(record.info.cwd),
+        });
       },
       getExitInfo(): TerminalExitInfo | null {
         return record.exitInfo;
@@ -997,6 +1018,11 @@ export interface StartWorkerTerminalManagerOptions {
   logger: Logger;
   getTerminalActivityUrl?: () => string | null;
   requestTimeoutMs?: number;
+  /**
+   * When false, skip launching a fresh terminal worker until the first terminal
+   * is created (existing workers are still adopted). Production leaves this true.
+   */
+  eagerLaunch?: boolean;
 }
 
 // The current worker plus one draining a previous protocol. Every live worker counts,
@@ -1042,20 +1068,23 @@ export async function startWorkerTerminalManager(
       toReap.push(file.path);
       continue;
     }
-    const worker = classifyTerminalWorkerProcess(record, await inspector.inspect(record.pid));
-    if (worker.status === "owned") {
+    const worker = await identifyTerminalWorker(record, { inspector });
+    if (worker.status === "owned" || worker.status === "unknown") {
+      if (worker.status === "unknown") {
+        // Its secret still proves it: only the worker that wrote the record can answer the
+        // hello below. An inconclusive socket probe does not authorize a signal.
+        logger.warn(
+          { recordPath: file.path, pid: record.pid, reason: worker.reason },
+          "Terminal worker socket probe inconclusive; attempting authentication",
+        );
+      }
       live.push({
         path: file.path,
         record,
         fit: classifyTerminalWorkerProtocol(record.protocolVersion),
       });
-    } else if (worker.status === "unknown") {
-      logger.warn(
-        { recordPath: file.path, pid: record.pid, reason: worker.reason },
-        "Cannot identify terminal worker; leaving its record",
-      );
     } else {
-      // Its programs lost their PTY with the worker and cannot be adopted.
+      // Stranded, gone, unrelated, or unverified refused-socket workers cannot be adopted.
       toReap.push(file.path);
     }
   }
@@ -1146,11 +1175,13 @@ export async function startWorkerTerminalManager(
     const reconnect = () => {
       recovery ??= (async () => {
         while (!recoveryState.stopped) {
-          const ownership = classifyTerminalWorkerProcess(
-            record,
-            await inspector.inspect(record.pid),
-          );
-          if (ownership.status === "gone" || ownership.status === "unrelated") {
+          const ownership = await identifyTerminalWorker(record, { inspector });
+          if (
+            ownership.status === "gone" ||
+            ownership.status === "unrelated" ||
+            ownership.status === "stranded" ||
+            ownership.status === "unverified"
+          ) {
             await reapTerminalWorkers({
               paseoHome: options.paseoHome,
               recordPaths: [terminalWorkerRecordPath(options.paseoHome, record.pid)],
@@ -1269,12 +1300,21 @@ export async function startWorkerTerminalManager(
   };
 
   await prune();
-  if (!current) {
+  if (!current && options.eagerLaunch !== false) {
     try {
       current = await startCurrent();
     } catch (error) {
-      if (!(error instanceof NoTerminalWorkerAvailableError)) throw error;
-      logger.warn(error.message);
+      if (error instanceof NoTerminalWorkerAvailableError) {
+        logger.warn(error.message);
+      } else {
+        // The daemon starts without terminals rather than not at all. A worker that cannot start
+        // here is launched again by the first terminal creation, which reports the same error
+        // if it still cannot.
+        logger.error(
+          { err: error },
+          "Terminal worker did not start; terminals are unavailable until one starts",
+        );
+      }
     }
   }
 
@@ -1292,8 +1332,9 @@ export async function startWorkerTerminalManager(
 }
 
 // Every worker that may still run in this home, one per record: a worker and its cleanup record
-// are listed as one. Unreadable records and workers that cannot be identified count; a worker
-// confirmed gone, or a pid reused by another process, does not.
+// are listed as one. Unreadable records, live workers (accepting or stranded), and workers
+// whose socket probe was inconclusive count; a worker confirmed gone, a pid proven to belong to
+// another process, or an unverified refused-socket record does not.
 async function countRunningTerminalWorkers(
   paseoHome: string,
   inspector: TerminalWorkerProcessInspector,
@@ -1306,8 +1347,10 @@ async function countRunningTerminalWorkers(
     }
     const { record } = file;
     if (!writtenDuringThisBoot({ startedAt: record.createdAt, bootId: record.bootId })) continue;
-    const worker = classifyTerminalWorkerProcess(record, await inspector.inspect(record.pid));
-    if (worker.status === "owned" || worker.status === "unknown") running += 1;
+    const worker = await identifyTerminalWorker(record, { inspector });
+    if (worker.status === "owned" || worker.status === "stranded" || worker.status === "unknown") {
+      running += 1;
+    }
   }
   return running;
 }
