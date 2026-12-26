@@ -32,6 +32,7 @@ export type HostTransportSpec =
 
 /** The shared saved-host and CLI grammar. Errors never echo credential-bearing input. */
 export function parseHostTarget(input: string): HostTarget {
+  refuseExposedPassword(input.trim());
   try {
     return parse(input.trim());
   } catch {
@@ -43,6 +44,41 @@ export function parseHostTarget(input: string): HostTarget {
     );
   }
 }
+/**
+ * FULCRA(pairing): a pairing link may carry the daemon password, only as
+ * `fulcra://pair?password=...#offer=...`. A web address would send it to a web server, so it is
+ * refused here, before anything dials.
+ */
+function refuseExposedPassword(input: string): void {
+  const web = /^https?:/i.test(input);
+  const exposed = web
+    ? /[?&]password=|^https?:\/\/[^/?#]*:[^/?#]*@/i.test(safeDecode(input))
+    : linkPassword(input) !== undefined && !input.startsWith("fulcra://pair?");
+  if (!exposed) return;
+  throw Object.assign(
+    new Error(
+      "A password is accepted only in a fulcra://pair link. Do not put it in a web address or another link.",
+    ),
+    { code: "invalid_connection" },
+  );
+}
+
+function safeDecode(input: string): string {
+  try {
+    return decodeURIComponent(input);
+  } catch {
+    return input;
+  }
+}
+
+/** The `password` of the part before `#offer=`. */
+function linkPassword(input: string): string | undefined {
+  const fragment = input.indexOf("#offer=");
+  const query = input.indexOf("?");
+  if (fragment < 0 || query < 0 || query > fragment) return undefined;
+  return new URLSearchParams(input.slice(query + 1, fragment)).get("password") || undefined;
+}
+
 /**
  * True when the connection's bytes never leave this machine. An SSH target dials a
  * loopback tunnel, and a relay forwards elsewhere, so neither is local.
@@ -62,7 +98,7 @@ function parse(input: string): HostTarget {
     return relayTarget(relay.offer, relay.password);
   }
   const offer = parseConnectionOfferFromUrl(input);
-  if (offer) return relayTarget(offer);
+  if (offer) return relayTarget(offer, linkPassword(input));
   if (
     input.startsWith("unix://") ||
     input.startsWith("pipe://") ||

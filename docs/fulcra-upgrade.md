@@ -97,6 +97,18 @@ Before switching any host, prove the old client can reconnect without user actio
 Check phone chat and dictation. Keep the previous working host available while testing another host.
 Keep existing routes during the transition. Verify each connected host before retiring its old route.
 
+### Daemon password in a pairing link
+
+A new device needs the one-time claim of the link and the daemon password in the same connection. The app asks for the password. `host add`, `host update --connection` and `--host` take one string, so that string may be `fulcra://pair?password=<password>#offer=<offer>`. Percent-encode `&`, `%`, `+` and `#` in the password. A password in a web address or in another link with an offer is refused before anything connects.
+
+Give the link on standard input (`host add -`, `host update <id> --connection -`). In the arguments, other programs on the computer can read it, and the command warns. `--host` has no standard input form.
+
+The daemon asks for the password on each connection, so the saved host keeps it in `hosts.json` (mode 600). `host ls` does not show it.
+
+For the review: the pairing gate is unchanged (claim and password). A wrong password does not use up the claim. There is no lockout: after 3 wrong passwords the daemon waits 0.5 s to 5 s before each check, and the claim ends after 10 minutes.
+
+`relay://` and `#connect=` links carry no claim. They cannot pair a new device.
+
 ### Shipped plugins run without a question
 
 The app asks before it runs the client code of a plugin from a host. It does not ask for `fulcra-inbox` and `fulcra-leads`

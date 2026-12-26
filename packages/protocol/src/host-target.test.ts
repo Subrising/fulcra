@@ -137,3 +137,37 @@ test("v3 offers and relay://?route= URIs dial routeId while keeping HostTarget.d
   expect(new URL(uriTarget.url).searchParams.get("serverId")).toBe(routeId);
   expect(uriTarget.description).not.toContain(routeId);
 });
+
+test("a pairing link may carry the password only in the fulcra scheme", () => {
+  const offer = Buffer.from(
+    JSON.stringify({
+      v: 2,
+      serverId: "srv_test",
+      daemonPublicKeyB64: "private-key",
+      relay: { endpoint: "localhost:6767", useTls: false },
+    }),
+  ).toString("base64url");
+  const link = `fulcra://pair?password=a%26b+c#offer=${offer}`;
+  expect(parseHostTarget(link)).toMatchObject({
+    password: "a&b c",
+    description: "relay://localhost:6767/srv_test",
+  });
+  expect(parseHostTarget(`fulcra://pair#offer=${offer}`)).not.toHaveProperty("password", "a&b c");
+});
+
+test.each([
+  "https://app.paseo.sh/?password=example-secret#offer=abc",
+  "http://app.paseo.sh/?x=1&password=example-secret#offer=abc",
+  "HTTPS://app.paseo.sh/#connect=relay%3A%2F%2Fh%3A1%2Fs%3Fkey%3Dk%26password%3Dexample-secret",
+  "https://alice:example-secret@app.paseo.sh/#offer=abc",
+  "paseo://pair?password=example-secret#offer=abc",
+])("a password in a web address or another link is refused without echoing it", (link) => {
+  let message = "";
+  try {
+    parseHostTarget(link);
+  } catch (error) {
+    message = String((error as Error).message);
+  }
+  expect(message).toContain("accepted only in a fulcra://pair link");
+  expect(message).not.toContain("example-secret");
+});
