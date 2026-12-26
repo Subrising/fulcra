@@ -264,17 +264,23 @@ describe("M1: the old default origin of an earlier build", () => {
 });
 
 describe("a write while a reader holds the file (Windows)", () => {
-  test("a removal is saved after a short refusal, and a lasting one is reported", async () => {
+  test("a removal waits for a reader in this process to close the file", async () => {
     const home = tempHome();
     const first = await pairDevice(home, A);
     const second = await pairDevice(home, B);
-    busyRenames.left = 3;
+    // The reader closes only when the event loop runs, as an async read does.
+    busyRenames.left = Number.POSITIVE_INFINITY;
+    setTimeout(() => (busyRenames.left = 0), 30);
     await revokePairedDevice(home, first);
     const { devices } = listPairedDevices(home, () => false);
     expect(devices.map((device) => device.deviceId)).toEqual([second]);
-    busyRenames.left = 1000;
-    await expect(revokePairedDevice(home, second)).rejects.toThrow(/NOT saved/);
-    expect(1000 - busyRenames.left).toBeLessThanOrEqual(30);
+  });
+
+  test("a file that stays held is reported, not waited for without end", async () => {
+    const home = tempHome();
+    const deviceId = await pairDevice(home, A);
+    busyRenames.left = Number.POSITIVE_INFINITY;
+    await expect(revokePairedDevice(home, deviceId)).rejects.toThrow(/NOT saved/);
     busyRenames.left = 0;
   });
 });

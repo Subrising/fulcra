@@ -105,13 +105,19 @@ export function withPairingLock<T>(home: string, action: () => T): T {
     removeIfEmpty(lock);
   }
 }
-// Yield between attempts so revocation never blocks the daemon event loop.
+// Windows refuses a rename onto a file while a reader holds it open.
+const isFileHeld = (error: unknown) =>
+  ["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+// Yield between attempts so revocation never blocks the daemon event loop. A reader in this process
+// can only close its file then. Each action reads again and writes once, so it can run again.
 export async function withPairingLockRetry<T>(home: string, action: () => T): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return withPairingLock(home, action);
     } catch (error) {
-      if (!(error instanceof PairingLockBusy) || attempt >= 50) throw error;
+      const again = error instanceof PairingLockBusy || isFileHeld(error);
+      if (!again || attempt >= 50) throw error;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
@@ -124,21 +130,8 @@ export function readStore(home: string, name: string): unknown {
     throw error;
   }
 }
-const RENAME_TRIES = 10;
 export function writeStore(home: string, name: string, value: unknown): void {
-  const file = path.join(home, name);
-  const data = JSON.stringify(value) + "\n";
-  // Windows refuses a rename onto a file while a reader holds it open. Readers close it at once.
-  for (let attempt = 1; ; attempt++) {
-    try {
-      return writePrivateFileAtomicSync(file, data);
-    } catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
-      if (attempt >= RENAME_TRIES || (code !== "EPERM" && code !== "EACCES" && code !== "EBUSY"))
-        throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * attempt);
-    }
-  }
+  writePrivateFileAtomicSync(path.join(home, name), JSON.stringify(value) + "\n");
 }
 
 // Removals that are not saved yet: one empty file for each device. An empty file needs no free disk
