@@ -71,16 +71,16 @@ nav: 配置
 
 ### agents {#agents}
 
-| 键                                       | 类型                                                                     | 默认值              | 说明                                                                                       |
-| ---------------------------------------- | ------------------------------------------------------------------------ | ------------------- | ------------------------------------------------------------------------------------------ |
-| `agents.providers`                       | `Record<string, ProviderOverride>`                                       | —                   | 内置 Provider 覆盖项与自定义 Provider 定义。见[自定义 Provider](/docs/providers/custom)。  |
-| `agents.idleRuntimeCleanup`              | `boolean`                                                                | `true`              | 在可恢复的 Agent 空闲 1 小时后释放其运行时进程。                                           |
-| `agents.resumeOnStartup`                 | `boolean`                                                                | `false`             | daemon 启动时自动恢复被中断的 Agent。                                                      |
-| `agents.resumePrompt`                    | `string`                                                                 | `"Resume working."` | 由 `agents.resumeOnStartup` 恢复 Agent 时发送的提示词。                                    |
-| `agents.catalogRefreshTimeoutMs`         | `number`                                                                 | Provider 默认值     | 刷新 Provider 模型目录的超时时间（毫秒，正整数，最大 `2147483647`）。                      |
-| `agents.metadataGeneration.providers`    | `Array<{ provider: string, model?: string, thinkingOptionId?: string }>` | `[]`（自动模式）    | 用于生成工作区标题、分支名、提交信息和 PR 文案的模型优先级列表。为空或省略时使用自动模式。 |
-| `agents.metadataGeneration.instructions` | `string`                                                                 | —                   | 应用于主机上所有元数据生成任务的指令。与项目级 `paseo.json` 指令冲突时以项目级为准。       |
-| `agents.skills.selection`                | `{ mode: "all" } \| { mode: "custom", skills: string[] }`                | `{ mode: "all" }`   | 控制主机上启用哪些已发现的 Agent 技能。                                                    |
+| 键                                       | 类型                                                                     | 默认值            | 说明                                                                                       |
+| ---------------------------------------- | ------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------ |
+| `agents.providers`                       | `Record<string, ProviderOverride>`                                       | —                 | 内置 Provider 覆盖项与自定义 Provider 定义。见[自定义 Provider](/docs/providers/custom)。  |
+| `agents.idleRuntimeCleanup`              | `boolean`                                                                | `true`            | 在可恢复的 Agent 空闲 1 小时后释放其运行时进程。                                           |
+| `agents.resumeOnStartup`                 | `boolean`                                                                | `true`            | daemon 启动时自动恢复被中断的 Agent。                                                      |
+| `agents.resumePrompt`                    | `string`                                                                 | see below         | 由 `agents.resumeOnStartup` 恢复 Agent 时发送的提示词。                                    |
+| `agents.catalogRefreshTimeoutMs`         | `number`                                                                 | Provider 默认值   | 刷新 Provider 模型目录的超时时间（毫秒，正整数，最大 `2147483647`）。                      |
+| `agents.metadataGeneration.providers`    | `Array<{ provider: string, model?: string, thinkingOptionId?: string }>` | `[]`（自动模式）  | 用于生成工作区标题、分支名、提交信息和 PR 文案的模型优先级列表。为空或省略时使用自动模式。 |
+| `agents.metadataGeneration.instructions` | `string`                                                                 | —                 | 应用于主机上所有元数据生成任务的指令。与项目级 `paseo.json` 指令冲突时以项目级为准。       |
+| `agents.skills.selection`                | `{ mode: "all" } \| { mode: "custom", skills: string[] }`                | `{ mode: "all" }` | 控制主机上启用哪些已发现的 Agent 技能。                                                    |
 
 ### features {#features}
 

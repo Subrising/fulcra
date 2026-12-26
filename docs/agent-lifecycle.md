@@ -14,9 +14,10 @@ Each live agent in `AgentManager` carries a `lastStatus` of `initializing`, `idl
 
 ## Daemon restart recovery
 
-Restart recovery is off by default. Enable `agents.resumeOnStartup` in host config or
-Settings → Host → Daemon to resume interrupted agents after graceful shutdown or a crash. The daemon
-reopens the saved provider conversation and settings, then sends `Resume working.`. Customize
+Restart recovery is on by default, as in Fulcra 0.2.48. After a graceful shutdown or a crash, the daemon
+reopens the saved provider conversation and settings of an interrupted agent, then asks it to check its
+work and continue. Set `agents.resumeOnStartup` to `false` in host config or Settings → Host → Daemon to
+turn this off. An old `daemon.reviveOnRestart: false` also turns it off. Customize
 the prompt with `agents.resumePrompt` or the same settings page.
 Disabling recovery consumes pending intent; enabling it later does not revive old work.
 
