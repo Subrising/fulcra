@@ -345,6 +345,7 @@ export const MutableDaemonConfigSchema = z
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
     autoArchiveAfterMerge: z.boolean().default(false),
+    notificationMode: z.enum(["all", "primes", "off"]).default("primes"),
     enableTerminalAgentHooks: z.boolean().default(false),
     // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, keep optional while old daemons are supported.
     // Persisted host-wide value, applied live by the daemon.
@@ -380,6 +381,7 @@ export const MutableDaemonConfigPatchSchema = z
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
+    notificationMode: z.enum(["all", "primes", "off"]).optional(),
     enableTerminalAgentHooks: z.boolean().optional(),
     idleRuntimeCleanup: z.boolean().optional(),
     resumeOnStartup: z.boolean().optional(),
@@ -4668,6 +4670,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(directDeviceLogin): added 2026-11-10 (FU-746); remove gate after 2027-11-10.
         // The host accepts the paired-device login on its direct socket (subprotocol fulcra.device.v1).
         directDeviceLogin: z.boolean().optional(),
+        // COMPAT(notificationPolicy): added 2026-10-04; the host applies the notification mode
+        // and the per-session fulcra.notify label.
+        notificationPolicy: z.boolean().optional(),
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
         // The daemon answers permission requests from `toolPolicy` for every provider.
         toolPolicyEvaluation: z.boolean().optional(),

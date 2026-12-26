@@ -8,7 +8,7 @@ import {
 } from "@getpaseo/protocol/notification-preferences";
 import { createWorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import { SessionDelivery } from "./session/owned-subscriptions/index.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Server as HTTPServer } from "http";
 import type pino from "pino";
 import type { AgentManager } from "./agent/agent-manager.js";
@@ -19,6 +19,8 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
 import { createProviderSnapshotManagerStub } from "./test-utils/session-stubs.js";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import type { NotificationMode } from "@getpaseo/protocol/notification-policy";
 import {
   createPushNotifications,
   type PushNotificationSender,
@@ -106,6 +108,7 @@ function createServer(
     setAgentAttentionCallback: vi.fn(),
     getAgent: vi.fn(() => ({ workspaceId: WORKSPACE_ID, pendingPermissions: new Map() })),
     getLastAssistantMessage: vi.fn(async () => null),
+    listAgents: vi.fn((): unknown[] => []),
     getMetricsSnapshot: vi.fn(() => ({
       total: 0,
       byLifecycle: {},
@@ -120,6 +123,7 @@ function createServer(
   const daemonConfigStore = {
     onApply: vi.fn(() => () => {}),
     onChange: vi.fn(() => () => {}),
+    get: vi.fn((): { notificationMode: NotificationMode } => ({ notificationMode: "all" })),
   };
 
   const server = new VoiceAssistantWebSocketServer(
@@ -166,7 +170,7 @@ function createServer(
     createProviderSnapshotManagerStub().manager,
   );
 
-  return { server, agentManager, pushNotifications };
+  return { server, agentManager, pushNotifications, daemonConfigStore };
 }
 
 function createOpenSocket() {
@@ -245,6 +249,14 @@ function readAttentionRequiredMessage(ws: ReturnType<typeof createOpenSocket>) {
 }
 
 describe("VoiceAssistantWebSocketServer notification payloads", () => {
+  // The upstream push tests cover the push path, which is off by default in this build.
+  beforeEach(() => {
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = true;
+  });
+  afterAll(() => {
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = false;
+  });
+
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -588,5 +600,98 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       attentionTimestamp: unreadFinish,
     });
     expect(pushNotifications.sent).toHaveLength(CAP + 7);
+  });
+
+  // The default of this build (and of 0.2.48): an alert for leads, none for workers, no phone push.
+  it.each([
+    { name: "a worker", mode: "primes", labels: {}, children: false, pinned: false, alert: false },
+    {
+      name: "a lead by role",
+      mode: "primes",
+      labels: { "fulcra.role": "lead" },
+      children: false,
+      pinned: false,
+      alert: true,
+    },
+    {
+      name: "a session with children",
+      mode: "primes",
+      labels: {},
+      children: true,
+      pinned: false,
+      alert: true,
+    },
+    {
+      name: "a pinned worker",
+      mode: "primes",
+      labels: {},
+      children: false,
+      pinned: true,
+      alert: true,
+    },
+    {
+      name: "a worker with notify on",
+      mode: "primes",
+      labels: { "fulcra.notify": "on" },
+      children: false,
+      pinned: false,
+      alert: true,
+    },
+    {
+      name: "a lead with notify off",
+      mode: "all",
+      labels: { "fulcra.notify": "off" },
+      children: true,
+      pinned: true,
+      alert: false,
+    },
+    {
+      name: "a lead with the mode off",
+      mode: "off",
+      labels: { "fulcra.role": "lead" },
+      children: true,
+      pinned: true,
+      alert: false,
+    },
+  ] as const)("alerts and never pushes for $name", async (row) => {
+    const { server, pushNotifications, daemonConfigStore } = createServer({
+      getAgent: vi.fn(() => ({
+        workspaceId: WORKSPACE_ID,
+        labels: row.labels,
+        pendingPermissions: new Map(),
+      })),
+      listAgents: vi.fn(() =>
+        row.children ? [{ labels: { [PARENT_AGENT_ID_LABEL]: "agent-1" } }] : [],
+      ),
+    });
+    daemonConfigStore.get.mockReturnValue({ notificationMode: row.mode });
+    const internals = asInternals<
+      WebSocketServerInternals & {
+        workspaceRegistry: { get(id: string): Promise<{ pinnedAt: string | null }> };
+      }
+    >(server);
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = false;
+    internals.workspaceRegistry = {
+      get: async () => ({ pinnedAt: row.pinned ? "2026-01-01T00:00:00.000Z" : null }),
+    };
+    const ws = connectClient(server, {
+      deviceType: "web",
+      appVisible: true,
+      focusedAgentId: null,
+      lastActivityAt: new Date(),
+    });
+    for (const reason of ["finished", "permission", "error"] as const) {
+      ws.send.mockClear();
+      await internals.broadcastAgentAttention({
+        agentId: "agent-1",
+        provider: "claude",
+        reason,
+        attentionTimestamp: new Date(reason.length),
+      });
+      expect(ws.send.mock.calls.map(([frame]) => String(frame)).join()).toContain(
+        `"shouldNotify":${row.alert}`,
+      );
+    }
+    expect(pushNotifications.sent).toEqual([]);
   });
 });

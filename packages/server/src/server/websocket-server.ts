@@ -1,3 +1,5 @@
+import { shouldNotifyForSession } from "@getpaseo/protocol/notification-policy";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { LRUCache } from "lru-cache";
 import type { DirectRoute } from "@getpaseo/protocol/messages";
 import { listDirectRoutes } from "./direct-routes.js";
@@ -836,6 +838,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly github: ForgeService;
   private readonly workspaceGitService: WorkspaceGitService;
   private readonly workspaceAutoName: WorkspaceAutoName;
+  // 0.2.48 sends no phone push for an agent event. Set to true to push the sessions that may notify.
+  static agentEventsPushThePhone = false;
   private readonly downloadTokenStore: DownloadTokenStore;
   private readonly paseoHome: string;
   private readonly stopPairingSweep: () => void;
@@ -2722,6 +2726,7 @@ export class VoiceAssistantWebSocketServer {
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.
         relayProtectedSecurity: true,
+        notificationPolicy: true,
         usageSetting: true,
         usageSources: true,
         // COMPAT(daemonToolsConfig): added in v0.18.2, remove gate after 2027-06-01.
@@ -4121,14 +4126,11 @@ export class VoiceAssistantWebSocketServer {
       permissionRequest: findLatestPermissionRequest(agent.pendingPermissions),
     });
 
+    // Notification policy, as in 0.2.48: workers stay quiet unless the host or the session opts in.
+    // The attention event still reaches the clients (unread state); only the alert is gated.
     const plan = this.planOncePerUnreadFinish(
       params,
-      computeNotificationPlan({
-        allStates,
-        focusTarget: { kind: "agent", id: params.agentId },
-        pushEligible: isPushEligibleAttentionReason(params.reason),
-        nowMs,
-      }),
+      await this.planAgentAlert(params, agent, allStates, nowMs),
     );
 
     if (plan.shouldPush) {
@@ -4180,6 +4182,42 @@ export class VoiceAssistantWebSocketServer {
         this.sessions.get(ws)!.session.publishToSource(ws, message.message);
       else this.sendToClient(ws, message);
     }
+  }
+
+  private async planAgentAlert(
+    params: AgentAttentionEvent,
+    agent: { workspaceId?: string; labels?: Record<string, string> },
+    allStates: ClientPresenceState[],
+    nowMs: number,
+  ): Promise<NotificationPlan> {
+    if (!(await this.mayNotifyForAgent(params.agentId, agent))) {
+      return { inAppRecipientIndex: null, shouldPush: false, suppressedByFocus: false };
+    }
+    return computeNotificationPlan({
+      allStates,
+      focusTarget: { kind: "agent", id: params.agentId },
+      pushEligible:
+        VoiceAssistantWebSocketServer.agentEventsPushThePhone &&
+        isPushEligibleAttentionReason(params.reason),
+      nowMs,
+    });
+  }
+
+  private async mayNotifyForAgent(
+    agentId: string,
+    agent: { workspaceId?: string; labels?: Record<string, string> },
+  ): Promise<boolean> {
+    const workspace = agent.workspaceId
+      ? await this.workspaceRegistry.get(agent.workspaceId)
+      : null;
+    return shouldNotifyForSession({
+      mode: this.daemonConfigStore.get().notificationMode,
+      labels: agent.labels,
+      pinned: workspace?.pinnedAt != null,
+      hasChildren: this.agentManager
+        .listAgents()
+        .some((candidate) => candidate.labels[PARENT_AGENT_ID_LABEL] === agentId),
+    });
   }
 
   public evictAgentNotificationState(agentId: string): void {

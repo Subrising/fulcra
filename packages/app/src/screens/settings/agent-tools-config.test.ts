@@ -19,6 +19,7 @@ function makeConfig(overrides: Partial<MutableDaemonConfig> = {}): MutableDaemon
     autoArchiveAfterMerge: false,
     enableTerminalAgentHooks: false,
     appendSystemPrompt: "",
+    notificationMode: "primes",
     ...overrides,
   };
 }

@@ -20,6 +20,7 @@ export function createPluginTestStore(
     providers: {},
     metadataGeneration: { providers: [] },
     autoArchiveAfterMerge: false,
+    notificationMode: "primes",
     enableTerminalAgentHooks: false,
     appendSystemPrompt: "",
     pluginsEnabled: true,

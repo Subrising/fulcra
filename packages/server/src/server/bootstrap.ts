@@ -1,3 +1,4 @@
+import { DEFAULT_NOTIFICATION_MODE } from "@getpaseo/protocol/notification-policy";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import {
   createAgentStartMemoryGuard,
@@ -653,6 +654,8 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     providers,
     metadataGeneration: createInitialMetadataGenerationConfig(config),
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
+    // The saved choice lives in its own file; DaemonConfigStore reads it.
+    notificationMode: DEFAULT_NOTIFICATION_MODE,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
     resumeOnStartup: config.resumeOnStartup !== false,

@@ -126,6 +126,8 @@
               "server/agent/providers/pi/extensions/pi-subagents/index.ts": ["readFileSync"],
               // CLI-side check before a stop or restart: it reads the parent process chain of the command.
               "server/own-session-guard.ts": ["execFileSync"],
+              // Read once before the daemon serves and on a config change; open, check and read stay together.
+              "server/notification-settings.ts": ["closeSync", "fstatSync", "openSync", "readSync"],
               // config.json is read and written synchronously, before the daemon serves and by CLI commands.
               "server/persisted-config-compat.ts": [
                 "linkSync",

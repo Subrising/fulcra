@@ -1,3 +1,4 @@
+import { VoiceAssistantWebSocketServer } from "./websocket-server.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -55,6 +56,8 @@ describe("client activity tracking", () => {
   let pushNotifications: RecordingPushNotificationSender;
 
   beforeEach(async () => {
+    // Upstream behaviour, which this file tests: push on, every session may notify.
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = true;
     pushNotifications = new RecordingPushNotificationSender();
     daemon = await createTestPaseoDaemon({ pushNotificationSender: pushNotifications });
   });
@@ -63,6 +66,7 @@ describe("client activity tracking", () => {
     if (client1) await client1.close().catch(() => {});
     if (client2) await client2.close().catch(() => {});
     await daemon.close();
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = false;
   }, 30000);
 
   async function createClient(): Promise<DaemonClient> {
@@ -71,6 +75,7 @@ describe("client activity tracking", () => {
       messageQueueLimit: null,
     });
     await client.connect();
+    await client.patchDaemonConfig({ notificationMode: "all" });
     await client.observeEvents(["agent_attention_required"], { notifications: true }).ready;
     return client;
   }
@@ -132,6 +137,35 @@ describe("client activity tracking", () => {
       });
     });
   }
+
+  test("default policy of this build: a lead alerts, a worker does not, no phone push", async () => {
+    VoiceAssistantWebSocketServer.agentEventsPushThePhone = false;
+    client1 = await createClient();
+    await client1.patchDaemonConfig({ notificationMode: "primes" });
+    client1.sendHeartbeat({
+      deviceType: "web",
+      focusedAgentId: null,
+      lastActivityAt: new Date().toISOString(),
+      appVisible: false,
+    });
+
+    for (const [role, alert] of [
+      ["implementation", false],
+      ["lead", true],
+    ] as const) {
+      const agent = await client1.createAgent({
+        provider: TEST_PROVIDER,
+        model: TEST_MODEL,
+        cwd: TEST_CWD,
+        title: role,
+        labels: { "fulcra.role": role },
+      });
+      const attentionPromise = waitForAttentionRequired(client1, agent.id);
+      await client1.sendMessage(agent.id, "Say 'hello' and nothing else");
+      expect((await attentionPromise).shouldNotify).toBe(alert);
+    }
+    expect(pushNotifications.sent).toEqual([]);
+  }, 120000);
 
   // ===========================================================================
   // SINGLE CLIENT SCENARIOS

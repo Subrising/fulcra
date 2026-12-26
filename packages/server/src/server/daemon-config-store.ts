@@ -1,3 +1,5 @@
+import { DEFAULT_NOTIFICATION_MODE } from "@getpaseo/protocol/notification-policy";
+import { readNotificationSetting, writeNotificationSetting } from "./notification-settings.js";
 import type { createDaemonListeners } from "./listeners.js";
 import {
   loadPersistedConfig,
@@ -50,6 +52,7 @@ interface SupportedMutableConfigPatch {
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
   autoArchiveAfterMerge?: boolean;
+  notificationMode?: MutableDaemonConfig["notificationMode"];
   enableTerminalAgentHooks?: boolean;
   idleRuntimeCleanup?: boolean;
   resumeOnStartup?: boolean;
@@ -534,6 +537,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.providers !== undefined ? { providers: patch.providers } : {}),
     ...(patch.removeProviders !== undefined ? { removeProviders: patch.removeProviders } : {}),
     ...pickMetadataGenerationPatch(patch.metadataGeneration),
+    ...(patch.notificationMode !== undefined ? { notificationMode: patch.notificationMode } : {}),
     ...(patch.autoArchiveAfterMerge !== undefined
       ? { autoArchiveAfterMerge: patch.autoArchiveAfterMerge }
       : {}),
@@ -642,9 +646,11 @@ export class DaemonConfigStore {
     this.speechOwner = options.speech;
     this.startupPersisted = options.startupPersisted ?? loadPersistedConfig(paseoHome, this.logger);
     this.lastKnownPersisted = this.startupPersisted;
+    const savedNotification = readNotificationSetting(paseoHome);
     this.current = MutableDaemonConfigSchema.parse({
       ...foldConfigProfiles({ config: initial, providers: initial.providers, source: "stored" }),
       relay: initial.relay ?? { enabled: true },
+      ...(savedNotification ? { notificationMode: savedNotification } : {}),
       ...this.readSpeech(this.startupPersisted),
     });
   }
@@ -745,6 +751,9 @@ export class DaemonConfigStore {
         this.applyReplacement(next, { removedProviders });
       } catch (error) {
         await savePersistedConfigAsync(this.paseoHome, persistedBeforePatch, this.logger);
+        if (patch.notificationMode !== undefined) {
+          writeNotificationSetting(this.paseoHome, this.current.notificationMode);
+        }
         throw error;
       }
     }
@@ -847,6 +856,7 @@ export class DaemonConfigStore {
         source: "stored",
       }),
       plugins: this.current.plugins,
+      notificationMode: readNotificationSetting(this.paseoHome) ?? DEFAULT_NOTIFICATION_MODE,
       ...this.readSpeech(persisted),
     });
     assertPluginsDisableAllowed(desired);
@@ -1079,6 +1089,10 @@ export class DaemonConfigStore {
     const nextPersisted = merge(persisted);
     const knownNext = merge(this.lastKnownPersisted);
     await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
+    // Lives in its own file, as in 0.2.48: an older binary never meets an unknown key in config.json.
+    if (patch.notificationMode !== undefined) {
+      writeNotificationSetting(this.paseoHome, patch.notificationMode);
+    }
     return { previous: persisted, knownNext };
   }
 }
