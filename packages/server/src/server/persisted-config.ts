@@ -703,6 +703,30 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
   return config;
 }
 
+const OLD_DEFAULT_ORIGIN = "https://app.paseo.sh";
+
+/**
+ * FULCRA(pairing): earlier builds wrote this web origin into a new config.json. A list that is still
+ * exactly that default was not a choice of a person, so the daemon empties it at the start. A list
+ * that was changed stays. Returns true when it wrote the file.
+ */
+export function removeOldDefaultOrigin(paseoHome: string): boolean {
+  const configPath = getConfigPath(paseoHome);
+  let config: { daemon?: { cors?: { allowedOrigins?: unknown } } };
+  try {
+    config = parseConfigText(readFileSync(configPath, "utf8")) as typeof config;
+  } catch {
+    return false; // No file yet, or a fault that the loader reports.
+  }
+  const cors = config?.daemon?.cors;
+  const origins = cors?.allowedOrigins;
+  if (!cors || !Array.isArray(origins)) return false;
+  if (origins.length !== 1 || origins[0] !== OLD_DEFAULT_ORIGIN) return false;
+  cors.allowedOrigins = [];
+  writePrivateFileAtomicSync(configPath, JSON.stringify(config, null, 2) + "\n");
+  return true;
+}
+
 /** Runtime config IO. Startup and offline CLI consumers retain their synchronous entry points. */
 export async function loadPersistedConfigAsync(
   paseoHome: string,
