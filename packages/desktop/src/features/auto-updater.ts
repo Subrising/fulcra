@@ -90,6 +90,13 @@ export function isUpdateChannelNotPublished(error: unknown): boolean {
   return typeof code === "string" && UPDATE_CHANNEL_NOT_PUBLISHED_CODES.has(code);
 }
 
+// This fork publishes no update feed, so no check, download or install may run: it would offer, and
+// then install, upstream Paseo over a Fulcra install. A list, not the current product name, so a
+// rename does not switch the block off. app-update-feed.ts has no default repository either.
+const FORK_APP_NAMES = new Set(["Fulcra", "Orca"]);
+const hasNoUpdateFeed = () => FORK_APP_NAMES.has(app.getName());
+const UPDATED_BY_OWNER = "This app is updated by its owner.";
+
 export async function resolveStagingUserId(filePath: string): Promise<string> {
   try {
     const id = (await readFile(filePath, "utf8")).trim();
@@ -441,6 +448,18 @@ export async function checkForAppUpdate({
   intent: AppUpdateCheckIntent;
   autoDownload?: boolean;
 }): Promise<AppUpdateCheckResult> {
+  if (hasNoUpdateFeed()) {
+    return {
+      hasUpdate: false,
+      readyToInstall: false,
+      downloading: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      body: null,
+      date: null,
+      errorMessage: UPDATED_BY_OWNER,
+    };
+  }
   updateLifecycleLog.checkStarted({ currentVersion, releaseChannel, intent });
   const result = await appUpdateService.checkForAppUpdate({
     currentVersion,
@@ -470,6 +489,9 @@ export async function downloadAndInstallUpdate(
   },
   onBeforeQuit?: () => Promise<void>,
 ): Promise<AppUpdateInstallResult> {
+  if (hasNoUpdateFeed()) {
+    return { installed: false, version: null, message: UPDATED_BY_OWNER };
+  }
   return appUpdateService.downloadAndInstallUpdate(
     { currentVersion, releaseChannel },
     onBeforeQuit,
@@ -486,6 +508,7 @@ export async function installAppUpdateOnQuit({
   signal: AbortSignal;
 }): Promise<boolean> {
   if (
+    hasNoUpdateFeed() ||
     !shouldInstallAppUpdateOnQuit({
       platform: process.platform,
       isAppImage: Boolean(process.env.APPIMAGE),

@@ -1,6 +1,15 @@
 import type { AppReleaseChannel } from "./app-update-types.js";
 
-const REPOSITORY = { owner: "getpaseo", repo: "paseo" } as const;
+export interface AppUpdateRepository {
+  owner: string;
+  repo: string;
+}
+
+/**
+ * The GitHub repository that publishes updates of this app. This fork publishes none. Do not put the
+ * upstream repository here: the app would offer, and could install, upstream Paseo over Fulcra.
+ */
+const REPOSITORY: AppUpdateRepository | null = null;
 
 /**
  * Configures an electron-updater instance for `releaseChannel`.
@@ -22,9 +31,12 @@ export function configureAppUpdateFeed(
     allowDowngrade: boolean;
   },
   releaseChannel: AppReleaseChannel,
+  repository: AppUpdateRepository | null = REPOSITORY,
 ): void {
+  // Without this, electron-updater reads the feed that the build wrote into app-update.yml.
+  if (!repository) throw new Error("No update feed is configured.");
   const isNightly = releaseChannel === "nightly";
-  updater.setFeedURL({ provider: "github", ...REPOSITORY });
+  updater.setFeedURL({ provider: "github", ...repository });
   updater.allowPrerelease = isNightly;
   // Setting the channel allows downgrades, so turn them off afterwards.
   updater.channel = isNightly ? "nightly" : "latest";

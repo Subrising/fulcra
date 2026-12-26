@@ -50,6 +50,8 @@ vi.mock("electron", () => ({
   app: {
     // No userData path: update pacing has no state file here, so it paces nothing.
     getPath: vi.fn(),
+    // Not a name of this fork: these tests cover the updater itself. See auto-updater.fork.test.ts.
+    getName: () => "Upstream",
     isPackaged: true,
   },
   autoUpdater: undefined,
@@ -73,6 +75,8 @@ vi.mock("../settings/desktop-settings-electron.js", () => ({
     },
   }),
 }));
+
+vi.mock("./app-update-feed.js", () => ({ configureAppUpdateFeed: vi.fn() }));
 
 vi.mock("electron-updater", () => ({
   autoUpdater: autoUpdaterMock,

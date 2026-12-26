@@ -31,6 +31,8 @@ import { configureAppUpdateFeed } from "./app-update-feed";
 import type { AppReleaseChannel } from "./app-update-types";
 
 const RELEASES_PATH = "/getpaseo/paseo/releases";
+// The fork has no default feed, so the reader tests name one for the fake GitHub.
+const FEED = { owner: "getpaseo", repo: "paseo" };
 // GitHub's releases.atom lists this many of the newest releases and tags.
 const ATOM_FEED_SIZE = 10;
 
@@ -229,7 +231,7 @@ function shippedReader(channel: "stable" | "beta"): Reader {
 /** The configuration ElectronAppUpdateRuntime applies in this version. */
 function currentReader(channel: AppReleaseChannel): Reader {
   return (updater) => {
-    configureAppUpdateFeed(updater, channel);
+    configureAppUpdateFeed(updater, channel, FEED);
   };
 }
 
@@ -370,7 +372,7 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
 
     for (const [platform, expectedUrl] of expectedByPlatform) {
       const updater = new HarnessUpdater("0.21.3", userDataPath, github, platform);
-      configureAppUpdateFeed(updater, "nightly");
+      configureAppUpdateFeed(updater, "nightly", FEED);
       const result = await updater.checkForUpdates();
       expect(result?.isUpdateAvailable).toBe(true);
       expect(result?.updateInfo.version).toBe(version);
@@ -536,6 +538,7 @@ async function startLoopbackNightlyFixture({
         },
       },
       "nightly",
+      FEED,
     );
     return { updater, configuredOptions };
   };
