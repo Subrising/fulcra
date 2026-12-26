@@ -453,6 +453,7 @@ test("publishing small distinct images stays within eight event-loop turns per i
     });
     images.push(warmup.path);
     hook.enable();
+    lastActiveTurn = turn;
     await materializing.run(true, async () => {
       for (let index = 0; index < count; index++) {
         const data = Buffer.from(`small attachment ${index}`).toString("base64");
