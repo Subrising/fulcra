@@ -43,7 +43,19 @@ export async function listAccounts(root: string, agentId?: string): Promise<Acco
           status: accountStatus(entry),
           isDefault: state.defaults?.[entry.provider] === entry.id,
         }));
-  return rows.map((row) => Object.assign(row, { name: publicAccountText(row.name, "Unnamed") }));
+  for (const row of rows) {
+    row.name = shownText(row.name, "Unnamed");
+    // The reason is text from a provider: it must not reach the terminal as it came.
+    const { reason } = row.status;
+    if (reason !== undefined)
+      row.status = { ...row.status, reason: shownText(reason, "Not usable") };
+  }
+  return rows;
+}
+
+/** Without secrets and without control characters, the C1 range included. */
+function shownText(value: string, fallback: string): string {
+  return publicAccountText(value.replace(/[\u0080-\u009f]/g, " "), fallback);
 }
 
 /** The table says plainly that a refused account cannot be used. JSON output keeps "revoked". */

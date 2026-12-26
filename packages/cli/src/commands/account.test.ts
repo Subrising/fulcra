@@ -9,7 +9,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function madeUpPool() {
+function madeUpPool(more: { id: string; name: string; extra: object }[] = []) {
   const root = mkdtempSync(path.join(tmpdir(), "account-ls-"));
   roots.push(root);
   mkdirSync(path.join(root, "accounts"), { mode: 0o700 });
@@ -26,7 +26,11 @@ function madeUpPool() {
     JSON.stringify({
       v: 1,
       policy: "priority",
-      accounts: [account("a1", "Work"), account("a2", "Spare", { enabled: false })],
+      accounts: [
+        account("a1", "Work"),
+        account("a2", "Spare", { enabled: false }),
+        ...more.map((entry) => account(entry.id, entry.name, entry.extra)),
+      ],
       assignments: { agent1: { accountId: "a1", provider: "claude", ended: false } },
       rotations: [],
       defaults: { claude: "a1" },
@@ -58,4 +62,13 @@ test("gives the same fields for one session", async () => {
     ["a1", "claude", true],
     ["a2", "claude", false],
   ]);
+});
+
+test("shows no control characters from a provider's refusal text", async () => {
+  const root = madeUpPool([
+    { id: "a3", name: "Old", extra: { revoked: { reason: "bad\u001b[2J\u009bkey" } } },
+  ]);
+  const rows = await listAccounts(root);
+
+  expect(rows.at(-1)?.status.reason).toBe("bad [2J key");
 });
