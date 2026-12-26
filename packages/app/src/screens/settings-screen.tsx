@@ -54,12 +54,7 @@ import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
 import { ChatSection } from "@/screens/settings/chat/chat-section";
 import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
 import { SendingSection } from "@/screens/settings/general/sending-section";
-import {
-  useAppSettings,
-  useSettings,
-  type AppSettings,
-  type Settings as EffectiveSettings,
-} from "@/hooks/use-settings";
+import { useAppSettings, type AppSettings } from "@/hooks/use-settings";
 import { useHosts } from "@/runtime/host-runtime";
 import {
   orderHostsLocalFirst,
@@ -79,7 +74,6 @@ import { Button } from "@/components/ui/button";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
 import { NotificationsSection } from "@/components/settings/notifications-section";
@@ -88,15 +82,9 @@ import { ExternalAppLinksRow } from "@/desktop/components/external-app-links-row
 import { getExternalProtocolApprovalsHandle } from "@/external-protocol";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
 import { isElectronRuntime } from "@/desktop/host";
-import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
+import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
-import {
-  buildNightlyChangesUrl,
-  formatVersionWithPrefix,
-  resolveReleaseChannelStatus,
-  type ReleaseChannelStatus,
-} from "@/desktop/updates/desktop-updates";
-import { buildBugReportUrl } from "@/utils/bug-report";
+import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { formatNightlyBuildDetails, resolveAppVersion } from "@/utils/app-version";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
@@ -637,12 +625,6 @@ function getUpdateButtonLabel(
   return t("settings.about.updates.update");
 }
 
-function getUpdateModeDescription(t: TFunction, mode: DesktopUpdateMode): string {
-  if (mode === "off") return t("settings.about.autoUpdate.descriptions.off");
-  if (mode === "notify") return t("settings.about.autoUpdate.descriptions.notify");
-  return t("settings.about.autoUpdate.descriptions.automatic");
-}
-
 function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   if (isUpdateReady) {
     return {
@@ -660,29 +642,9 @@ function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   };
 }
 
-function getReleaseChannelHint(t: TFunction, status: ReleaseChannelStatus): string {
-  if (status === "nightly") return t("settings.about.releaseChannel.nightlyDescription");
-  if (status === "leavingNightly") return t("settings.about.releaseChannel.leavingNightly");
-  return t("settings.about.releaseChannel.description");
-}
-
-function confirmNightly(t: TFunction): Promise<boolean> {
-  return confirmDialog({
-    title: t("settings.about.releaseChannel.confirmTitle"),
-    message: t("settings.about.releaseChannel.confirmMessage"),
-    confirmLabel: t("settings.about.releaseChannel.confirmLabel"),
-    cancelLabel: t("common.actions.cancel"),
-  });
-}
-
 function DesktopAppUpdateRow() {
   const { t } = useTranslation();
-  const { settings, updateSettings } = useSettings();
-  const {
-    settings: desktopSettings,
-    isLoading: isLoadingDesktopSettings,
-    updateSettings: updateDesktopSettings,
-  } = useDesktopSettings();
+  const { settings: desktopSettings, isLoading: isLoadingDesktopSettings } = useDesktopSettings();
   const updateMode = desktopSettings.updates.mode;
   const {
     isDesktopApp,
@@ -713,61 +675,6 @@ function DesktopAppUpdateRow() {
     }
     void checkForUpdates();
   }, [checkForUpdates, isDesktopApp]);
-
-  const handleReleaseChannelChange = useCallback(
-    (releaseChannel: EffectiveSettings["releaseChannel"]) => {
-      if (releaseChannel === "stable") {
-        void updateSettings({ releaseChannel });
-        return;
-      }
-      void confirmNightly(t).then((confirmed) => {
-        if (!confirmed) {
-          return undefined;
-        }
-        return updateSettings({ releaseChannel });
-      });
-    },
-    [t, updateSettings],
-  );
-  const releaseChannelOptions = useMemo(
-    () => [
-      { value: "stable" as const, label: t("settings.about.releaseChannel.stable") },
-      { value: "nightly" as const, label: t("settings.about.releaseChannel.nightly") },
-    ],
-    [t],
-  );
-  const appVersion = resolveAppVersion();
-  const releaseChannelStatus = resolveReleaseChannelStatus(settings.releaseChannel, appVersion);
-  const nightlyLinks = useMemo(
-    () => [
-      {
-        href: buildBugReportUrl(appVersion),
-        label: t("settings.about.releaseChannel.reportIssue"),
-        testID: "settings-release-channel-report-issue",
-      },
-      {
-        href: buildNightlyChangesUrl(appVersion),
-        label: t("settings.about.releaseChannel.viewChanges"),
-        testID: "settings-release-channel-view-changes",
-      },
-    ],
-    [appVersion, t],
-  );
-
-  const handleUpdateModeChange = useCallback(
-    (mode: DesktopUpdateMode) => {
-      void updateDesktopSettings({ updates: { mode } });
-    },
-    [updateDesktopSettings],
-  );
-  const updateModeOptions = useMemo(
-    () => [
-      { value: "automatic" as const, label: t("settings.about.autoUpdate.options.automatic") },
-      { value: "notify" as const, label: t("settings.about.autoUpdate.options.notify") },
-      { value: "off" as const, label: t("settings.about.autoUpdate.options.off") },
-    ],
-    [t],
-  );
 
   const isUpdateReady = availableUpdate?.readyToInstall === true;
   const isUpdateActionable = status === "available" && availableUpdate?.hasUpdate === true;
@@ -827,67 +734,38 @@ function DesktopAppUpdateRow() {
     return null;
   }
 
+  // Fulcra: the owner of the app updates it, so there is no channel and no automatic update to set.
   return (
-    <>
+    <View style={settingsStyles.rowBorder}>
       <SettingsRow
-        label={t("settings.about.releaseChannel.label")}
-        hint={getReleaseChannelHint(t, releaseChannelStatus)}
-        links={releaseChannelStatus === "stable" ? undefined : nightlyLinks}
-        testID="settings-release-channel"
+        label={t("settings.about.updates.label")}
+        hint={updatesHint}
+        error={errorMessage}
       >
-        <SegmentedControl
-          value={settings.releaseChannel}
-          onValueChange={handleReleaseChannelChange}
-          options={releaseChannelOptions}
-          testID="settings-release-channel-control"
-        />
+        <View style={styles.aboutUpdateActions}>
+          <Button
+            variant="outline"
+            onPress={handleCheckForUpdates}
+            disabled={isChecking || isInstalling}
+          >
+            {isChecking ? t("settings.about.updates.checking") : t("settings.about.updates.check")}
+          </Button>
+          <Button
+            variant="default"
+            onPress={handleInstallUpdate}
+            disabled={isChecking || isInstalling || !isUpdateActionable}
+          >
+            {getUpdateButtonLabel(t, {
+              isInstalling,
+              isDownloading: isInstalling && downloadProgress != null,
+              isActionable: isUpdateActionable,
+              readyToInstall: isUpdateReady,
+              latestVersion: actionableVersion,
+            })}
+          </Button>
+        </View>
       </SettingsRow>
-      <View style={settingsStyles.rowBorder}>
-        <SettingsRow
-          label={t("settings.about.autoUpdate.label")}
-          hint={getUpdateModeDescription(t, updateMode)}
-        >
-          <SegmentedControl
-            value={updateMode}
-            onValueChange={handleUpdateModeChange}
-            options={updateModeOptions}
-            testID="settings-about-update-mode"
-          />
-        </SettingsRow>
-      </View>
-      <View style={settingsStyles.rowBorder}>
-        <SettingsRow
-          label={t("settings.about.updates.label")}
-          hint={updatesHint}
-          error={errorMessage}
-        >
-          <View style={styles.aboutUpdateActions}>
-            <Button
-              variant="outline"
-              onPress={handleCheckForUpdates}
-              disabled={isChecking || isInstalling}
-            >
-              {isChecking
-                ? t("settings.about.updates.checking")
-                : t("settings.about.updates.check")}
-            </Button>
-            <Button
-              variant="default"
-              onPress={handleInstallUpdate}
-              disabled={isChecking || isInstalling || !isUpdateActionable}
-            >
-              {getUpdateButtonLabel(t, {
-                isInstalling,
-                isDownloading: isInstalling && downloadProgress != null,
-                isActionable: isUpdateActionable,
-                readyToInstall: isUpdateReady,
-                latestVersion: actionableVersion,
-              })}
-            </Button>
-          </View>
-        </SettingsRow>
-      </View>
-    </>
+    </View>
   );
 }
 
