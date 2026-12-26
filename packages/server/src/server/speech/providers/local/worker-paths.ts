@@ -65,6 +65,16 @@ export function assertSherpaModelFileExists(
   }
 }
 
+/** True when the encoder keeps its weights in a second file beside it (`x.onnx` and `x.weights`). */
+export function hasExternalWeights(
+  modelDir: string,
+  engine: object,
+  fileExists: (target: string) => boolean = existsSync,
+): boolean {
+  if (!("encoder" in engine) || typeof engine.encoder !== "string") return false;
+  return fileExists(joinSherpaModelPath(modelDir, engine.encoder.replace(/\.onnx$/, ".weights")));
+}
+
 /**
  * Owns the isolated local speech worker's `cwd` (`modelsDir`) so native
  * `sherpa-onnx` and `espeak-ng` receive pure-ASCII relative paths instead of
@@ -97,6 +107,21 @@ export class WorkerModelsDirScope {
       this.currentModelsDir = resolvedModelsDir;
     }
     return resolvedModelsDir;
+  }
+
+  /**
+   * Runs `load` with `modelDir` as the cwd, then returns to the models dir. ONNX Runtime looks for a
+   * model's external weights file in the cwd, because sherpa-onnx gives it the model as bytes.
+   */
+  loadInModelDir<T>(modelDir: string, load: () => T): T {
+    const modelsDir = this.currentModelsDir;
+    if (!modelsDir) throw new Error("No models dir entered");
+    this.chdir(this.pathApi.resolve(modelsDir, modelDir));
+    try {
+      return load();
+    } finally {
+      this.chdir(modelsDir);
+    }
   }
 
   resolveRelative(modelsDir: string, targetPath: string): string {

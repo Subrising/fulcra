@@ -164,7 +164,15 @@ async function assertNoRecentFailedCheck(archivePath: string, sha256: string): P
   );
 }
 
-async function refuseArchive(archivePath: string, modelDir: string, sha256: string): Promise<void> {
+async function refuseArchive(
+  archivePath: string,
+  modelDir: string,
+  sha256: string,
+  logger: pino.Logger,
+): Promise<void> {
+  logger.warn(
+    "The downloaded model is not the pinned file, so it is not installed. The publisher may have replaced it: update Fulcra, or choose another speech model in Voice settings.",
+  );
   await rm(modelDir, { recursive: true, force: true });
   await rm(archivePath, { force: true });
   await writeFile(failedCheckPath(archivePath), JSON.stringify({ at: Date.now(), sha256 }));
@@ -205,7 +213,7 @@ export async function ensureSherpaOnnxModel(
     }
     const archiveSize = (await stat(archivePath)).size;
     if (archiveSize !== spec.downloadSizeBytes) {
-      await refuseArchive(archivePath, modelDir, spec.sha256 ?? "");
+      await refuseArchive(archivePath, modelDir, spec.sha256 ?? "", logger);
       throw new Error(
         `Model archive size mismatch: expected ${spec.downloadSizeBytes}, got ${archiveSize}`,
       );
@@ -213,7 +221,7 @@ export async function ensureSherpaOnnxModel(
     const hash = createHash("sha256");
     for await (const chunk of createReadStream(archivePath)) hash.update(chunk);
     if (!spec.sha256 || hash.digest("hex") !== spec.sha256) {
-      await refuseArchive(archivePath, modelDir, spec.sha256 ?? "");
+      await refuseArchive(archivePath, modelDir, spec.sha256 ?? "", logger);
       throw new Error(`Model archive sha256 mismatch for ${path.basename(archivePath)}`);
     }
     options.onProgress?.({ phase: "extracting" });

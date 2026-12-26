@@ -15,7 +15,7 @@ import {
 } from "./sherpa/silero-vad-provider.js";
 import { SileroSpeechSpanDetector, type SpeechSpanDetector } from "./sherpa/silero-speech-spans.js";
 import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
-import { WorkerModelsDirScope } from "./worker-paths.js";
+import { hasExternalWeights, WorkerModelsDirScope } from "./worker-paths.js";
 import type {
   LocalSpeechWorkerConfig,
   LocalSpeechWorkerRequest,
@@ -182,17 +182,23 @@ export class LocalSpeechWorkerRuntime {
       modelsDir,
       getLocalSpeechModelDir(modelsDir, modelId),
     );
-    const created = new SherpaOfflineRecognizerEngine(
-      {
-        modelDir,
-        engine: getLocalSttEngine(modelId),
-        numThreads: 2,
-        debug: 0,
-        loadNative: this.loadNative,
-        fileExists: this.fileExists,
-      },
-      this.logger,
-    );
+    const engine = getLocalSttEngine(modelId);
+    const create = (dir: string) =>
+      new SherpaOfflineRecognizerEngine(
+        {
+          modelDir: dir,
+          engine,
+          numThreads: 2,
+          debug: 0,
+          loadNative: this.loadNative,
+          fileExists: this.fileExists,
+        },
+        this.logger,
+      );
+    // Some published archives keep the encoder weights in a second file beside the model.
+    const created = hasExternalWeights(modelDir, engine, this.fileExists)
+      ? this.workerPaths.loadInModelDir(modelDir, () => create("."))
+      : create(modelDir);
     this.sttEngines.set(key, created);
     return created;
   }

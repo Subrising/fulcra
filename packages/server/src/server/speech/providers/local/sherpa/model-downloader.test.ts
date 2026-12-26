@@ -1,5 +1,13 @@
 import { describe, expect, test, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, truncateSync } from "node:fs";
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  existsSync,
+  truncateSync,
+  readFileSync,
+} from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -125,6 +133,25 @@ describe("sherpa model downloader", () => {
       "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8",
     );
     expect(getSherpaOnnxModelDir(modelsDir, "kokoro-en-v0_19")).toContain("kokoro-en-v0_19");
+  });
+
+  test("keeps an older Parakeet install and does not download it again", async () => {
+    const modelsDir = makeTmpDir();
+    const modelId = "parakeet-tdt-0.6b-v2-int8";
+    const modelDir = getSherpaOnnxModelDir(modelsDir, modelId);
+    mkdirSync(modelDir, { recursive: true });
+    // The layout before the publisher split the weights: no encoder.int8.weights file.
+    for (const name of ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"])
+      writeFileSync(path.join(modelDir, name), "old");
+    const fetchSpy = vi.fn(() => Promise.reject(new Error("no download expected")));
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      expect(await ensureSherpaOnnxModel({ modelsDir, modelId, logger })).toBe(modelDir);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(readFileSync(path.join(modelDir, "encoder.int8.onnx"), "utf8")).toBe("old");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   test("ensureSherpaOnnxModel succeeds without downloading when files exist", async () => {
