@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 import { lookup } from "mime-types";
 import { parseDuration } from "../../utils/duration.js";
 import { collectMultiple } from "../../utils/command-options.js";
+import { resolveRunAccount } from "../account.js";
 import { readPromptFile } from "../../utils/prompt-file.js";
 import { resolveProviderAndModel } from "../../utils/provider-model.js";
 import { buildWorkspaceSource } from "../workspace/create.js";
@@ -650,7 +651,14 @@ export async function runRunCommand(
 
     const labels = parseRunLabels(options.label);
     const env = parseRunEnv(options.env);
-    if (options.account) env.FULCRA_ACCOUNT_REQUEST = options.account;
+    // FU-59: checked before anything is created, so a wrong or limited name is a plain error.
+    if (options.account !== undefined) {
+      env.FULCRA_ACCOUNT_REQUEST = await resolveRunAccount(
+        client,
+        options.account,
+        resolvedProviderModel.provider,
+      );
+    }
     const requestEnv = Object.keys(env).length > 0 ? env : undefined;
 
     const callerAgentId = await resolveCallerAgentId(client);

@@ -7486,6 +7486,15 @@ export class DaemonClientCore {
     });
   }
 
+  /** FULCRA(accounts): may a new session use this pooled account now? */
+  async checkRunAccount(provider: string, account: string, requestId?: string) {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "daemon.run_account.check.request", provider, account },
+      responseType: "daemon.run_account.check.response",
+    });
+  }
+
   /** FULCRA(ask): starts one model call on a pooled account. Read it with askResult. */
   async askStart(
     input: {

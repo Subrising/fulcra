@@ -4149,6 +4149,8 @@ export class Session {
       case "daemon.list_paired_devices.request":
       case "daemon.revoke_paired_device.request":
         return this.daemonSession.handlePairedDevicesRequest(msg);
+      case "daemon.run_account.check.request":
+        return this.daemonSession.handleRunAccountCheckRequest(msg);
       case "daemon.ask.start.request":
       case "daemon.ask.result.request":
         return Promise.resolve(this.daemonSession.handleAskRequest(msg));

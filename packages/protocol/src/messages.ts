@@ -1868,6 +1868,22 @@ export const DaemonRevokePairedDeviceRequestSchema = z.object({
 });
 
 // Fulcra: one model call on a pooled account, without a session. It runs as a job that is read by id.
+export const DaemonRunAccountCheckRequestSchema = z.object({
+  type: z.literal("daemon.run_account.check.request"),
+  requestId: z.string(),
+  provider: z.string(),
+  account: z.string(),
+});
+
+export const DaemonRunAccountCheckResponseSchema = z.object({
+  type: z.literal("daemon.run_account.check.response"),
+  payload: z.object({
+    requestId: z.string(),
+    name: z.string().nullable(),
+    error: z.object({ code: z.string(), message: z.string() }).nullable(),
+  }),
+});
+
 export const DaemonAskStartRequestSchema = z.object({
   type: z.literal("daemon.ask.start.request"),
   requestId: z.string(),
@@ -4230,6 +4246,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonTailscaleSetRequestSchema,
   DaemonGetPairingOfferRequestSchema,
   DaemonListPairedDevicesRequestSchema,
+  DaemonRunAccountCheckRequestSchema,
   DaemonAskStartRequestSchema,
   DaemonAskResultRequestSchema,
   DaemonRevokePairedDeviceRequestSchema,
@@ -8917,6 +8934,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonTailscaleSetResponseSchema,
   DaemonGetPairingOfferResponseSchema,
   DaemonListPairedDevicesResponseSchema,
+  DaemonRunAccountCheckResponseSchema,
   DaemonAskStartResponseSchema,
   DaemonAskResultResponseSchema,
   DaemonRevokePairedDeviceResponseSchema,

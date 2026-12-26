@@ -28,6 +28,25 @@ function localHome(command: Command) {
   return { selected, root: path.join(selected.home, "command-centre") };
 }
 
+/**
+ * Checks a named account for `fulcra run --account` with the daemon that runs the session. Returns the
+ * account's name; the errors are those of 0.2.48.
+ */
+export async function resolveRunAccount(
+  client: {
+    checkRunAccount(
+      provider: string,
+      account: string,
+    ): Promise<{ name: string | null; error: { code: string; message: string } | null }>;
+  },
+  account: string,
+  provider: string,
+): Promise<string> {
+  const checked = await client.checkRunAccount(provider, account);
+  if (checked.name !== null) return checked.name;
+  throw checked.error ?? { code: "ACCOUNT_UNAVAILABLE", message: "The account cannot be used" };
+}
+
 export async function listAccounts(root: string, agentId?: string): Promise<AccountRow[]> {
   const state = await readAccountsAsync(root);
   const provider = agentId ? state.assignments[agentId]?.provider : undefined;

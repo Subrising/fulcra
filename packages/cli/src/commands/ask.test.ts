@@ -87,6 +87,34 @@ describe("fulcra ask", () => {
   });
 });
 
+describe("fulcra run --account", () => {
+  const host = (reply: {
+    name: string | null;
+    error: { code: string; message: string } | null;
+  }) => ({
+    asked: [] as string[][],
+    async checkRunAccount(provider: string, account: string) {
+      this.asked.push([provider, account]);
+      return reply;
+    },
+  });
+
+  it("asks the host and returns the account's name", async () => {
+    const { resolveRunAccount } = await import("./account.js");
+    const asking = host({ name: "Ultra", error: null });
+    expect(await resolveRunAccount(asking, "ultra", "claude")).toBe("Ultra");
+    expect(asking.asked).toEqual([["claude", "ultra"]]);
+  });
+
+  it("fails with the host's code and message", async () => {
+    const { resolveRunAccount } = await import("./account.js");
+    const error = { code: "ACCOUNT_NOT_FOUND", message: 'No claude account is named "Nobody"' };
+    await expect(
+      resolveRunAccount(host({ name: null, error }), "Nobody", "claude"),
+    ).rejects.toEqual(error);
+  });
+});
+
 describe("fulcra ask on Windows", () => {
   it("tells the user in --help to send the prompt on stdin and the schema as a file", () => {
     const help = createAskCommand().helpInformation().replace(/\s+/g, " ");

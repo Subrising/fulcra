@@ -16,14 +16,18 @@ export function createAccountLaunch(
       : {}),
   });
   return async (agentId: string, provider: string, env: Record<string, string>) => {
-    if (provider !== "claude" && provider !== "codex") return env;
+    if (provider !== "claude" && provider !== "codex") {
+      // A named account is never dropped without a word.
+      if (env.FULCRA_ACCOUNT_REQUEST) throw new Error(`${provider} has no pooled accounts`);
+      return env;
+    }
     try {
       const stat = await lstat(path.join(root, "accounts", "accounts.json"));
       if (!stat.isFile()) throw new Error("Invalid account store");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT" && !env.FULCRA_ACCOUNT_REQUEST)
         return env;
-      throw new Error("The local account pool is unavailable");
+      throw new Error("The local account pool is unavailable", { cause: error });
     }
     const result = await hook({ request: { agentId, provider, purpose: "interactive", env } });
     if (env.FULCRA_ACCOUNT_REQUEST && !result.env.FULCRA_ACCOUNT_ID) {

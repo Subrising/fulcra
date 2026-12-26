@@ -1,5 +1,6 @@
 import type { createDaemonListeners } from "../../listeners.js";
 import { askJobsFor } from "../../ask/ask-service.js";
+import { checkRunAccount } from "../../agent/run-account.js";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
@@ -431,6 +432,26 @@ export class DaemonSession {
         type: "rpc_error",
         payload: {
           requestId,
+          requestType: msg.type,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  async handleRunAccountCheckRequest(
+    msg: Extract<SessionInboundMessage, { type: "daemon.run_account.check.request" }>,
+  ): Promise<void> {
+    try {
+      this.host.emit({
+        type: "daemon.run_account.check.response",
+        payload: { requestId: msg.requestId, ...(await checkRunAccount(this.paseoHome, msg)) },
+      });
+    } catch (error) {
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
           requestType: msg.type,
           error: error instanceof Error ? error.message : String(error),
         },
