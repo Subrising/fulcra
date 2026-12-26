@@ -9,7 +9,8 @@ import { admitCredential } from "./claim-store.js";
 
 export const DEVICE_NOT_PAIRED = {
   reason: "device_not_paired",
-  accepts: [] as string[],
+  // "invite" makes the app offer "pair with a link" or "scan a code" next to this text.
+  accepts: ["invite"],
   message:
     "This computer does not know this device. Make a new pairing link on the computer and use it on this device.",
 };
