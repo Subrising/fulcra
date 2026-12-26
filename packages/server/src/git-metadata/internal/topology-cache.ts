@@ -352,8 +352,9 @@ export function createTopologyCache(options: TopologyCacheOptions): TopologyCach
     readonly dirs: ValidatedGitDirs;
     readonly racyAnchorMs?: number;
   }): Promise<TopologyStamp | null> => {
-    const { normalizedCwd, dirs, racyAnchorMs } = input;
+    const { normalizedCwd, dirs } = input;
     const stampedAtMs = options.now();
+    const racyAnchorMs = input.racyAnchorMs ?? stampedAtMs;
     const globalResult = await options.globalConfigSigner.readGlobalAndSystemStamp({
       racyAnchorMs,
     });

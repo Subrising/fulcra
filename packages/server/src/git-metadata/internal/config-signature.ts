@@ -294,7 +294,8 @@ export function createConfigSigner(options: ConfigSignerOptions): ConfigSigner {
       computeOptions: ComputeConfigSignatureOptions = {},
     ): Promise<ConfigSignatureResult | null> {
       const stampedAtMs = now();
-      const racyAnchorMs = computeOptions.racyAnchorMs;
+      // Keep hashing small files that age past the racy window during this pass.
+      const racyAnchorMs = computeOptions.racyAnchorMs ?? stampedAtMs;
       const globalResult = await globalConfigSigner.readGlobalAndSystemStamp({ racyAnchorMs });
       if (globalResult === null) {
         return null;

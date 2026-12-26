@@ -7,6 +7,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   utimesSync,
@@ -1619,6 +1620,52 @@ describe("git-metadata parity matrix", () => {
           await racyAgingReader.readConfig(racyAgingRepo, racyAgingDirs, { runGit: runGitCommand })
         )?.get("paseo.aged"),
       ).toBe("v2");
+    });
+
+    it("keeps a read cached when a file passes the 2s racy limit while its signature is made", async () => {
+      const repoDir = join(tempDir, "racy-limit-in-pass");
+      initCommitRepo(repoDir, "main");
+      git(repoDir, "config", "include.path", "late.inc");
+      git(repoDir, "branch", "-f", "aged", "main");
+      // The files below must stay inside the racy window after the files above left it.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      writeFileSync(join(repoDir, ".git", "late.inc"), "[paseo]\n\tlate = yes\n");
+      const linkedDir = join(tempDir, "racy-limit-in-pass-wt");
+      git(repoDir, "worktree", "add", "-b", "late", linkedDir, "main");
+      const dirs = requireDefined(
+        await createGitMetadataReader().readTopology(linkedDir, { runGit: runGitCommand }),
+        "dirs",
+      );
+
+      type Reader = ReturnType<typeof createGitMetadataReader>;
+      const options = { runGit: runGitCommand };
+      const topology = (reader: Reader) => reader.readTopology(linkedDir, options);
+      const config = (reader: Reader) => reader.readConfig(linkedDir, dirs, options);
+      const refs = (reader: Reader) => reader.readRefsSnapshot(linkedDir, dirs, options);
+      const cases = [
+        { name: "topology", file: "config", read: topology },
+        { name: "config", file: "config", read: config },
+        { name: "refs, config file", file: "config", read: refs },
+        { name: "refs, loose ref", file: "refs/heads/aged", read: refs },
+      ];
+
+      const repeated: string[] = [];
+      for (const { name, file, read } of cases) {
+        const info = statSync(join(repoDir, ".git", file));
+        const limitMs = Math.max(info.mtimeMs, info.ctimeMs) + 2_000;
+        for (let lead = 0; lead < 12; lead += 1) {
+          // Each look at the clock takes 1 ms, so the file passes the limit after `lead` looks.
+          let clockMs = limitMs - lead - 0.5;
+          const reader = createGitMetadataReader({ now: () => (clockMs += 1) });
+          await read(reader);
+          startGitCommandMetrics();
+          await read(reader);
+          for (const command of stopGitCommandMetrics().commands) {
+            repeated.push(`${name}, ${lead} looks: ${commandLine(command)}`);
+          }
+        }
+      }
+      expect(repeated).toEqual([]);
     });
 
     it("skips config caching and falls back to git remote when GIT_CONFIG overrides git config", async () => {
