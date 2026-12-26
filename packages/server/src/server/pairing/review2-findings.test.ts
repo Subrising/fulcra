@@ -167,6 +167,44 @@ describe("N3: a removal ends all open links", () => {
   });
 });
 
+describe("N3: the ended links are on disk", () => {
+  const states = (home: string): string[] =>
+    JSON.parse(readFileSync(path.join(home, "paired-credentials.json"), "utf8")).offers.map(
+      (offer: { state: string }) => offer.state,
+    );
+  const oldDevice = (home: string) => {
+    const deviceId = "dev_AAAAAAAAAAAAAAAA";
+    writeFileSync(
+      path.join(home, "paired-devices.json"),
+      JSON.stringify({
+        v: 1,
+        devices: [{ deviceId, name: "old", createdAt: "2026-01-01", lastSeenAt: null }],
+      }),
+    );
+    return deviceId;
+  };
+
+  test("also when the lock was busy at the moment of the refusal", async () => {
+    const home = tempHome();
+    const deviceId = oldDevice(home);
+    mintPairingClaim(home);
+    holdLock(home);
+    setTimeout(() => releaseHeldLock(home), 60);
+    await revokePairedDevice(home, deviceId);
+    expect(states(home)).toEqual(["ended"]);
+  });
+
+  test("and they are ended again at a start with a removal that was not saved", () => {
+    const home = tempHome();
+    const deviceId = oldDevice(home);
+    mintPairingClaim(home);
+    mkdirSync(path.join(home, "paired-removals"));
+    writeFileSync(path.join(home, "paired-removals", deviceId), "");
+    noteExistingDevicesSetting(home, true, pino({ level: "silent" }));
+    expect(states(home)).toEqual(["ended"]);
+  });
+});
+
 describe("M1: the old default origin of an earlier build", () => {
   const origins = (home: string) =>
     JSON.parse(readFileSync(path.join(home, "config.json"), "utf8")).daemon.cors.allowedOrigins;

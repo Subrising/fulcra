@@ -62,6 +62,11 @@ function load(home: string): Store {
 const cutOffers = new Map<string, Set<string>>();
 const unsavedCuts = new Set<string>();
 
+/** For a caller that holds the pairing lock: writes the ended links when that is still open. */
+export function saveEndedClaims(home: string): void {
+  if (unsavedCuts.has(home)) save(home, load(home));
+}
+
 export function endOpenPairingClaims(home: string): void {
   try {
     const open = load(home).offers.filter((offer) => offer.state === "open");

@@ -13,6 +13,7 @@ import {
   endOpenPairingClaims,
   listPairedCredentials,
   revokePairedCredential,
+  saveEndedClaims,
   sweepPairingClaims,
 } from "./claim-store.js";
 
@@ -107,6 +108,8 @@ export function noteExistingDevicesSetting(home: string, enabled: boolean, logge
     removedSet(home).add(deviceId);
     setFor(unsavedIds, home).add(deviceId);
   }
+  // The links that were open at that removal can still be open in the file.
+  if (unsaved.length > 0) endOpenPairingClaims(home);
   if (unsaved.length > 0) logger.warn({ deviceIds: unsaved }, unsavedWarning(unsaved));
   const key = path.resolve(home);
   oldDevicesRefused.delete(key);
@@ -207,6 +210,8 @@ async function removeFromStore(home: string, deviceId: string): Promise<void> {
       throw new Error("No such paired device");
     }
     writeStore(home, OLD_DEVICES_FILE, { ...stored, devices });
+    // A removal is saved only when the links that it ended are on disk too.
+    saveEndedClaims(home);
   });
 }
 
