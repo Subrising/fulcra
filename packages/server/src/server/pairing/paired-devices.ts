@@ -209,9 +209,10 @@ async function removeFromStore(home: string, deviceId: string): Promise<void> {
     if (!stored?.devices || !devices || devices.length === stored.devices.length) {
       throw new Error("No such paired device");
     }
-    writeStore(home, OLD_DEVICES_FILE, { ...stored, devices });
-    // A removal is saved only when the links that it ended are on disk too.
+    // First the ended links: a stop between the two writes then leaves the device and its mark, so
+    // the next start ends the links again.
     saveEndedClaims(home);
+    writeStore(home, OLD_DEVICES_FILE, { ...stored, devices });
   });
 }
 

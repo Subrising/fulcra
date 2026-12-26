@@ -18,6 +18,8 @@ import {
 
 /** Runs once, just before this process writes its owner file into the lock. */
 const beforeOwnerWrite = vi.hoisted(() => ({ run: null as null | ((lock: string) => void) }));
+/** A file name whose write fails at the rename, as on a full disk. */
+const failingWrite = vi.hoisted(() => ({ name: null as null | string }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof NodeFs>();
   const writeOwner: typeof fs.writeFileSync = (file, data, options) => {
@@ -28,7 +30,11 @@ vi.mock("node:fs", async (importOriginal) => {
     }
     fs.writeFileSync(file, data, options);
   };
-  return { ...fs, default: fs, writeFileSync: writeOwner };
+  const rename: typeof fs.renameSync = (from, to) => {
+    if (failingWrite.name && String(to).endsWith(failingWrite.name)) throw new Error("ENOSPC");
+    fs.renameSync(from, to);
+  };
+  return { ...fs, default: fs, writeFileSync: writeOwner, renameSync: rename };
 });
 
 const A = "a".repeat(43);
@@ -192,6 +198,16 @@ describe("N3: the ended links are on disk", () => {
     setTimeout(() => releaseHeldLock(home), 60);
     await revokePairedDevice(home, deviceId);
     expect(states(home)).toEqual(["ended"]);
+  });
+
+  test("the device stays stored while its ended links cannot be written", async () => {
+    const home = tempHome();
+    const deviceId = oldDevice(home);
+    mintPairingClaim(home);
+    failingWrite.name = "paired-credentials.json";
+    await expect(revokePairedDevice(home, deviceId)).rejects.toThrow("NOT saved");
+    failingWrite.name = null;
+    expect(readFileSync(path.join(home, "paired-devices.json"), "utf8")).toContain(deviceId);
   });
 
   test("and they are ended again at a start with a removal that was not saved", () => {
