@@ -156,10 +156,11 @@ Use the full home copy when you have one. If you do not, this step was proven wi
 1. Stop the daemon.
 2. Run `node scripts/restore-pre-0222-config.mjs <daemon home>`. It puts `config.json.before-0222` back without the
    `fulcra` block, which 0.2.48 refuses. It keeps the newer file as `config.json.after-0222`.
-   `daemon.auth` comes from the newer file. If that file has no password, the listen address, the hostnames and
-   the relay switch come from it too. Read each WARNING line: it names each network key that differs (`listen`,
-   `hostnames`, `cors`, `relay`, `mcp`, `mcpServer`) and says which value is used. `cors` and `mcp` always come
-   from before the upgrade. The used copy gets a new name, so the next upgrade makes a new copy. If the newer file
+   `daemon.auth` comes from the newer file. If that file has no password, `listen`, `hostnames`, `cors`,
+   `trustedProxies`, `relay`, `directRoutes` and `mcp` come from it too. A key that it does not have gets the safe
+   default: the relay is off, and only protected clients connect. The old `serviceProxy` listener does not come back.
+   So 0.2.48 can have its relay off after the way back: read the WARNING lines before you leave the computer.
+   Each line names a network key that differs and says which value is used. The used copy gets a new name, so the next upgrade makes a new copy. If the newer file
    cannot be read, the script changes nothing.
 3. Start 0.2.48.
 

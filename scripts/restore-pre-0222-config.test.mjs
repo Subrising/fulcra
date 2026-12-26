@@ -22,8 +22,12 @@ test("puts the old config back without the new block and keeps the newer file", 
   });
   const { removedFulcraBlock, warnings } = restoreConfig(dir);
   assert.equal(removedFulcraBlock, true);
-  assert.deepEqual(warnings, []);
-  assert.deepEqual(read(dir, "config.json"), { version: 1, daemon: { idleSleepMinutes: 5 } });
+  // Neither file says anything about the relay, so the safe value is written and named.
+  assert.deepEqual(warnings, ["daemon.relay differs. A safe value is used."]);
+  assert.deepEqual(read(dir, "config.json"), {
+    version: 1,
+    daemon: { idleSleepMinutes: 5, relay: { enabled: false, requireProtectedSecurity: true } },
+  });
   assert.deepEqual(read(dir, "config.json.after-0222").fulcra, { autoResumeOnLimit: true });
   if (process.platform !== "win32") {
     assert.equal(statSync(path.join(dir, "config.json")).mode & 0o777, 0o600);
@@ -100,25 +104,40 @@ test("renames the used copy, so a second upgrade makes a new one and the old one
   assert.equal(read(dir, path.basename(used)).daemon.listen, "first");
 });
 
-test("a removed password does not bring the old open address, hostnames or relay back", (t) => {
+test("a removed password brings no old setting back that opens the daemon", (t) => {
   const old = withPassword("old-hash", {
     listen: "0.0.0.0:6767",
     hostnames: true,
+    allowedHosts: true,
+    cors: { allowedOrigins: ["*"] },
+    trustedProxies: true,
     relay: { enabled: true, endpoint: "relay.example:443" },
+    directRoutes: { advertise: [{ host: "100.64.0.1", port: 6767 }] },
+    serviceProxy: { listen: "0.0.0.0:8080" },
+    mcp: { enabled: true },
   });
   const dir = home(t, {
-    "config.json": { daemon: { listen: "127.0.0.1:6767", relay: { enabled: false } } },
+    "config.json": { daemon: { listen: "127.0.0.1:6767" } },
     "config.json.before-0222": old,
   });
   const text = restoreConfig(dir).warnings.join("\n");
   assert.deepEqual(read(dir, "config.json").daemon, {
     listen: "127.0.0.1:6767",
-    relay: { endpoint: "relay.example:443", enabled: false },
+    relay: { enabled: false, requireProtectedSecurity: true },
   });
-  assert.match(text, /daemon\.listen differs .* The value of the newer file is used/);
-  assert.match(text, /daemon\.hostnames differs/);
-  assert.match(text, /daemon\.relay differs .* before the upgrade is back/);
-  assert.doesNotMatch(text, /6767|relay\.example|old-hash/);
+  for (const key of [
+    "listen",
+    "hostnames",
+    "cors.allowedOrigins",
+    "trustedProxies",
+    "relay",
+    "directRoutes",
+    "serviceProxy",
+    "mcp",
+  ]) {
+    assert.match(text, new RegExp(`daemon\\.${key} differs`));
+  }
+  assert.doesNotMatch(text, /6767|8080|100\.64|relay\.example|old-hash/);
 });
 
 test("with a password, the other settings stay old and are named", (t) => {

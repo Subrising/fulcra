@@ -2,7 +2,7 @@
 // The way back to 0.2.48: stop the daemon, run this, then start 0.2.48.
 // It puts config.json.before-0222 back and keeps the newer file as config.json.after-0222.
 // daemon.auth comes from the newer file, so a password that changed after the upgrade stays changed.
-// Without a password, the listen address, the hostnames and the relay switch come from it too.
+// Without a password, each setting that decides who can reach the daemon comes from it too.
 // The used copy gets a new name, so the next upgrade makes a new copy. No copy is deleted.
 import {
   copyFileSync,
@@ -53,30 +53,54 @@ const NETWORK_KEYS = [
   ["daemon.listen", (file) => file.daemon?.listen],
   ["daemon.hostnames", (file) => file.daemon?.hostnames ?? file.daemon?.allowedHosts],
   ["daemon.cors.allowedOrigins", (file) => file.daemon?.cors?.allowedOrigins],
+  ["daemon.trustedProxies", (file) => file.daemon?.trustedProxies],
   ["daemon.relay", (file) => file.daemon?.relay],
+  ["daemon.directRoutes", (file) => file.daemon?.directRoutes],
+  ["daemon.serviceProxy", (file) => file.daemon?.serviceProxy],
   ["daemon.mcp", (file) => file.daemon?.mcp],
   ["daemon.mcpServer", (file) => file.daemon?.mcpServer],
+];
+
+// Without a password these come from the newer file. A key that it does not have is left out,
+// which in 0.2.48 means: loopback only, no other host name, no web origin, the loopback proxy only.
+const FROM_NEWER_FILE = [
+  "listen",
+  "hostnames",
+  "allowedHosts",
+  "cors",
+  "trustedProxies",
+  "directRoutes",
+  "mcp",
 ];
 
 /** Without a password, the way back must not open the daemon wider than it is now. */
 function takeOpenSettings(current, settings) {
   const now = current.daemon ?? {};
   const daemon = { ...settings.daemon };
-  for (const key of ["listen", "hostnames", "allowedHosts"]) {
+  for (const key of FROM_NEWER_FILE) {
     delete daemon[key];
     if (now[key] !== undefined) daemon[key] = now[key];
   }
-  const relay = { ...daemon.relay };
-  delete relay.enabled;
-  if (now.relay?.enabled !== undefined) relay.enabled = now.relay.enabled;
-  if (Object.keys(relay).length > 0) daemon.relay = relay;
-  else delete daemon.relay;
+  // When the key is missing, 0.2.48 turns the relay on and admits old clients. So both are written.
+  daemon.relay = {
+    ...now.relay,
+    enabled: now.relay?.enabled ?? false,
+    requireProtectedSecurity: now.relay?.requireProtectedSecurity ?? true,
+  };
+  // An extra listener of 0.2.48. The new version does not start it, so it must not come back.
+  delete daemon.serviceProxy;
   settings.daemon = daemon;
+}
+
+function whichValue(newer, old, result) {
+  if (isDeepStrictEqual(result, newer)) return "The value of the newer file is used.";
+  if (isDeepStrictEqual(result, old)) return "The value from before the upgrade is back.";
+  return "A safe value is used.";
 }
 
 /**
  * Changes `settings` (the old copy) in place: daemon.auth comes from the newer file, and without a
- * password so do the listen address, the hostnames and the relay switch. Returns warnings that name
+ * password so does each setting that decides who can reach the daemon. Returns warnings that name
  * keys, never values. Without a newer file it changes nothing.
  */
 export function carryNetworkSettings(current, settings) {
@@ -93,11 +117,9 @@ export function carryNetworkSettings(current, settings) {
   else delete settings.daemon?.auth;
   if (!auth?.password) takeOpenSettings(current, settings);
   for (const [key, read] of NETWORK_KEYS) {
-    if (isDeepStrictEqual(read(current), read(before))) continue;
-    const used = isDeepStrictEqual(read(current), read(settings))
-      ? "The value of the newer file is used."
-      : "The value from before the upgrade is back.";
-    warnings.push(`${key} differs from the newer file. ${used}`);
+    const [newer, old, result] = [read(current), read(before), read(settings)];
+    if (isDeepStrictEqual(newer, old) && isDeepStrictEqual(result, old)) continue;
+    warnings.push(`${key} differs. ${whichValue(newer, old, result)}`);
   }
   return warnings;
 }
