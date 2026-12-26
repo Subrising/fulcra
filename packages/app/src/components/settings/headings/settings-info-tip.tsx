@@ -1,8 +1,12 @@
 import type { ComponentType, ReactNode } from "react";
 import { Pressable, Text } from "react-native";
 import { useTranslation } from "react-i18next";
+<<<<<<< HEAD
 import { touchTargetStyles, useTouchTargets } from "@/hooks/use-touch-targets";
 import { Info } from "lucide-react-native";
+=======
+import Info from "lucide-react-native/icons/info";
+>>>>>>> refs/remotes/upstream/tags/v0.21.0
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
