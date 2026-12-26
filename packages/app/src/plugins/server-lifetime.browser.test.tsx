@@ -314,46 +314,53 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
 
     container = document.createElement("div");
     document.body.appendChild(container);
+    const settingsQueryClient = new QueryClient();
     root = createRoot(container);
 
     try {
       act(() => {
         root?.render(
           <CoreRegistriesProvider>
-            <ToastProvider>
-              <SafeAreaInsetsContext.Provider value={INSETS}>
-                <PluginSurfaceScreenView
-                  serverId={SERVER_ID}
-                  pluginId={PLUGIN_ID}
-                  identity={IDENTITY}
-                  params={SCREEN_PARAMS}
-                  focused
-                  onClose={noop}
-                />
-                <PaneProvider value={paneValue}>
-                  <PaneFocusProvider
-                    value={createPaneFocusContextValue({
-                      isWorkspaceFocused: true,
-                      isPaneFocused: true,
-                    })}
-                  >
-                    <PanelComponent />
-                  </PaneFocusProvider>
-                </PaneProvider>
-                <PluginSidebarItem
-                  group={sidebarGroup}
-                  section="header"
-                  fallbackAnchorRef={fallbackRef}
-                />
-                <PluginHeaderButtons serverId={SERVER_ID} workspaceId={WORKSPACE_ID} />
-                <PluginTimelineItemView
-                  serverId={SERVER_ID}
-                  agentId="agent-1"
-                  item={TIMELINE_ITEM}
-                />
-                <PluginSettingsContent serverId={SERVER_ID} pluginId={PLUGIN_ID} screenId="prefs" />
-              </SafeAreaInsetsContext.Provider>
-            </ToastProvider>
+            <QueryClientProvider client={settingsQueryClient}>
+              <ToastProvider>
+                <SafeAreaInsetsContext.Provider value={INSETS}>
+                  <PluginSurfaceScreenView
+                    serverId={SERVER_ID}
+                    pluginId={PLUGIN_ID}
+                    identity={IDENTITY}
+                    params={SCREEN_PARAMS}
+                    focused
+                    onClose={noop}
+                  />
+                  <PaneProvider value={paneValue}>
+                    <PaneFocusProvider
+                      value={createPaneFocusContextValue({
+                        isWorkspaceFocused: true,
+                        isPaneFocused: true,
+                      })}
+                    >
+                      <PanelComponent />
+                    </PaneFocusProvider>
+                  </PaneProvider>
+                  <PluginSidebarItem
+                    group={sidebarGroup}
+                    section="header"
+                    fallbackAnchorRef={fallbackRef}
+                  />
+                  <PluginHeaderButtons serverId={SERVER_ID} workspaceId={WORKSPACE_ID} />
+                  <PluginTimelineItemView
+                    serverId={SERVER_ID}
+                    agentId="agent-1"
+                    item={TIMELINE_ITEM}
+                  />
+                  <PluginSettingsContent
+                    serverId={SERVER_ID}
+                    pluginId={PLUGIN_ID}
+                    screenId="prefs"
+                  />
+                </SafeAreaInsetsContext.Provider>
+              </ToastProvider>
+            </QueryClientProvider>
           </CoreRegistriesProvider>,
         );
       });

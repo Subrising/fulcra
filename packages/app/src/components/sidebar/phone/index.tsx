@@ -15,7 +15,11 @@ import {
   SidebarListBottomInsetsProvider,
   type SidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
-import { leadingLineGap, SIDEBAR_ITEM_GAP } from "@/components/sidebar/sidebar-metrics";
+import {
+  leadingLineGap,
+  sectionHeaderHitSlop,
+  SIDEBAR_ITEM_GAP,
+} from "@/components/sidebar/sidebar-metrics";
 import { SidebarSectionRule } from "@/components/sidebar/sidebar-section-header";
 import { iconSizeFor } from "@/components/ui/control-geometry";
 import { FloatingCapsule } from "@/components/ui/floating-action-button";
@@ -243,6 +247,7 @@ const styles = StyleSheet.create((theme) => ({
   usageStrip: {
     paddingHorizontal: theme.spacing[2],
     paddingTop: theme.spacing[1],
-    paddingBottom: SIDEBAR_ITEM_GAP,
+    // The next section header's press area reaches this far up: the two must not overlap.
+    paddingBottom: sectionHeaderHitSlop("touch").top + SIDEBAR_ITEM_GAP,
   },
 }));

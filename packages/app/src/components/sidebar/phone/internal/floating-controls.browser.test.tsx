@@ -16,6 +16,7 @@ import {
   FLOATING_CONTROL_SIZE,
 } from "@/components/ui/floating-control";
 import { iconButtonChromeHitSlop } from "@/components/ui/icon-button-chrome";
+import { ToastProvider } from "@/contexts/toast-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
@@ -70,18 +71,20 @@ function mountControls(props?: { bottomSafeArea?: number; scrimOverhang?: number
     root.render(
       <I18nextProvider i18n={i18n}>
         <QueryClientProvider client={queryClient}>
-          <CoreRegistriesProvider>
-            <PortalProvider>
-              <UsageSidebarRoot>
-                <PhoneFloatingControls
-                  more={EMPTY_MORE_PLACE}
-                  actions={NOOP_ACTIONS}
-                  bottomSafeArea={props?.bottomSafeArea ?? 0}
-                  scrimOverhang={props?.scrimOverhang}
-                />
-              </UsageSidebarRoot>
-            </PortalProvider>
-          </CoreRegistriesProvider>
+          <ToastProvider>
+            <CoreRegistriesProvider>
+              <PortalProvider>
+                <UsageSidebarRoot>
+                  <PhoneFloatingControls
+                    more={EMPTY_MORE_PLACE}
+                    actions={NOOP_ACTIONS}
+                    bottomSafeArea={props?.bottomSafeArea ?? 0}
+                    scrimOverhang={props?.scrimOverhang}
+                  />
+                </UsageSidebarRoot>
+              </PortalProvider>
+            </CoreRegistriesProvider>
+          </ToastProvider>
         </QueryClientProvider>
       </I18nextProvider>,
     ),
@@ -99,7 +102,7 @@ function queryButton(container: HTMLElement, testID: string): HTMLElement {
 }
 
 describe("PhoneFloatingControls capsule buttons", () => {
-  it("renders Search, Settings, and More as 40×40 circles with uniform 3px concentric inset", () => {
+  it("renders Search, Settings, and More as 48×48 circles that fill the capsule", () => {
     const container = mountControls();
     const search = queryButton(container, "sidebar-search");
     const settings = queryButton(container, "sidebar-settings");
@@ -140,8 +143,10 @@ describe("PhoneFloatingControls capsule buttons", () => {
       expect(rect.width).toBeCloseTo(rect.height, 2);
       expect(parseFloat(style.borderRadius)).toBeGreaterThanOrEqual(FLOATING_CAPSULE_PITCH / 2);
 
-      expect(rect.top - innerTop).toBeCloseTo(FLOATING_CAPSULE_END_INSET, 2);
-      expect(innerBottom - rect.bottom).toBeCloseTo(FLOATING_CAPSULE_END_INSET, 2);
+      // A 48 button in a 46 interior covers the hairline evenly: 48 is our minimum target.
+      const overhang = (FLOATING_CONTROL_CONTENT_SIZE - FLOATING_CAPSULE_PITCH) / 2;
+      expect(rect.top - innerTop).toBeCloseTo(overhang, 2);
+      expect(innerBottom - rect.bottom).toBeCloseTo(overhang, 2);
     }
 
     expect(rects[0]!.left - innerLeft).toBeCloseTo(FLOATING_CAPSULE_END_INSET, 2);
@@ -150,10 +155,10 @@ describe("PhoneFloatingControls capsule buttons", () => {
     expect(rects[2]!.left).toBeCloseTo(rects[1]!.right, 2);
 
     expect(iconButtonChromeHitSlop("floating")).toEqual(FLOATING_CAPSULE_BUTTON_HIT_SLOP);
-    expect(FLOATING_CAPSULE_BUTTON_HIT_SLOP).toEqual({ top: 3, bottom: 3 });
+    expect(FLOATING_CAPSULE_BUTTON_HIT_SLOP).toEqual({ top: 0, bottom: 0 });
   });
 
-  it("keeps circular 40×40 bounds while pressed highlight is active", async () => {
+  it("keeps circular 48×48 bounds while pressed highlight is active", async () => {
     const container = mountControls();
     for (const testID of ["sidebar-search", "sidebar-settings", "sidebar-more"]) {
       const button = queryButton(container, testID);

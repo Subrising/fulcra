@@ -1,3 +1,4 @@
+import { sectionHeaderHitSlop } from "@/components/sidebar/sidebar-metrics";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -609,11 +610,11 @@ describe("Phone sidebar top line", () => {
     expect(pointerLeadingLineRect.top).toBe(0);
     expect(pointerTopLineRect.top).toBe(8);
     expect(pointerTopLineRect.height).toBe(48);
-    expect(pointerCapsuleRect.width).toBeCloseTo(128, 1);
+    expect(pointerCapsuleRect.width).toBeCloseTo(146, 1);
     expect(pointerCapsuleRect.height).toBeCloseTo(48, 1);
     expect(pointerCapsuleRect.right).toBeCloseTo(390 - 16, 1);
-    expect(pointerCloseRect.width).toBeCloseTo(40, 1);
-    expect(pointerCloseRect.height).toBeCloseTo(40, 1);
+    expect(pointerCloseRect.width).toBeCloseTo(48, 1);
+    expect(pointerCloseRect.height).toBeCloseTo(48, 1);
     expect(pointerFilterRect.right).toBeCloseTo(pointerHostsRect.left, 0.5);
     expect(pointerHostsRect.right).toBeCloseTo(pointerCloseRect.left, 0.5);
     expect(pointerTitleRect.left).toBeCloseTo(16, 1);
@@ -644,7 +645,7 @@ describe("Phone sidebar top line", () => {
     expect(touchLogoSlotRect.left).toBe(pointerLogoSlotRect.left);
     expect(touchTitleRect.top).toBe(pointerTitleRect.top);
     expect(touchCapsuleRect.right).toBeCloseTo(390 - 16, 1);
-    expect(touchCapsuleRect.width).toBeCloseTo(88, 1);
+    expect(touchCapsuleRect.width).toBeCloseTo(98, 1);
     expect(touchCapsuleRect.height).toBeCloseTo(48, 1);
     expect(touchLogoSlotRect.top + touchLogoSlotRect.height / 2).toBeCloseTo(
       touchCapsuleRect.top + touchCapsuleRect.height / 2,
@@ -665,7 +666,7 @@ describe("Phone sidebar top line", () => {
     expect(
       container.querySelector('[data-testid="sidebar-display-preferences-menu"]'),
     ).not.toBeNull();
-    expect(defaultCapsule.getBoundingClientRect().width).toBeCloseTo(128, 1);
+    expect(defaultCapsule.getBoundingClientRect().width).toBeCloseTo(146, 1);
 
     // Switch to the plugin sidebar view: ListFilter disappears, leaving [Server | ×] (88x48pt) on narrow pointer.
     await act(async () => {
@@ -681,7 +682,7 @@ describe("Phone sidebar top line", () => {
     expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="sidebar-close"]')).not.toBeNull();
     const pointerPluginCapsuleRect = pointerPluginCapsule.getBoundingClientRect();
-    expect(pointerPluginCapsuleRect.width).toBeCloseTo(88, 1);
+    expect(pointerPluginCapsuleRect.width).toBeCloseTo(98, 1);
     expect(pointerPluginCapsuleRect.height).toBeCloseTo(48, 1);
 
     // Switch to touch: × disappears too, collapsing cleanly to [Server] (48x48pt circle).
@@ -692,7 +693,7 @@ describe("Phone sidebar top line", () => {
     expect(container.querySelector('[data-testid="sidebar-display-preferences-menu"]')).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-hosts-trigger"]')).not.toBeNull();
     const touchPluginCapsuleRect = pointerPluginCapsule.getBoundingClientRect();
-    expect(touchPluginCapsuleRect.width).toBeCloseTo(48, 1);
+    expect(touchPluginCapsuleRect.width).toBeCloseTo(50, 1);
     expect(touchPluginCapsuleRect.height).toBeCloseTo(48, 1);
     expect(touchPluginCapsuleRect.right).toBeCloseTo(390 - 16, 1);
 
@@ -706,7 +707,7 @@ describe("Phone sidebar top line", () => {
     const restoredCapsule = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-phone-top-capsule"]',
     )!;
-    expect(restoredCapsule.getBoundingClientRect().width).toBeCloseTo(88, 1);
+    expect(restoredCapsule.getBoundingClientRect().width).toBeCloseTo(98, 1);
   });
 
   it("shrinks the logo slot instead of pushing the top capsule past the edge in narrow drawers", async () => {
@@ -1131,8 +1132,10 @@ describe("Phone sidebar usage strip", () => {
       '[data-testid="sidebar-workspaces-section-header"]',
     )!;
     expect(workspacesHeader.getBoundingClientRect().top).toBeCloseTo(
+      // The header's press area reaches above its drawn bar, to a full 48.
       leadingLine.getBoundingClientRect().bottom +
-        parseFloat(getComputedStyle(leadingLine).marginBottom),
+        parseFloat(getComputedStyle(leadingLine).marginBottom) -
+        sectionHeaderHitSlop("touch").top,
       0.5,
     );
   });

@@ -335,8 +335,8 @@ describe("mobile sidebar project row cleanup", () => {
     const plusRect = newWorktreeButton!.getBoundingClientRect();
     const projectChevronRect = projectChevron!.getBoundingClientRect();
     expect(projectChevronRect.right).toBeLessThan(plusRect.left);
-    expect(plusRect.width).toBeCloseTo(44, 0);
-    expect(plusRect.height).toBeCloseTo(44, 0);
+    expect(plusRect.width).toBeCloseTo(48, 0);
+    expect(plusRect.height).toBeCloseTo(48, 0);
     expect(centerX(plusRect)).toBeCloseTo(368, 1);
 
     // 4. Workspace row kebab visual box is 32x32 centered at x=368.
@@ -355,7 +355,7 @@ describe("mobile sidebar project row cleanup", () => {
     expect(centerX(kebab1Rect)).toBeCloseTo(368, 1);
     expect(centerX(kebab2Rect)).toBeCloseTo(368, 1);
 
-    // 5. Zero vertical overlap between + (44x44) and workspace kebabs (with top:4, bottom:8 hitSlop).
+    // 5. Zero vertical overlap between + (48x48) and workspace kebabs (with top:4, bottom:8 hitSlop).
     const [firstKebabRect, secondKebabRect] = [kebab1Rect, kebab2Rect].sort(
       (a, b) => a.top - b.top,
     );
