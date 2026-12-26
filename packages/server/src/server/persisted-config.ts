@@ -701,10 +701,21 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
     });
   }
 
-  backUpConfigOnce(configPath);
+  backUpConfigAtStart(configPath, log);
   const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;
+}
+
+// A start must not stop because the copy cannot be made. A save still makes the copy first.
+function backUpConfigAtStart(configPath: string, log: LoggerLike | undefined): void {
+  try {
+    backUpConfigOnce(configPath);
+  } catch (error) {
+    log?.info(
+      `Cannot copy ${configPath} before the first write: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 const OLD_DEFAULT_ORIGIN = "https://app.paseo.sh";
@@ -761,7 +772,7 @@ export async function loadPersistedConfigAsync(
       );
     }
   }
-  backUpConfigOnce(configPath);
+  backUpConfigAtStart(configPath, log);
   const config = parsePersistedConfigFile(configPath, raw, log);
   log?.info(`Loaded from ${configPath}`);
   return config;

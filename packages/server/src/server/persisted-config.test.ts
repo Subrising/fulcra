@@ -1155,3 +1155,23 @@ test("loadPersistedConfig normalizes legacy mistral-vibe ACP entry in memory wit
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a home that cannot be written",
+  () => {
+    test.each([true, false])("still loads (copy exists: %s)", async (hasCopy) => {
+      const home = createTempHome();
+      const config = path.join(home, "config.json");
+      writeFileSync(config, JSON.stringify({ version: 1 }), { mode: 0o600 });
+      if (hasCopy) writeFileSync(`${config}.before-0222`, "{}", { mode: 0o600 });
+      chmodSync(home, 0o500);
+      try {
+        expect(loadPersistedConfig(home).version).toBe(1);
+        expect((await loadPersistedConfigAsync(home)).version).toBe(1);
+      } finally {
+        chmodSync(home, 0o700);
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+  },
+);

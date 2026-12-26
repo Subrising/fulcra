@@ -166,6 +166,13 @@ export function keepDiskKeys(
 
 /** Copies config.json one time, before this build first writes it. An existing copy is kept. */
 export function backUpConfigOnce(configPath: string): void {
+  // An existing copy needs no write, so a home that cannot be written is not a fault here.
+  try {
+    readFileSync(`${configPath}${CONFIG_BACKUP_SUFFIX}`);
+    return;
+  } catch {
+    // No copy yet. The link below also keeps a copy that cannot be read.
+  }
   let raw: Buffer;
   try {
     raw = readFileSync(configPath);
