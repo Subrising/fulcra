@@ -1552,19 +1552,19 @@ describe("pairing security review", () => {
       mkdirSync(path.join(home, ".pairing.lock"));
       writeFileSync(path.join(home, ".pairing.lock", `owner-${process.pid}-held`), "");
 
-      await expect(control(server).revoke(device.deviceId)).rejects.toThrow(/not saved/);
+      await expect(control(server).revoke(device.deviceId)).rejects.toThrow(/NOT saved/);
 
       expect(before.readyState).toBe(3);
       expect(await open(await connectOld(server, home, device.publicKeyB64, "h2-again"))).toBe(
         false,
       );
-      expect(listPairedDevices(home, () => false).warning).toContain("not saved");
+      expect(listPairedDevices(home, () => false).warning).toContain("NOT saved");
       // After a restart the owner still sees it, and the device is still refused.
       const restarted = createTempDirSync("review-h2-restart-");
       cpSync(home, restarted, { recursive: true });
       const logger = createLogger();
       noteExistingDevicesSetting(restarted, true, createStub<pino.Logger>(logger));
-      expect(JSON.stringify(logger.warn.mock.calls)).toContain("not saved");
+      expect(JSON.stringify(logger.warn.mock.calls)).toContain("NOT saved");
     } finally {
       await server.close();
     }

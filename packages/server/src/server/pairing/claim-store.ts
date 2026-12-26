@@ -48,15 +48,40 @@ const matches = (value: string, hashHex: string) => {
 
 /** A missing file is an empty store. A file that cannot be read or parsed throws: never "no rule". */
 function load(home: string): Store {
-  return fileSchema.parse(
+  const store = fileSchema.parse(
     readStore(home, PAIRED_CREDENTIALS_FILE) ?? { v: 1, offers: [], devices: [] },
   );
+  const cut = cutOffers.get(home);
+  if (cut) {
+    for (const offer of store.offers) if (cut.has(offer.id)) offer.state = "ended";
+  }
+  return store;
+}
+
+/** Links that a removal ended. They stay ended here also when the file cannot be written. */
+const cutOffers = new Map<string, Set<string>>();
+const unsavedCuts = new Set<string>();
+
+export function endOpenPairingClaims(home: string): void {
+  try {
+    const open = load(home).offers.filter((offer) => offer.state === "open");
+    if (open.length === 0) return;
+    cutOffers.set(
+      home,
+      new Set([...(cutOffers.get(home) ?? []), ...open.map((offer) => offer.id)]),
+    );
+    unsavedCuts.add(home);
+    withPairingLock(home, () => save(home, load(home)));
+  } catch {
+    // The timer writes it later. An unreadable file already refuses every new pairing.
+  }
 }
 
 function save(home: string, store: Store): void {
   const open = store.offers.filter((offer) => offer.state === "open").slice(-MAX_OPEN_OFFERS);
   const ended = store.offers.filter((offer) => offer.state !== "open").slice(-MAX_ENDED_OFFERS);
   writeStore(home, PAIRED_CREDENTIALS_FILE, { ...store, offers: [...ended, ...open] });
+  unsavedCuts.delete(home);
 }
 
 /** Times of the failed claims of the last minute, for each home. Known devices are never counted. */
@@ -111,11 +136,12 @@ export function mintPairingClaim(home: string, now = Date.now()) {
 
 /** Keeps the time of open offers on disk while the daemon runs. */
 export function sweepPairingClaims(home: string, now = Date.now()): void {
-  if (!load(home).offers.some((offer) => offer.state === "open")) return;
+  const open = load(home).offers.some((offer) => offer.state === "open");
+  if (!open && !unsavedCuts.has(home)) return;
   withPairingLock(home, () => {
     const store = load(home);
     const { ended, seen } = endExpired(store.offers, now);
-    if (ended || seen) save(home, store);
+    if (ended || seen || unsavedCuts.has(home)) save(home, store);
   });
 }
 

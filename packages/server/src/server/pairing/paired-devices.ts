@@ -10,6 +10,7 @@ import {
   writeStore,
 } from "./file-store.js";
 import {
+  endOpenPairingClaims,
   listPairedCredentials,
   revokePairedCredential,
   sweepPairingClaims,
@@ -42,14 +43,18 @@ const oldSchema = z.object({
 const oldDevicesRefused = new Set<string>();
 /** Removed device ids, for each home. A removal counts from here, also before its write. */
 const removedDevices = new Map<string, Set<string>>();
+/** Removals that a write could not save yet, for each home. The timer writes them again. */
+const unsavedIds = new Map<string, Set<string>>();
 const RECENT_MS = 7 * 24 * 60 * 60 * 1000;
 
-function removedSet(home: string): Set<string> {
+function setFor(map: Map<string, Set<string>>, home: string): Set<string> {
   const key = path.resolve(home);
-  let set = removedDevices.get(key);
-  if (!set) removedDevices.set(key, (set = new Set()));
+  let set = map.get(key);
+  if (!set) map.set(key, (set = new Set()));
   return set;
 }
+
+const removedSet = (home: string) => setFor(removedDevices, home);
 
 export function isRemovedPrincipal(home: string, principalId: string | undefined): boolean {
   if (!principalId?.startsWith("device:")) return false;
@@ -71,14 +76,17 @@ export function refusePairedDevice(home: string, deviceId: string): void {
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(deviceId) || !isStored(home, deviceId)) return;
   removedSet(home).add(deviceId);
   markRemoval(home, deviceId);
+  // A link that is open now can also be known to the removed device.
+  endOpenPairingClaims(home);
 }
 
 function unsavedRemovals(home: string): string[] {
-  return readRemovalMarks(home).filter((deviceId) => isStored(home, deviceId));
+  const ids = new Set([...readRemovalMarks(home), ...setFor(unsavedIds, home)]);
+  return [...ids].filter((deviceId) => isStored(home, deviceId));
 }
 
 function unsavedWarning(deviceIds: string[]): string {
-  return `The removal of ${deviceIds.join(", ")} is not saved. The daemon refuses these devices. Remove them again.`;
+  return `The removal of ${deviceIds.join(", ")} is NOT saved. The daemon refuses these devices only until it restarts. It tries to save the removal again; do not restart it before that.`;
 }
 
 function readOldDevices(home: string) {
@@ -95,7 +103,10 @@ function refusedWarning(count: number): string {
  */
 export function noteExistingDevicesSetting(home: string, enabled: boolean, logger: Logger): void {
   const unsaved = unsavedRemovals(home);
-  for (const deviceId of unsaved) removedSet(home).add(deviceId);
+  for (const deviceId of unsaved) {
+    removedSet(home).add(deviceId);
+    setFor(unsavedIds, home).add(deviceId);
+  }
   if (unsaved.length > 0) logger.warn({ deviceIds: unsaved }, unsavedWarning(unsaved));
   const key = path.resolve(home);
   oldDevicesRefused.delete(key);
@@ -160,12 +171,29 @@ export async function revokePairedDevice(home: string, deviceId: string): Promis
   } catch (error) {
     if (!removedSet(home).has(deviceId)) throw error;
     const reason = error instanceof Error ? error.message : String(error);
+    setFor(unsavedIds, home).add(deviceId);
     throw new Error(
-      `The removal is not saved (${reason}). The daemon refuses the device. Remove it again.`,
+      `The removal is NOT saved (${reason}). The daemon refuses the device only until it restarts. It tries to save the removal again. Free disk space, or remove the device again, before a restart.`,
       { cause: error },
     );
   }
+  forgetUnsaved(home, deviceId);
+}
+
+function forgetUnsaved(home: string, deviceId: string): void {
+  setFor(unsavedIds, home).delete(deviceId);
   clearRemovalMark(home, deviceId);
+}
+
+async function retryUnsavedRemovals(home: string): Promise<void> {
+  for (const deviceId of setFor(unsavedIds, home)) {
+    try {
+      if (isStored(home, deviceId)) await removeFromStore(home, deviceId);
+      forgetUnsaved(home, deviceId);
+    } catch {
+      // The next tick tries again. The device stays refused and in the warning.
+    }
+  }
 }
 
 async function removeFromStore(home: string, deviceId: string): Promise<void> {
@@ -182,7 +210,10 @@ async function removeFromStore(home: string, deviceId: string): Promise<void> {
   });
 }
 
-/** Ends old pairing links while the daemon runs. Returns the stop function. */
+/**
+ * Ends old pairing links, and saves removals that failed, while the daemon runs. Returns the stop
+ * function.
+ */
 export function startPairingSweep(home: string): () => void {
   const timer = setInterval(() => {
     try {
@@ -190,6 +221,7 @@ export function startPairingSweep(home: string): () => void {
     } catch {
       // The next admission reads the same file and reports it.
     }
+    void retryUnsavedRemovals(home);
   }, SWEEP_INTERVAL_MS);
   timer.unref();
   return () => clearInterval(timer);

@@ -20,35 +20,67 @@ class PairingLockBusy extends Error {
     super("Pairing lock busy; retry, or stop the daemon and revoke offline");
   }
 }
+/** Removes the folder of the lock only when no owner file is in it. */
+function removeIfEmpty(lock: string): void {
+  try {
+    rmdirSync(lock);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code !== "ENOTEMPTY" && code !== "ENOENT" && code !== "EINVAL") throw error;
+  }
+}
+
+function hasStopped(ownerFile: string): boolean {
+  const match = /^owner-([1-9][0-9]*)-[a-zA-Z0-9-]+$/.exec(ownerFile);
+  const pid = Number(match?.[1]);
+  if (!Number.isSafeInteger(pid) || pid > 2147483647) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
 function recoverDeadOwner(lock: string): boolean {
   try {
     const files = readdirSync(lock);
     // A process that stopped between the folder and its owner file leaves an empty folder. rmdir
     // fails if an owner file appears in between.
-    if (files.length === 0 && Date.now() - statSync(lock).mtimeMs > EMPTY_LOCK_AGE_MS) {
-      rmdirSync(lock);
-      return true;
-    }
-    if (files.length !== 1) return false;
-    const match = /^owner-([1-9][0-9]*)-[a-zA-Z0-9-]+$/.exec(files[0]);
-    if (!match) return false;
-    const pid = Number(match[1]);
-    if (!Number.isSafeInteger(pid) || pid > 2147483647) return false;
-    try {
-      process.kill(pid, 0);
+    if (files.length === 0) {
+      if (Date.now() - statSync(lock).mtimeMs <= EMPTY_LOCK_AGE_MS) return false;
+    } else if (!files.every(hasStopped)) {
       return false;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
     }
-    // Remove the exact unique owner file. A competing recovery cannot delete
+    // Remove the exact unique owner files. A competing recovery cannot delete
     // a later owner's file, and rmdir succeeds only while the directory is empty.
-    unlinkSync(path.join(lock, files[0]));
+    for (const name of files) unlinkSync(path.join(lock, name));
     rmdirSync(lock);
     return true;
   } catch {
     return false;
   }
 }
+
+/**
+ * Writes the owner file, then reads the folder. Another process can have removed the still empty
+ * folder and made its own. The process that writes second then sees two files, so two never run.
+ */
+function takeOwnership(lock: string, owner: string): boolean {
+  try {
+    writeFileSync(owner, "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "EINVAL") return false;
+    removeIfEmpty(lock);
+    throw error;
+  }
+  if (readdirSync(lock).length === 1) return true;
+  unlinkSync(owner);
+  removeIfEmpty(lock);
+  return false;
+}
+
 export function withPairingLock<T>(home: string, action: () => T): T {
   ensurePrivateDirectory(home);
   const lock = path.join(home, ".pairing.lock");
@@ -65,17 +97,12 @@ export function withPairingLock<T>(home: string, action: () => T): T {
     }
   }
   const owner = path.join(lock, `owner-${process.pid}-${randomUUID()}`);
-  try {
-    writeFileSync(owner, "", { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    rmdirSync(lock);
-    throw error;
-  }
+  if (!takeOwnership(lock, owner)) throw new PairingLockBusy();
   try {
     return action();
   } finally {
     unlinkSync(owner);
-    rmdirSync(lock);
+    removeIfEmpty(lock);
   }
 }
 // Yield between attempts so revocation never blocks the daemon event loop.
