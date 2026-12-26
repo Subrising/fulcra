@@ -8,6 +8,7 @@ import {
   openCompactSidebar,
   expectCompactSidebarOpen,
 } from "../support/helpers/usage-sidebar-item";
+import { hideFulcraPlugins } from "../support/helpers/fulcra-plugins";
 import { gotoAppShell } from "../support/helpers/app";
 import { openPhoneMoreSheet, phoneMoreRow } from "../support/helpers/phone-sidebar";
 import {
@@ -115,6 +116,10 @@ test("Usage is offered once: as the Usage item, or while it is off as the footer
 });
 
 test.describe("Sidebar items in Appearance settings", () => {
+  test.beforeEach(async ({ page }) => {
+    await hideFulcraPlugins(page);
+  });
+
   test("places Search and New workspace in the top bar and Schedules in the footer cleanly", async ({
     page,
   }) => {

@@ -181,7 +181,7 @@ test.describe("MCP Server settings", () => {
 
       await test.step("Paseo asks the owner with the same code", async () => {
         await page.bringToFront();
-        await expect(page.getByText("E2E App wants to use Paseo tools on")).toBeVisible();
+        await expect(page.getByText("E2E App wants to use Fulcra tools on")).toBeVisible();
         await expect(page.getByTestId("mcp-server-approval-redirect")).toHaveText(
           signIn.redirectHost,
         );

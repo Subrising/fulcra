@@ -19,6 +19,7 @@ import {
   floatingChrome,
 } from "@/components/ui/floating-control";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
+import { bySizing, mapLayout, TOUCH_TARGET } from "@/components/ui/control-sizing";
 
 const ThemedSearch = withUnistyles(Search);
 const ThemedX = withUnistyles(X);
@@ -27,6 +28,12 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 const floatingFillColorMapping = (theme: Theme) => ({
   color: floatingChrome(theme).backgroundColor,
 });
+
+/** The collapsed provider row of the compact model picker (a full touch target) and its border. */
+const CARD_SEARCH_HEIGHT = mapLayout(
+  bySizing({ touch: TOUCH_TARGET, pointer: 44 }),
+  (height) => height + 2,
+);
 
 /** The floating field's clear disc, and the X inside it at a 2pt line. */
 const FLOATING_CLEAR_DISC_SIZE = 20;
@@ -233,9 +240,9 @@ const styles = StyleSheet.create((theme) => ({
     maxWidth: SEARCH_FIELD_MAX_WIDTH,
   },
   fieldCard: {
-    // Matches a collapsed SettingsCard row: 44pt inner row height + 1px top/bottom border = 46pt.
-    height: 46,
-    minHeight: 46,
+    // Matches a collapsed SettingsCard row: its inner row height + 1px top/bottom border.
+    height: CARD_SEARCH_HEIGHT,
+    minHeight: CARD_SEARCH_HEIGHT,
     paddingVertical: 0,
     borderRadius: theme.borderRadius.lg,
   },

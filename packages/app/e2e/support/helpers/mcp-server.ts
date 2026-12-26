@@ -434,7 +434,7 @@ export async function startAppSignIn(browser: Page, clientName: string): Promise
   }).toString();
   await browser.goto(authorize.toString());
   await expect(
-    browser.getByRole("heading", { name: "Approve this sign-in in Paseo" }),
+    browser.getByRole("heading", { name: "Approve this sign-in in Fulcra" }),
   ).toBeVisible();
   return { browser, clientId, verifier, redirectUri, redirectHost, callback };
 }

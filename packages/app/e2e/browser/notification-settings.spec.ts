@@ -1,3 +1,4 @@
+import { hideFulcraPlugins } from "../support/helpers/fulcra-plugins";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
@@ -58,12 +59,16 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
   test("displays defaults, persists switch changes across reload, disables sub-controls when paused, and filters OS notifications", async ({
     page,
   }) => {
+    await hideFulcraPlugins(page);
     await installBrowserNotificationRecorder(page);
     const seeded = await seedWorkspace({ repoPrefix: "notification-settings-" });
     const pluginExample = await copyPluginExample("notifications");
     let installedPlugin = false;
 
     try {
+      // Fulcra's host default alerts only for primes and leads. This spec is about the device
+      // switches, so its host lets every session alert.
+      await seeded.client.patchDaemonConfig({ notificationMode: "all" });
       await gotoAppShell(page);
       await openSettings(page);
       await openNotificationSettings(page);
@@ -245,6 +250,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
         await seeded.client.removePlugin("notifications-example").catch(() => undefined);
       }
       await pluginExample.cleanup().catch(() => undefined);
+      await seeded.client.patchDaemonConfig({ notificationMode: "primes" });
       await seeded.cleanup();
     }
   });
@@ -252,6 +258,7 @@ test.describe("Settings → Notifications and OS notification filtering", () => 
   test("tells a plugin its notification was suppressed while the agent is on screen", async ({
     page,
   }) => {
+    await hideFulcraPlugins(page);
     await installBrowserNotificationRecorder(page);
     const reportedFocus = watchReportedAgentFocus(page);
     const agent = await seedMockAgentWorkspace({

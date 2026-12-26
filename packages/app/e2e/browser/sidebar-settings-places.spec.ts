@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { hideFulcraPlugins } from "../support/helpers/fulcra-plugins";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -125,7 +126,8 @@ test.describe("Settings › Sidebar lists the places of the layout on screen", (
   let workspaceId: string;
   let cleanups: (() => Promise<void>)[] = [];
 
-  test.beforeEach(async () => {
+  test.beforeEach(async ({ page }) => {
+    await hideFulcraPlugins(page);
     const workspace = await seedWorkspace({ repoPrefix: "sidebar-settings-places-" });
     workspaceId = workspace.workspaceId;
     cleanups = [workspace.cleanup];

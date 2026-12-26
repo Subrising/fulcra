@@ -25,7 +25,7 @@ const GITHUB_ISSUE_DESTINATION =
 const CHANGELOG_DESTINATION = /^https:\/\/paseo\.sh\/changelog(?:[/?#]|$)/;
 // The name and the version are separate cells of a key/value row, so they meet with no space
 // between them in the row's text content.
-const APP_VERSION = /^Paseo\s*v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const APP_VERSION = /^Fulcra\s*v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 async function openHelpMenu(page: Page): Promise<void> {
   await page.getByTestId("sidebar-help").click();
@@ -216,10 +216,10 @@ test.describe("compact sidebar help", () => {
   });
 });
 
-const MIN_TARGET_SIZE = 44;
-// Capsule buttons are 40×40 concentric circles centered inside the 46px interior (with vertical
-// hitSlop on native) and meet edge to edge so the whole capsule presses.
-const CAPSULE_PITCH = 40;
+// Fulcra: 48 is the smallest control (upstream 44, with 40 inside the capsule).
+const MIN_TARGET_SIZE = 48;
+// Capsule buttons are concentric circles that meet edge to edge so the whole capsule presses.
+const CAPSULE_PITCH = 48;
 
 async function expectFingerSizedFloatingControls(page: Page): Promise<void> {
   const buttons = phoneFloatingControls(page).getByRole("button");
