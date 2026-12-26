@@ -139,6 +139,13 @@ describe("pairing claims", () => {
     const list = listPairedDevices(home, () => false);
     expect(list.devices.map((device) => device.deviceId)).toContain(old.deviceId);
     expect(list.devices).toHaveLength(2);
+    // Scripts read these names from `daemon devices list`; they are the names of 0.2.48.
+    const fields = ["deviceId", "name", "createdAt", "lastSeenAt", "connected"];
+    for (const device of list.devices) {
+      expect(Object.keys(device)).toEqual(
+        expect.arrayContaining([...fields, "invites", "commandCentre"]),
+      );
+    }
     expect(list.warning).toContain("1 paired devices are refused");
     await revokePairedDevice(home, old.deviceId);
     expect(listPairedDevices(home, () => false).devices).toHaveLength(1);
