@@ -273,8 +273,8 @@ describe("solveShellLayout", () => {
     expect(layout.center.width).toBe(381);
     expect(layout.center.chrome.actionsPlacement).toBe("vertical-bar");
     expect(layout.center.chrome.headerVariant).toBe("compact");
-    // In a topBand, CompactHeader uses the titlebar height (44 on touch) instead of 8 + 56.
-    expect(layout.center.chrome.headerHeight).toBe(18 + 44);
+    // In a topBand, CompactHeader uses the titlebar height (48 on touch, our minimum target) instead of 8 + 56.
+    expect(layout.center.chrome.headerHeight).toBe(18 + 48);
 
     // Entering focus mode hides the sidebar, but WindowLayoutDivisionGap still reserves
     // sidebarWidth + gap on a divided window, so center stays 381pt compact.

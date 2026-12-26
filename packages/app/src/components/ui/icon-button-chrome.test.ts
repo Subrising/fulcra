@@ -13,7 +13,7 @@ import {
 } from "./icon-button-chrome";
 
 describe("iconButtonChrome", () => {
-  it("sizes floating buttons as a 40×40 circle with 3px vertical hitSlop inside the 46px capsule", () => {
+  it("sizes floating buttons as a 48×48 circle that fills the capsule, with no extra hitSlop", () => {
     const frame = StyleSheet.flatten(iconButtonChromeFrameStyle("floating", true));
     expect(frame.width).toBe(FLOATING_CAPSULE_PITCH);
     expect(frame.height).toBe(FLOATING_CAPSULE_PITCH);
@@ -23,8 +23,8 @@ describe("iconButtonChrome", () => {
     const pressed = StyleSheet.flatten(
       iconButtonChromeStyle({ size: "floating", compact: true, state: { pressed: true } }),
     );
-    expect(pressed.width).toBe(40);
-    expect(pressed.height).toBe(40);
+    expect(pressed.width).toBe(48);
+    expect(pressed.height).toBe(48);
     expect(pressed.backgroundColor).toBeTruthy();
 
     const hitSlop = iconButtonChromeHitSlop("floating");
@@ -33,9 +33,9 @@ describe("iconButtonChrome", () => {
       top: FLOATING_CAPSULE_END_INSET,
       bottom: FLOATING_CAPSULE_END_INSET,
     });
-    expect(FLOATING_CAPSULE_PITCH + (hitSlop?.top ?? 0) + (hitSlop?.bottom ?? 0)).toBe(
-      FLOATING_CONTROL_CONTENT_SIZE,
-    );
+    expect(hitSlop).toEqual({ top: 0, bottom: 0 });
+    // 48 is our minimum target: the button may cover the capsule's hairline, never less.
+    expect(FLOATING_CAPSULE_PITCH).toBeGreaterThanOrEqual(FLOATING_CONTROL_CONTENT_SIZE);
   });
 
   it("keeps large and small icon buttons square and omits floating hitSlop", () => {

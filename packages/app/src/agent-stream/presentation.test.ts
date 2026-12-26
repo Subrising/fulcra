@@ -666,12 +666,17 @@ it.each([
       isTurnActive: false,
     };
     const original = present({ ...input, transform: undefined });
+    // A peer's message with news keeps its work in view; a plugin card folds it as usual.
+    const secondWork =
+      trigger === "tool_call"
+        ? { id: "tool-second-work" }
+        : { kind: "turn_summary", hostId: secondPrompt.id };
     expect(original.tail).toMatchObject([
       { id: "first-prompt" },
       { kind: "turn_summary", hostId: "first-prompt" },
       { id: "first-reply" },
       { id: secondPrompt.id },
-      { kind: "turn_summary", hostId: secondPrompt.id },
+      secondWork,
       { id: "second-reply" },
     ]);
 
