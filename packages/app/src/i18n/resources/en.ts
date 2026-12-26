@@ -1838,7 +1838,7 @@ export const en = {
         available: "An app update is ready to install.",
         availableWithLastChecked: "An app update is ready to install. Last checked at {{time}}.",
         installed: "App update installed. Restart required.",
-        failed: "Failed to update app.",
+        failed: "Updates",
         idle: "Update status has not been checked yet.",
       },
       installError: "Unable to install the desktop app update.",

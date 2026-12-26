@@ -2,14 +2,6 @@ import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { openSettingsSection } from "../support/helpers/settings";
 import {
-  allChangesToggle,
-  hideAllChanges,
-  openWhatsNew,
-  release,
-  serveChangelog,
-  showAllChanges,
-} from "../support/helpers/changelog";
-import {
   chooseFromPhoneMore,
   phoneFloatingControls,
   phoneMoreRow,
@@ -22,7 +14,6 @@ const DISCORD_DESTINATION =
 // login redirect that keeps the query, URL-encoded.
 const GITHUB_ISSUE_DESTINATION =
   /^https:\/\/github\.com\/(?:getpaseo\/paseo\/issues\/new\?template=bug-report\.yml&paseo-version=\d+\.\d+\.\d+|login\?return_to=https%3A%2F%2Fgithub\.com%2Fgetpaseo%2Fpaseo%2Fissues%2Fnew%3Ftemplate%3Dbug-report\.yml%26paseo-version%3D\d+\.\d+\.\d+)/;
-const CHANGELOG_DESTINATION = /^https:\/\/paseo\.sh\/changelog(?:[/?#]|$)/;
 // The name and the version are separate cells of a key/value row, so they meet with no space
 // between them in the row's text content.
 const APP_VERSION = /^Fulcra\s*v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -65,7 +56,7 @@ test("opens troubleshooting and support destinations", async ({ page }) => {
     await openHelpMenu(page);
     await expect(page.getByText("Help", { exact: true })).toBeVisible();
     await expect(page.getByText("Report an issue", { exact: true })).toBeVisible();
-    await expect(page.getByText("What's new", { exact: true })).toBeVisible();
+    await expect(page.getByTestId("sidebar-help-changelog")).toHaveCount(0);
     await expect(page.getByTestId("sidebar-help-version")).toHaveText(APP_VERSION);
 
     await page.getByTestId("sidebar-help-diagnostics").click();
@@ -85,73 +76,6 @@ test("opens troubleshooting and support destinations", async ({ page }) => {
     await openHelpMenu(page);
     await expectExternalPage(page, "sidebar-help-github", GITHUB_ISSUE_DESTINATION);
   });
-});
-
-test("renders the changelog in the app and links the website", async ({ page }) => {
-  // Highlights, a section name the app has never seen, a callout, and a fenced
-  // sample whose contents look like a release heading.
-  await serveChangelog(page, [
-    "# Changelog",
-    "",
-    "## 9.1.0 - 2026-03-04",
-    "",
-    "- **Background tasks:** Paseo now shows the tasks an agent is running.",
-    "",
-    "### Sparkles",
-    "",
-    "- Added a brand new thing",
-    "",
-    "> [!WARNING]",
-    "> Read this before upgrading.",
-    "",
-    "```md",
-    "## 0.0.0 - 1999-01-01",
-    "```",
-    "",
-    "### Fixed",
-    "",
-    "- Fixed a crash",
-    "",
-    "## 9.0.0 - 2026-02-01",
-    "",
-    "### Fixed",
-    "",
-    "- Fixed an older thing",
-    "",
-  ]);
-  await gotoAppShell(page);
-
-  const sheet = await openWhatsNew(page);
-  const latest = release(sheet, "9.1.0");
-  const older = release(sheet, "9.0.0");
-
-  await test.step("leads a release with its highlights and tucks the rest away", async () => {
-    await expect(latest.getByText("March 4, 2026", { exact: true })).toBeVisible();
-    await expect(latest.getByText("Paseo now shows the tasks an agent is running.")).toBeVisible();
-    await expect(latest.getByText("Added a brand new thing")).toHaveCount(0);
-    await expect(latest.getByText("Fixed a crash")).toHaveCount(0);
-  });
-
-  await test.step("shows every section on request and tucks them away again", async () => {
-    await showAllChanges(latest);
-    await expect(latest.getByText("Sparkles", { exact: true })).toBeVisible();
-    await expect(latest.getByText("Added a brand new thing")).toBeVisible();
-    await expect(latest.getByText("Read this before upgrading.")).toBeVisible();
-    await expect(latest.getByText("Fixed a crash")).toBeVisible();
-    await expect(release(sheet, "0.0.0")).toHaveCount(0);
-
-    await hideAllChanges(latest);
-    await expect(latest.getByText("Added a brand new thing")).toHaveCount(0);
-    await expect(latest.getByText("Paseo now shows the tasks an agent is running.")).toBeVisible();
-  });
-
-  await test.step("shows a release without highlights whole", async () => {
-    await expect(older.getByText("Fixed an older thing")).toBeVisible();
-    await expect(allChangesToggle(older)).toHaveCount(0);
-  });
-
-  await expectExternalPage(page, "changelog-open-website", CHANGELOG_DESTINATION);
-  await closeSheet(page, "changelog-sheet");
 });
 
 test("searches keyboard shortcuts from the sidebar help menu", async ({ page }) => {

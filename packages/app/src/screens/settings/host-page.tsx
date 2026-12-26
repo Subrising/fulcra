@@ -619,9 +619,6 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
   const daemonVersion = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.version ?? null,
   );
-  const supportsSelfUpdate = useSessionStore(
-    (state) => state.sessions[host.serverId]?.serverInfo?.features?.daemonSelfUpdate === true,
-  );
   const desktopManaged = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.desktopManaged === true,
   );
@@ -740,7 +737,8 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
       });
   }, [daemonClient, host.label, host.serverId, isHostConnected, t]);
 
-  const shouldShowUpdate = hasVersionMismatch && (supportsSelfUpdate || desktopManaged);
+  // Never offered for a self-update: npm would put upstream Paseo on that computer.
+  const shouldShowUpdate = hasVersionMismatch && desktopManaged;
   if (!shouldShowUpdate && updateState.status !== "complete") {
     return null;
   }

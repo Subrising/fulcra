@@ -1853,7 +1853,7 @@ export const es: TranslationResources = {
         availableWithLastChecked:
           "Una actualización de la aplicación está lista para instalarse. Última comprobación a las {{time}}.",
         installed: "Actualización de la aplicación instalada. Se requiere reinicio.",
-        failed: "No se pudo actualizar la aplicación.",
+        failed: "Actualizaciones",
         idle: "El estado de la actualización aún no se ha comprobado.",
       },
       installError: "No se puede instalar la actualización de la aplicación de escritorio.",

@@ -1834,7 +1834,7 @@ export const ko: TranslationResources = {
         available: "설치할 앱 업데이트가 준비되었습니다.",
         availableWithLastChecked: "앱 업데이트를 설치할 준비가 되었습니다. 마지막 확인: {{time}}.",
         installed: "앱 업데이트가 설치되었습니다. 재시작이 필요합니다.",
-        failed: "앱을 업데이트하지 못했습니다.",
+        failed: "업데이트",
         idle: "업데이트 상태를 아직 확인하지 않았습니다.",
       },
       installError: "데스크톱 앱 업데이트를 설치할 수 없습니다.",

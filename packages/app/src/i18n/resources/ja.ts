@@ -1828,7 +1828,7 @@ export const ja: TranslationResources = {
         available: "アプリの更新をインストールできます。",
         availableWithLastChecked: "アプリの更新をインストールできます。最終確認: {{time}}。",
         installed: "アプリの更新がインストールされました。再起動が必要です。",
-        failed: "アプリの更新に失敗しました。",
+        failed: "アップデート",
         idle: "更新ステータスはまだ確認されていません。",
       },
       installError: "デスクトップアプリの更新をインストールできません。",

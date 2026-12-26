@@ -1842,7 +1842,7 @@ export const ptBR: TranslationResources = {
         availableWithLastChecked:
           "Há uma atualização do app pronta para instalar. Última verificação às {{time}}.",
         installed: "Atualização do app instalada. Reinicialização obrigatória.",
-        failed: "Falha ao atualizar o app.",
+        failed: "Atualizações",
         idle: "O status de atualização ainda não foi verificado.",
       },
       installError: "Não foi possível instalar a atualização do app desktop.",

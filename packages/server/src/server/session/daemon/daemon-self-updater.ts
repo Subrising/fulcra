@@ -115,4 +115,11 @@ function distTagFor(installedVersion: string): NpmDistTag {
   return isNightlyVersion(installedVersion) ? "nightly" : "latest";
 }
 
-export const daemonSelfUpdater = new DaemonSelfUpdater();
+// This fork is updated by its owner: an npm self-update would install upstream Paseo.
+export const daemonSelfUpdater: Pick<DaemonSelfUpdater, "update"> = {
+  update: async () => ({
+    success: false,
+    error: "This app is updated by its owner.",
+    newVersion: null,
+  }),
+};

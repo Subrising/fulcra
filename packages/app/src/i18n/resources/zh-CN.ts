@@ -1810,7 +1810,7 @@ export const zhCN: TranslationResources = {
         available: "有应用更新可安装。",
         availableWithLastChecked: "有应用更新可安装。上次检查时间：{{time}}。",
         installed: "应用更新已安装。需要重启。",
-        failed: "应用更新失败。",
+        failed: "更新",
         idle: "尚未检查更新状态。",
       },
       installError: "无法安装桌面应用更新。",

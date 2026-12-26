@@ -47,13 +47,7 @@ import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { HostPicker as SharedHostPicker } from "@/components/hosts/host-picker";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import {
-  SettingsCard,
-  SettingsDetailRow,
-  SettingsRow,
-  SettingsSection,
-  SettingsSwitch,
-} from "@/components/settings";
+import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/components/settings";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -104,7 +98,6 @@ import {
 } from "@/desktop/updates/desktop-updates";
 import { buildBugReportUrl } from "@/utils/bug-report";
 import { formatNightlyBuildDetails, resolveAppVersion } from "@/utils/app-version";
-import { openChangelog } from "@/changelog";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { loadThinkingCue } from "@/voice/thinking-cue";
@@ -602,7 +595,6 @@ function AboutSection({
           <SettingsRow label={t("settings.about.appVersion")} hint={appVersionHint}>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
           </SettingsRow>
-          <WhatsNewRow />
           {isDesktopApp ? <DesktopAppUpdateRow /> : null}
         </SettingsCard>
       </SettingsSection>
@@ -611,18 +603,6 @@ function AboutSection({
         <CommunityLinks />
       </View>
     </>
-  );
-}
-
-function WhatsNewRow() {
-  const { t } = useTranslation();
-  return (
-    <SettingsDetailRow
-      label={t("changelog.title")}
-      hint={t("settings.about.whatsNewHint")}
-      onPress={openChangelog}
-      testID="settings-whats-new"
-    />
   );
 }
 

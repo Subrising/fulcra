@@ -995,7 +995,7 @@ describe("translation resources", () => {
       "An app update is ready to install. Last checked at {{time}}.",
     );
     expect(en.desktop.updates.status.installed).toBe("App update installed. Restart required.");
-    expect(en.desktop.updates.status.failed).toBe("Failed to update app.");
+    expect(en.desktop.updates.status.failed).toBe("Updates");
     expect(en.desktop.updates.status.idle).toBe("Update status has not been checked yet.");
     expect(en.desktop.updates.installError).toBe("Unable to install the desktop app update.");
     expect(en.desktop.updates.callout.installingTitle).toBe("Installing update");
