@@ -66,7 +66,7 @@ import {
   type SidebarFooterAction,
 } from "@/components/sidebar-footer-layout";
 import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
-import { bySizing } from "@/components/ui/control-sizing";
+import { bySizing, controlSizingForLayout } from "@/components/ui/control-sizing";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -400,9 +400,11 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
     ],
   );
 
-  // Fulcra: on a short screen, such as a phone on its side, fixed parts leave no room for the list.
+  // Fulcra: on a short touch screen, such as a phone on its side, fixed parts leave no room for the list.
   // The navigation rows and the Usage rows scroll with it there.
-  const isShort = useWindowDimensions().height < SHORT_SIDEBAR_HEIGHT && !isCompactLayout;
+  const isTouchSized = controlSizingForLayout(isCompactLayout) === "touch";
+  const windowHeight = useWindowDimensions().height;
+  const isShort = isTouchSized && !isCompactLayout && windowHeight < SHORT_SIDEBAR_HEIGHT;
   const hasDesktopNavRows = useVisibleSidebarNavItems().length > 0;
   let desktopTopScrimHeight = 0;
   if (isShort) {

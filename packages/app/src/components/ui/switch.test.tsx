@@ -36,6 +36,9 @@ vi.mock("react-native-reanimated", () => ({
   withTiming: (value: unknown) => value,
 }));
 
+// The press area draws nothing and has its own layout check.
+vi.mock("@/components/ui/touch-area", () => ({ TouchArea: () => null }));
+
 vi.mock("react-native", () => ({
   Dimensions: {
     get: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),

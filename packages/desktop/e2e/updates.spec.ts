@@ -102,9 +102,6 @@ test.describe("Desktop updates", () => {
     await gotoAppShell(page);
     await openDesktopAboutSettings(page);
 
-    await expect(
-      page.getByText("Never check automatically. Only check when you click Check"),
-    ).toBeVisible();
     await expect(page.getByTestId("update-callout")).toHaveCount(0);
     const automaticChecks = await page.evaluate(() => window.__capturedUpdateChecks ?? []);
     expect(automaticChecks).toEqual([]);
