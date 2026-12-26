@@ -6,6 +6,9 @@ on:
   # Every base branch, so stacked PRs and PRs into any base get the same checks.
   pull_request:
   merge_group:
+  # FULCRA: the nightly full run of main.
+  schedule:
+    - cron: "17 16 * * *"
   workflow_dispatch:
 
 # A newer push cancels the run still in progress on every ref except main,
@@ -48,6 +51,8 @@ jobs:
       cli: ${{ steps.filter.outputs.cli }}
       website: ${{ steps.filter.outputs.website }}
       nix_hash: ${{ steps.filter.outputs.nix_hash }}
+      nix: ${{ steps.filter.outputs.nix }}
+      desktop_packages: ${{ steps.filter.outputs.desktop_packages }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -64,7 +69,7 @@ jobs:
           filters: .github/ci-paths.yml
 
       - name: Validate CI contracts
-        run: node --test packages/react-native-enriched-markdown/vendor-grammars.test.mjs scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/nightly-release.test.mjs scripts/nightly-publish.test.mjs scripts/run-workflow-and-wait.test.mjs scripts/release-triggers.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/release-checksums.test.mjs scripts/precompress-assets.test.mjs scripts/check-web-export-size.test.mjs
+        run: node --test packages/react-native-enriched-markdown/vendor-grammars.test.mjs scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/nightly-release.test.mjs scripts/nightly-publish.test.mjs scripts/run-workflow-and-wait.test.mjs scripts/release-triggers.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/release-checksums.test.mjs scripts/precompress-assets.test.mjs scripts/check-web-export-size.test.mjs scripts/merge-lane.test.mjs scripts/upstream-watch.test.mjs scripts/install-git-hooks.test.mjs
 
   quality:
     name: quality
@@ -900,3 +905,90 @@ jobs:
       PASEO_CLI_TEST_SHARD: "3"
       PASEO_CLI_TEST_SHARD_TOTAL: "3"
     steps: *cli_test_steps
+
+  # FULCRA: no machine data or owner details in public files or commit metadata. The real values come
+  # from a secret. On pull requests, GitHub's own test merge commit is skipped: it carries the account identity.
+  machine-data:
+    name: machine-data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Test the check
+        run: node --test scripts/check-machine-data.test.mjs
+
+      - name: Check for machine data and personal details
+        env:
+          FULCRA_PRIVATE_PATTERNS: ${{ secrets.FULCRA_PRIVATE_PATTERNS }}
+          COMMITS: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/check-machine-data.mjs --commits "$COMMITS"
+
+  # FULCRA: Nix and Desktop Packages run inside this run, so that ci-passed can need them.
+  nix:
+    name: nix
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.nix != 'false') }}
+    uses: ./.github/workflows/nix.yml
+
+  desktop-packages:
+    name: desktop-packages
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.desktop_packages != 'false') }}
+    uses: ./.github/workflows/desktop-packages.yml
+
+  # FULCRA: the one required check on main. The ruleset and the "Merge PR" workflow read this name.
+  # It needs every other job; scripts/ci-workflow.test.mjs fails when a job is missing here.
+  ci-passed:
+    name: ci-passed
+    if: ${{ !cancelled() }}
+    needs:
+      - changes
+      - quality
+      - sdk-tests-windows
+      - typecheck
+      - website-tests
+      - server-tests-ubuntu
+      - server-tests-windows
+      - server-integration-windows
+      - server-tests-macos
+      - desktop-tests-ubuntu
+      - desktop-tests-windows
+      - app-tests
+      - web-bundle
+      - playwright-1
+      - playwright-2
+      - playwright-3
+      - playwright-4
+      - playwright-5
+      - playwright-6
+      - playwright-7
+      - playwright-8
+      - cli-tests-1
+      - cli-tests-2
+      - cli-tests-3
+      - machine-data
+      - nix
+      - desktop-packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+          CHANGES: ${{ needs.changes.result }}
+        run: |
+          echo "$RESULTS"
+          # The path filter must have run. If it did not succeed, a skipped job may not mean "no changes".
+          if [ "$CHANGES" != "success" ]; then
+            echo "The changes job did not succeed ($CHANGES)."
+            exit 1
+          fi
+          if echo "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
+            echo "A CI job failed or was cancelled."
+            exit 1
+          fi

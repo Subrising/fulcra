@@ -101,3 +101,8 @@ app.json
 .serena/
 
 !packages/app/gpui/app.json
+
+# FULCRA: machine configuration and private patterns of the owner. They must not reach this public repository.
+/local/*
+!/local/*.example
+!/local/README.md

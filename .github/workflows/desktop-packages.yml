@@ -1,15 +1,9 @@
 name: Desktop Packages
 
+# FULCRA: ci.yml calls this workflow, so that ci-passed needs it. The paths that select it on a pull
+# request are in .github/ci-paths.yml (desktop_packages).
 on:
-  push:
-    branches: [main, "release/**"]
-  # Packaging leaves ordinary PR CI, but a PR that changes what gets packaged
-  # or how it is smoked still proves the real artifacts before merge.
-  pull_request:
-    paths:
-      - "packages/desktop/**"
-      - "plugins/**"
-      - ".github/workflows/desktop-packages.yml"
+  workflow_call:
   workflow_dispatch:
 
 # A main run finishes. A run cancelled mid-flight leaves CANCELLED checks that

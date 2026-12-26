@@ -1,0 +1,10 @@
+{
+  "$comment": "Upstreams the sync watcher tracks. Paseo uses the main package version and git ancestry; a \"pin\" upstream records its version here.",
+  "upstreams": {
+    "paseo": {
+      "repo": "getpaseo/paseo",
+      "kind": "merge",
+      "role": "Fork base. Daemon, app, CLI and relay come from here; Fulcra changes sit on top."
+    }
+  }
+}

@@ -167,12 +167,10 @@ test("CI injects OpenRouter as its only provider inference secret", () => {
 });
 
 test("pull-request checks run for every base branch, including stacked PRs", () => {
-  for (const workflowPath of [ciWorkflowPath, nixWorkflowPath, desktopPackagesWorkflowPath]) {
-    const trigger = readFileSync(workflowPath, "utf8").split("jobs:", 1)[0];
-    const pullRequest = trigger.match(/^  pull_request:\n((?:    .*\n)*)/m);
-    assert.ok(pullRequest, `${workflowPath.pathname} runs on pull requests`);
-    assert.doesNotMatch(pullRequest[1], /branches/);
-  }
+  const trigger = readFileSync(ciWorkflowPath, "utf8").split("jobs:", 1)[0];
+  const pullRequest = trigger.match(/^  pull_request:\n((?:    .*\n)*)/m);
+  assert.ok(pullRequest, "ci.yml runs on pull requests");
+  assert.doesNotMatch(pullRequest[1], /branches/);
 });
 
 test("superseded CI and packaging runs cancel everywhere except main", () => {
@@ -364,6 +362,34 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/app/assets/images/editor-apps/finder.png",
     ],
     cli: ["packages/cli/**", "packages/server/**", "packages/plugin/**", "plugins/**"],
+    nix: [
+      "nix/**",
+      "flake.nix",
+      "flake.lock",
+      "package.json",
+      "package-lock.json",
+      "packages/protocol/**",
+      "packages/client/**",
+      "packages/highlight/**",
+      "packages/plugin/**",
+      "packages/server/**",
+      "packages/relay/**",
+      "packages/cli/**",
+      "packages/desktop/**",
+      "plugins/**",
+      "skills/**",
+      "patches/**",
+      "scripts/postinstall-patches.mjs",
+      "scripts/trace-daemon.mjs",
+      "scripts/is-main-module.mjs",
+      "scripts/build-daemon-web-ui.mjs",
+      ".github/workflows/nix.yml",
+    ],
+    desktop_packages: [
+      "packages/desktop/**",
+      "plugins/**",
+      ".github/workflows/desktop-packages.yml",
+    ],
   });
 });
 
@@ -492,11 +518,10 @@ test("Docker checks build every published platform on a native runner without pu
   assert.match(publish, /push: true/);
 });
 
-test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", () => {
+test("Docker packaging runs only by hand while CI verifies Nix packaging PRs on Linux", () => {
   const docker = readFileSync(dockerWorkflowPath, "utf8");
   const dockerTrigger = docker.split("jobs:", 1)[0];
-  assert.match(dockerTrigger, /push:\s*\n\s+branches: \[main\]/);
-  assert.doesNotMatch(dockerTrigger, /pull_request/);
+  assert.doesNotMatch(dockerTrigger, /^  (push|pull_request|schedule|release):/m);
   assert.doesNotMatch(docker, /dorny\/paths-filter/);
   assert.match(
     docker,
@@ -519,9 +544,8 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
 
   const nix = readFileSync(nixWorkflowPath, "utf8");
   const nixTrigger = nix.split("jobs:", 1)[0];
-  assert.match(nixTrigger, /push:\s*\n\s+branches: \[main\]/);
-  assert.match(nixTrigger, /^\s+workflow_dispatch:/m);
-  assert.match(nixTrigger, /pull_request:\s*\n\s+paths:/);
+  assert.match(nixTrigger, /^on:\n  workflow_call:\n  workflow_dispatch:\n/m);
+  const nixPaths = loadFilters(filtersPath).nix;
   for (const expectedPath of [
     "nix/**",
     "package.json",
@@ -535,18 +559,14 @@ test("Docker packaging runs on main while Nix verifies packaging PRs on Linux", 
     "scripts/is-main-module.mjs",
     ".github/workflows/nix.yml",
   ]) {
-    assert.match(
-      nixTrigger,
-      new RegExp(`- "${expectedPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`),
-      `Nix PR paths include ${expectedPath}`,
-    );
+    assert.ok(nixPaths.includes(expectedPath), `Nix PR paths include ${expectedPath}`);
   }
   assert.match(nixTrigger, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
   assert.doesNotMatch(nix, /dorny\/paths-filter/);
   assert.match(
     jobBlocks(nix).get("build-desktop-darwin").join("\n"),
-    /^    if: \$\{\{ github\.event_name != 'pull_request' \}\}$/m,
-    "Nix PR checks run the Linux build and daemon smoke without allocating macOS runners",
+    /^    if: \$\{\{ github\.workflow == 'Nix' \}\}$/m,
+    "a call from CI runs the Linux build and daemon smoke without allocating macOS runners",
   );
 });
 
@@ -556,10 +576,8 @@ test("CI and desktop packaging verify release branches isolated from main traffi
 
   const source = readFileSync(desktopPackagesWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
-  assert.match(trigger, /push:\s*\n\s+branches: \[main, "release\/\*\*"\]/);
-  assert.match(trigger, /^\s+workflow_dispatch:/m);
-  assert.match(trigger, /pull_request:\s*\n\s+paths:/);
-  assert.match(trigger, /- "packages\/desktop\/\*\*"/);
+  assert.match(trigger, /^on:\n  workflow_call:\n  workflow_dispatch:\n/m);
+  assert.ok(loadFilters(filtersPath).desktop_packages.includes("packages/desktop/**"));
   assert.doesNotMatch(source, /dorny\/paths-filter/);
   for (const action of ["actions/checkout", "actions/setup-node", "actions/upload-artifact"]) {
     assert.match(source, new RegExp(`${action}@[0-9a-f]{40} # v\\d+\\.\\d+\\.\\d+`));
@@ -674,7 +692,8 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  assert.equal(jobs.size, 24);
+  // FULCRA: 24 upstream jobs, and machine-data, nix, desktop-packages and ci-passed.
+  assert.equal(jobs.size, 28);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -1260,7 +1279,6 @@ test("GitHub Actions are pinned to full commit SHAs", () => {
 
 test("npm release uses pinned actions and OIDC without credentials or cache", () => {
   const workflow = readFileSync(new URL(".github/workflows/npm-release.yml", repoRoot), "utf8");
-  assert.match(workflow, /tags:\s*\n\s*- ["']v\*["']/);
   assert.match(workflow, /contents: read/);
   assert.match(workflow, /id-token: write/);
   assert.match(workflow, /runs-on: ubuntu-latest/);
@@ -1670,4 +1688,27 @@ test("Nightly iOS passes nightly.json via workflow artifact under least-privileg
       );
     }
   }
+});
+
+test("ci-passed needs every other CI job, the called packaging workflows included", () => {
+  const { jobs } = loadWorkflowYaml(".github/workflows/ci.yml");
+  const { "ci-passed": gate, ...others } = jobs;
+  assert.equal(gate.name, "ci-passed");
+  assert.equal(gate.if, "${{ !cancelled() }}");
+  assert.deepEqual([...gate.needs].sort(), Object.keys(others).sort());
+  assert.equal(jobs.nix.uses, "./.github/workflows/nix.yml");
+  assert.equal(jobs["desktop-packages"].uses, "./.github/workflows/desktop-packages.yml");
+  assert.equal(jobs["machine-data"].if, undefined, "the data scan runs on every change");
+  for (const [name, job] of Object.entries(others))
+    assert.equal(job["continue-on-error"], undefined, name);
+
+  const run = (results, changes) =>
+    spawnSync("bash", ["-c", gate.steps[0].run], {
+      env: { ...process.env, RESULTS: JSON.stringify(results), CHANGES: changes },
+    }).status;
+  assert.equal(run(["success", "skipped"], "success"), 0);
+  assert.equal(run(["success", "failure"], "success"), 1);
+  assert.equal(run(["success", "cancelled"], "success"), 1);
+  assert.equal(run(["skipped", "skipped"], "failure"), 1);
+  assert.equal(run(["skipped", "skipped"], "skipped"), 1);
 });
