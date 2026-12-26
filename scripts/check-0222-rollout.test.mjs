@@ -38,3 +38,26 @@ test("stops at each missing setting and at an unreadable queue file", (t) => {
   const dir = home(t, { "config.json": { version: 1 }, "held-messages.json": "not json" });
   assert.equal(checkRollout(dir).stops.length, 3);
 });
+
+test("an uncertain message that the sender knows about is a line with the number, no stop", (t) => {
+  const known = { ...record("uncertain"), uncertaintyReported: true };
+  const dir = home(t, { "config.json": ready, "held-messages.json": [known, known] });
+  const { lines, stops } = checkRollout(dir);
+  assert.deepEqual(stops, []);
+  assert.match(lines.join("\n"), /sender knows about: 2/);
+  assert.match(lines.join("\n"), /wait in held-messages.json: 0/);
+});
+
+test("stops at uncertain without a report and at each other state, also with the mark", (t) => {
+  for (const waiting of [
+    record("uncertain"),
+    { ...record("uncertain"), uncertaintyReported: false },
+    { ...record("uncertain"), uncertaintyReported: "true" },
+    { ...record("queued"), uncertaintyReported: true },
+    { ...record("dispatching"), uncertaintyReported: true },
+  ]) {
+    const known = { ...record("uncertain"), uncertaintyReported: true };
+    const dir = home(t, { "config.json": ready, "held-messages.json": [known, waiting] });
+    assert.equal(checkRollout(dir).stops.length, 1, JSON.stringify(waiting.state));
+  }
+});

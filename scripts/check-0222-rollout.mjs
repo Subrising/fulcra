@@ -22,7 +22,15 @@ export function checkRollout(home) {
     if (error.code !== "ENOENT") stops.push("held-messages.json cannot be read.");
     records = [];
   }
-  const waiting = records.filter((record) => WAITING.has(record.state));
+  // The sender of an "uncertain" message with a report knows its state. Nothing waits for it.
+  const reported = records.filter(
+    (record) => record.state === "uncertain" && record.uncertaintyReported === true,
+  );
+  if (reported.length > 0)
+    lines.push(`Uncertain messages that the sender knows about: ${reported.length}`);
+  const waiting = records.filter(
+    (record) => WAITING.has(record.state) && !reported.includes(record),
+  );
   lines.push(`Messages that wait in held-messages.json: ${waiting.length}`);
   for (const record of waiting) {
     const sender = record.request?.sender?.agentId ?? "a person";
