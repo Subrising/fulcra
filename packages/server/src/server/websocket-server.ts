@@ -1,4 +1,6 @@
 import { LRUCache } from "lru-cache";
+import type { DirectRoute } from "@getpaseo/protocol/messages";
+import { listDirectRoutes } from "./direct-routes.js";
 import {
   FrameTransport,
   FrameTransportProtocolError,
@@ -2659,12 +2661,48 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
+  private directRouteSetting: {
+    advertised: DirectRoute[];
+    enabled: () => boolean;
+  } | null = null;
+
+  /** FU-746: the Tailscale and LAN addresses that a paired client may use instead of the relay. */
+  public setDirectRoutes(setting: { advertised: DirectRoute[]; enabled: () => boolean }): void {
+    this.directRouteSetting = setting;
+    this.broadcastCapabilitiesUpdate();
+  }
+
+  /** The device login was turned on or off: clients learn the routes again. */
+  public directRoutesChanged(): void {
+    this.broadcastCapabilitiesUpdate();
+  }
+
+  // Only an admitted session gets this payload, so the addresses never reach an unauthenticated peer.
+  private directRouteFields(sourceId: string) {
+    const setting = this.directRouteSetting;
+    if (!setting?.enabled()) return { payload: {}, features: {} };
+    const audience = sourceId === "owner" || sourceId.startsWith("device:");
+    const routes = audience
+      ? listDirectRoutes({
+          listenHost: this.getDaemonTcpHost?.() ?? null,
+          port: this.getDaemonTcpPort?.() ?? null,
+          advertised: setting.advertised,
+        })
+      : undefined;
+    return {
+      payload: routes ? { directRoutes: routes } : {},
+      features: { directDeviceLogin: true },
+    };
+  }
+
   private buildServerInfoStatusPayload(connection: SessionConnection): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
     const session = connection.session;
     const passwordStatus = this.passwordStore.getStatus();
+    const directRoutes = this.directRouteFields(session.getHostSourceId());
     return {
       status: "server_info",
+      ...directRoutes.payload,
       protocolVersion: WS_PROTOCOL_VERSION,
       serverId: this.serverId,
       hostname: getHostName(),
@@ -2679,6 +2717,7 @@ export class VoiceAssistantWebSocketServer {
       localCredentialAuth: connection.authMethod === "local_credential",
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
+        ...directRoutes.features,
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.

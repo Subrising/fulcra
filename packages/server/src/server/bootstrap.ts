@@ -223,6 +223,7 @@ import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-
 import { daemonKeyFingerprint } from "./daemon-keypair.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { admitSecuredRelaySocket, existingDirectLogin } from "./websocket/secure-relay-ingress.js";
+import { resolveAdvertisedDirectRoutes } from "./direct-routes.js";
 import { loadStartupIdentity } from "./websocket/existing-device.js";
 import { noteExistingDevicesSetting } from "./pairing/paired-devices.js";
 import { DAEMON_SERVER_ID_ENV } from "./own-session-guard.js";
@@ -466,6 +467,8 @@ export interface PaseoDaemonConfig {
   relayEnabled?: boolean;
   relayEnabledMutable?: boolean;
   relayRequireProtectedSecurity?: boolean;
+  /** Routes to tell paired devices instead of the automatic list (`daemon.directRoutes.advertise`). */
+  directRoutesAdvertise?: Array<{ host: string; port: number; tls?: boolean }>;
   relayEndpoint?: string;
   relayPublicEndpoint?: string;
   relayUseTls?: boolean;
@@ -2435,12 +2438,12 @@ async function assemblePaseoDaemon({
                 );
               },
             );
-            const applyDeviceMode = (on: boolean) =>
-              directLogin.setEnabled(
-                on &&
-                  (process.env.PASEO_DIRECT_DEVICE_LOGIN === undefined ||
-                    /^(1|true)$/i.test(process.env.PASEO_DIRECT_DEVICE_LOGIN)),
-              );
+            // As in 0.2.48: the login follows relay.enabled, and PASEO_DIRECT_DEVICE_LOGIN overrides it.
+            const applyDeviceMode = (on: boolean) => {
+              const override = process.env.PASEO_DIRECT_DEVICE_LOGIN;
+              directLogin.setEnabled(override === undefined ? on : /^(1|true)$/i.test(override));
+              wsServer?.directRoutesChanged();
+            };
             applyDeviceMode(relayEnabled);
             const relayEndpoint = config.relayEndpoint ?? "relay.paseo.sh:443";
             const relayPublicEndpoint = config.relayPublicEndpoint ?? relayEndpoint;
@@ -2656,6 +2659,13 @@ async function assemblePaseoDaemon({
                   },
                 ),
               serverId,
+            });
+            wsServer.setDirectRoutes({
+              advertised: resolveAdvertisedDirectRoutes(
+                config.directRoutesAdvertise,
+                (message, dropped) => logger.warn({ dropped }, message),
+              ),
+              enabled: directLogin.isEnabled,
             });
             daemonConfigStore.onFieldChange("relay.enabled", (value) => {
               applyDeviceMode(value === true);

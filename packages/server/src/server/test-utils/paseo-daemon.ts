@@ -35,6 +35,7 @@ interface TestPaseoDaemonOptions {
   relayUseTls?: boolean;
   relayPublicUseTls?: boolean;
   relayRequireProtectedSecurity?: boolean;
+  directRoutesAdvertise?: PaseoDaemonConfig["directRoutesAdvertise"];
   daemonStatusRpcCapability?: boolean;
   relayConfigCapability?: boolean;
   agentClients?: Partial<Record<AgentProvider, AgentClient>>;
@@ -214,6 +215,7 @@ async function prepareTestDaemonConfig(
     providerCatalogRefreshTimeoutMs: options.providerCatalogRefreshTimeoutMs,
     agentStoragePath: path.join(paseoHome, "agents"),
     relayEnabled: options.relayEnabled ?? false,
+    directRoutesAdvertise: options.directRoutesAdvertise,
     relayEndpoint: options.relayEndpoint ?? "relay.paseo.sh:443",
     relayUseTls: options.relayUseTls,
     relayPublicUseTls: options.relayPublicUseTls,

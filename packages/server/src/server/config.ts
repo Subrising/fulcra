@@ -674,6 +674,7 @@ export type ResolvedDaemonSettings = Pick<
   | "plugins"
   | "relayEnabled"
   | "relayRequireProtectedSecurity"
+  | "directRoutesAdvertise"
   | "appBaseUrl"
   | "idleRuntimeCleanup"
   | "resumeOnStartup"
@@ -742,7 +743,11 @@ export function resolveConfigFromPersisted(
 }
 
 function resolveFulcraSettings(persisted: PersistedConfig) {
-  return { memoryGuard: persisted.fulcra?.memoryGuard, fulcra: persisted.fulcra };
+  return {
+    memoryGuard: persisted.fulcra?.memoryGuard,
+    fulcra: persisted.fulcra,
+    directRoutesAdvertise: persisted.daemon?.directRoutes?.advertise,
+  };
 }
 
 export function resolveReloadableConfig(

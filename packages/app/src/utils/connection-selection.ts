@@ -1,4 +1,4 @@
-import type { HostConnection } from "@/types/host-connection";
+import { isDirectDeviceConnection, type HostConnection } from "@/types/host-connection";
 
 export interface ConnectionCandidate {
   connectionId: string;
@@ -72,6 +72,11 @@ export function orderConnectionsForProbe(
   });
 }
 
+// FU-746: a paired-device route on the same network is used before the relay, also when the relay answers faster.
+function replacesRelay(route: HostConnection, other: HostConnection): boolean {
+  return isDirectDeviceConnection(route) && other.type === "relay";
+}
+
 function isBetterAvailableCandidate(input: {
   candidate: ConnectionCandidate;
   candidateLatencyMs: number;
@@ -85,6 +90,8 @@ function isBetterAvailableCandidate(input: {
   if (candidateTier !== bestTier) {
     return candidateTier < bestTier;
   }
+  if (replacesRelay(candidate.connection, best.connection)) return true;
+  if (replacesRelay(best.connection, candidate.connection)) return false;
 
   const candidateIsPreferred = isPreferredConnection(candidate.connectionId, preferredConnectionId);
   const bestIsPreferred = isPreferredConnection(best.connectionId, preferredConnectionId);
@@ -144,6 +151,12 @@ export function selectBestConnection(input: SelectBestConnectionInput): string |
  */
 export function selectPriorityUpgradeConnection(input: SelectPriorityUpgradeInput): string | null {
   const { activeConnection, candidates, probeByConnectionId, preferredConnectionId } = input;
+  const deviceRoute = candidates.find(
+    (connection) =>
+      replacesRelay(connection, activeConnection) &&
+      getAvailableLatency({ connectionId: connection.id, probeByConnectionId }) !== null,
+  );
+  if (deviceRoute) return deviceRoute.id;
   const localIpcCandidates: ConnectionCandidate[] = candidates
     .filter((connection) => isLocalIpcConnection(connection))
     .map((connection) => ({ connectionId: connection.id, connection }));

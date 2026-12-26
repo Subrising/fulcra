@@ -4624,9 +4624,20 @@ const ServerCapabilitiesFromUnknownSchema = z
     return parsed.data;
   });
 
+export const DirectRouteSchema = z.object({
+  kind: z.enum(["tailscale", "lan"]),
+  endpoint: z.string().min(1).max(128),
+  // Optional: older hosts omit it. True means connect with TLS (wss), as for a `tailscale serve` HTTPS port.
+  tls: z.boolean().optional(),
+});
+export type DirectRoute = z.infer<typeof DirectRouteSchema>;
+
 export const ServerInfoStatusPayloadSchema = z
   .object({
     status: z.literal("server_info"),
+    // COMPAT(directDeviceLogin): added 2026-11-10 (FU-746); older hosts omit it.
+    // No .max: a wire schema never narrows. The host caps the list; the app keeps at most 8.
+    directRoutes: z.array(DirectRouteSchema).optional(),
     protocolVersion: z.number().int().optional(),
     serverId: z.string().trim().min(1),
     hostname: ServerInfoHostnameSchema.optional(),
@@ -4654,6 +4665,9 @@ export const ServerInfoStatusPayloadSchema = z
         creationLifecycle: z.boolean().optional(),
         // COMPAT(hubAgentRpc): added in v0.8.0; remove gate after 2027-03-05.
         hubAgentRpc: z.boolean().optional(),
+        // COMPAT(directDeviceLogin): added 2026-11-10 (FU-746); remove gate after 2027-11-10.
+        // The host accepts the paired-device login on its direct socket (subprotocol fulcra.device.v1).
+        directDeviceLogin: z.boolean().optional(),
         // COMPAT(toolPolicyEvaluation): added in v0.21.0; remove gate after 2027-06-08.
         // The daemon answers permission requests from `toolPolicy` for every provider.
         toolPolicyEvaluation: z.boolean().optional(),

@@ -250,6 +250,7 @@ export function existingDirectLogin(
   const sockets = new Set<RelayIngressSocket>();
   const waiting = new Set<RelayIngressSocket>();
   return {
+    isEnabled: () => enabled,
     setEnabled(value: boolean) {
       enabled = value && !!options.existingDevices;
       if (!enabled) {

@@ -333,6 +333,106 @@ export interface UpsertHostConnectionResult {
   identityReplaced: boolean;
 }
 
+const DIRECT_DEVICE_ID_PREFIX = "directDevice:";
+
+export function isDirectDeviceConnection(connection: HostConnection): boolean {
+  return connection.type === "directTcp" && Boolean(connection.daemonPublicKeyB64);
+}
+
+/**
+ * Learn routes only from a connection that proved the host key: the relay or a device route. A password route
+ * (a typed address, a desktop socket, a routed host) could be anything on the network.
+ */
+export function canLearnDirectRoutesFrom(
+  host: HostProfile,
+  activeConnectionId: string | null,
+): boolean {
+  const active = host.connections.find((entry) => entry.id === activeConnectionId);
+  return Boolean(active && (active.type === "relay" || isDirectDeviceConnection(active)));
+}
+
+// Same rules as the host (`direct-routes.ts`): canonical decimal octets only, and an anchored *.ts.net name.
+const CANONICAL_OCTET = /^(0|[1-9]\d{0,2})$/;
+const CANONICAL_PORT = /^[1-9]\d{0,4}$/;
+const TAILNET_HOSTNAME = /^(?=.{1,100}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+ts\.net$/;
+
+function isTailscaleOrLanEndpoint(endpoint: string): boolean {
+  const split = endpoint.lastIndexOf(":");
+  if (split < 1) return false;
+  const host = endpoint.slice(0, split);
+  const portText = endpoint.slice(split + 1);
+  if (!CANONICAL_PORT.test(portText) || Number(portText) > 65535) return false;
+  if (TAILNET_HOSTNAME.test(host)) return true;
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((part) => CANONICAL_OCTET.test(part))) return false;
+  const [a, b, c, d] = parts.map(Number);
+  if ([a, b, c, d].some((n) => n > 255)) return false;
+  return (
+    (a === 100 && b >= 64 && b <= 127) ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+/**
+ * Direct routes a paired device learns from its host (server_info after sign-in). Each route signs in with the
+ * device key and the pinned host key, like the relay, and never with a password. The relay stays. Routes the
+ * host no longer lists are dropped. Only Tailscale and private LAN addresses are kept, at most 8, so a bad
+ * host cannot point the app at an address outside the local networks. A host without a paired relay route
+ * gets none: there is no device key to sign in with.
+ */
+export function withLearnedDirectDeviceRoutes(
+  host: HostProfile,
+  routes: ReadonlyArray<{ endpoint: string; tls?: boolean }> | undefined,
+  hostSupportsDeviceLogin: boolean,
+): HostProfile {
+  const relay = host.connections.find(
+    (connection): connection is RelayHostConnection =>
+      connection.type === "relay" && Boolean(connection.deviceId),
+  );
+  const kept = host.connections.filter((connection) => !isDirectDeviceConnection(connection));
+  const learned: HostConnection[] = [];
+  if (relay && hostSupportsDeviceLogin) {
+    for (const route of (routes ?? []).slice(0, 8)) {
+      // Check the raw text before any parser: a lenient parser reads "010.0.0.1" as another address.
+      if (!isTailscaleOrLanEndpoint(route.endpoint)) continue;
+      let endpoint: string;
+      try {
+        endpoint = normalizeHostPort(route.endpoint);
+      } catch {
+        continue;
+      }
+      if (endpoint !== route.endpoint) continue;
+      const id = `${DIRECT_DEVICE_ID_PREFIX}${endpoint}`;
+      if (learned.some((connection) => connection.id === id)) continue;
+      learned.push({
+        id,
+        type: "directTcp",
+        endpoint,
+        useTls: route.tls === true,
+        daemonPublicKeyB64: relay.daemonPublicKeyB64,
+      });
+    }
+  }
+  const unchanged =
+    kept.length + learned.length === host.connections.length &&
+    host.connections
+      .filter(isDirectDeviceConnection)
+      .every((old) => learned.some((next) => hostConnectionEquals(old, next)));
+  if (unchanged) return host;
+  const connections = [...kept, ...learned];
+  const preferred = connections.some((c) => c.id === host.preferredConnectionId)
+    ? host.preferredConnectionId
+    : (relay?.id ?? connections[0]?.id ?? null);
+  return {
+    ...host,
+    connections,
+    preferredConnectionId: preferred,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
