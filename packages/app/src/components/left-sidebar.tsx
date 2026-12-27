@@ -408,9 +408,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isShort = isTouchSized && !isCompactLayout && windowHeight < SHORT_SIDEBAR_HEIGHT;
   const { arrangement } = useSidebarArrangement("wide");
   const header = useMemo(() => shownSidebarItems(arrangement.header), [arrangement.header]);
-  // Load the active layout before mounting the list. PhoneListTopView shares this
-  // query and owns measurement on compact screens, where the header can fold.
-  const nav = useSidebarNavBlock(isCompactLayout ? "compact" : "wide", header, !isCompactLayout);
+  const nav = useSidebarNavBlock("wide", header, !isCompactLayout);
   const hasDesktopNavRows = nav.present;
   let desktopTopScrimHeight = 0;
   if (isShort) {

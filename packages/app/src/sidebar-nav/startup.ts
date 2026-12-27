@@ -53,11 +53,9 @@ async function readHeight(name: string) {
   }
 }
 
-// Each layout writes only its own measurement, even if another tab changed settings.
-export function useSidebarHeight(layout: SidebarLayout) {
-  const client = useQueryClient();
+function useStoredHeight(layout: SidebarLayout) {
   const name = `sidebar.nav.${layout}`;
-  const { data, isPending } = useFetchQuery({
+  return useFetchQuery({
     dataShape: "value",
     queryKey: [name],
     queryFn: () => readHeight(name),
@@ -66,6 +64,15 @@ export function useSidebarHeight(layout: SidebarLayout) {
     refetchOnMount: false,
     gcTime: Infinity,
   });
+}
+
+// Load both keys before mounting the list so resizing never reopens the loading gate.
+export function useSidebarHeight(layout: SidebarLayout) {
+  const client = useQueryClient();
+  const wide = useStoredHeight("wide");
+  const compact = useStoredHeight("compact");
+  const { data } = layout === "wide" ? wide : compact;
+  const name = `sidebar.nav.${layout}`;
   const save = useCallback(
     (value: Measurement) => {
       if (!measurement.safeParse(value).success) return;
@@ -76,5 +83,5 @@ export function useSidebarHeight(layout: SidebarLayout) {
     },
     [client, name],
   );
-  return { saved: data ?? undefined, isPending, save };
+  return { saved: data ?? undefined, isPending: wide.isPending || compact.isPending, save };
 }

@@ -78,7 +78,7 @@ function useCatalogState() {
   const first = useHostsOnFirstConnection(ids);
   const read = () => {
     if (!loaded) return "loading";
-    let ready = false;
+    let ready = 0;
     for (const id of ids) {
       const state = catalogState(
         connections.get(id) ?? "connecting",
@@ -86,9 +86,10 @@ function useCatalogState() {
         pluginRegistry.getCatalogStatus(id),
       );
       if (state === "loading") return "loading";
-      if (state === "ready") ready = true;
+      if (state === "ready") ready++;
     }
-    return ready ? "ready" : "unavailable";
+    if (!ready) return "unavailable";
+    return ready === ids.length ? "ready" : "partial";
   };
   const state = useSyncExternalStore(pluginRegistry.subscribe, read, read);
   return { state, ids };
@@ -130,10 +131,13 @@ export function useSidebarNavBlock(
   }, []);
   const actual = visible.length ? height : 0;
   useEffect(() => {
-    if (!enabled || !loaded || state !== "ready" || (visible.length && !actual)) return;
+    if (!enabled || !loaded || (visible.length && !actual)) return;
+    if (state !== "ready" && state !== "partial") return;
+    // Missing hosts may supply more rows on the next start.
+    if (state === "partial" && actual <= reservedHeight(true, key, estimate, saved)) return;
     if (saved?.key === key && saved.height === actual) return;
     save({ key, height: actual });
-  }, [actual, enabled, loaded, key, saved, state, save, visible.length]);
+  }, [actual, enabled, estimate, loaded, key, saved, state, save, visible.length]);
 
   return useMemo(
     () => ({

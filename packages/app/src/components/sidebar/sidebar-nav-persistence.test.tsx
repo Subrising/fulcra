@@ -2,7 +2,8 @@
 import React from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook } from "@testing-library/react";
+import type { LayoutChangeEvent } from "react-native";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   APP_SETTINGS_KEY,
@@ -10,6 +11,8 @@ import {
   DEFAULT_CLIENT_SETTINGS,
 } from "@/hooks/use-settings/storage";
 import { pluginRegistry } from "@/plugins/registry";
+import type { PluginSidebarNavItem } from "@/sidebar-nav";
+import { testHeaderSidebarGroup } from "@/sidebar-nav/testing";
 import { useSidebarHeight } from "@/sidebar-nav/startup";
 import { useSidebarNavBlock } from "./sidebar-nav-rows";
 
@@ -27,35 +30,72 @@ afterEach(async () => {
   cleanup();
   hosts.length = 1;
   vi.restoreAllMocks();
-  await AsyncStorage.multiRemove([APP_SETTINGS_KEY, "sidebar.nav.wide"]);
+  await AsyncStorage.multiRemove([APP_SETTINGS_KEY, "sidebar.nav.wide", "sidebar.nav.compact"]);
 });
 
-function renderEmptyCatalog() {
+function renderCatalog(items: PluginSidebarNavItem[] = []) {
   const client = new QueryClient();
   client.setQueryData(APP_SETTINGS_QUERY_KEY, DEFAULT_CLIENT_SETTINGS);
   vi.spyOn(pluginRegistry, "getCatalogStatus").mockReturnValue("ready");
-  renderHook(() => useSidebarNavBlock("wide", []), {
-    wrapper: ({ children }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  return renderHook(
+    () => ({
+      ...useSidebarNavBlock("wide", items),
+      saved: useSidebarHeight("wide").saved,
+    }),
+    {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
 }
 
-it("remembers a settled catalog even with another host offline", async () => {
+it("keeps the first-start estimate when only the empty host answered", async () => {
   hosts.push({ serverId: "offline" });
-  renderEmptyCatalog();
-  await expect
-    .poll(async () => {
-      const raw = await AsyncStorage.getItem("sidebar.nav.wide");
-      return raw && JSON.parse(raw).height;
-    })
-    .toBe(0);
+  const { result } = renderCatalog();
+  await expect.poll(() => result.current.loaded).toBe(true);
+  expect(await AsyncStorage.getItem("sidebar.nav.wide")).toBeNull();
+});
+
+it("only increases a matching measurement while another host is offline", async () => {
+  hosts.push({ serverId: "offline" });
+  const group = testHeaderSidebarGroup("extra", "row");
+  const { result } = renderCatalog([{ kind: "plugin", key: group.key, group, visible: true }]);
+  await expect.poll(() => result.current.loaded).toBe(true);
+  const measure = (height: number) =>
+    act(() =>
+      result.current.onLayout({ nativeEvent: { layout: { height } } } as LayoutChangeEvent),
+    );
+  const saved = async () => JSON.parse((await AsyncStorage.getItem("sidebar.nav.wide")) ?? "{}");
+  measure(200);
+  await expect.poll(() => result.current.saved?.height).toBe(200);
+  measure(180);
+  expect(await saved()).toMatchObject({ height: 200 });
+});
+
+it("has the compact measurement on the first render after resizing", async () => {
+  const compact = { key: "rows", height: 160 };
+  await AsyncStorage.setItem("sidebar.nav.compact", JSON.stringify(compact));
+  const client = new QueryClient();
+  const { result, rerender } = renderHook(
+    (layout: "wide" | "compact") => useSidebarHeight(layout),
+    {
+      initialProps: "wide",
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  await expect.poll(() => result.current.isPending).toBe(false);
+  rerender("compact");
+  expect(result.current.isPending).toBe(false);
+  expect(result.current.saved).toEqual(compact);
 });
 
 it("leaves a newer theme from another tab intact when saving the height", async () => {
   const newer = JSON.stringify({ theme: "dark" });
   await AsyncStorage.setItem(APP_SETTINGS_KEY, newer);
-  renderEmptyCatalog();
+  renderCatalog();
   await expect
     .poll(
       async () =>
