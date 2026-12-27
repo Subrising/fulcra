@@ -254,8 +254,8 @@ async function installUsageHost(options: {
       ],
       { client, audio: { play: async () => 0 } },
     );
-    pluginRegistry.setCatalogStatus(USAGE_HOST_ID, "ready");
   }
+  pluginRegistry.setCatalogStatus(USAGE_HOST_ID, "ready");
 }
 
 function makeUsageReports(count: number): UsageReportEntry[] {
