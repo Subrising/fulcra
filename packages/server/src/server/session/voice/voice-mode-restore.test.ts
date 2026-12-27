@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, onTestFinished, test, vi } from "vitest";
@@ -34,14 +34,19 @@ async function setup(beforeTurnComplete?: () => Promise<void>) {
   const resume = vi.fn(async () => {
     if (providerDropped) throw new Error("Provider session closed");
   });
+  const active = new Set<string>();
   const open = (registry: AgentStorage) =>
     new AgentManager({
       clients: {
         codex: createTestAgentClient("codex", {
+          supportsMcpServers: true,
           beforeResumeSession: resume,
           beforeTurnComplete,
         }),
       },
+      mcpBaseUrl: "http://localhost.invalid/_internal/mcp/agents",
+      paseoToolsEnabled: false,
+      hasActiveVoiceTools: (id) => active.has(id),
       registry,
       logger,
     });
@@ -51,53 +56,63 @@ async function setup(beforeTurnComplete?: () => Promise<void>) {
     undefined,
     { workspaceId: undefined },
   );
-  const voiceSession = new VoiceSession({
-    host: {
-      emit: () => {},
-      loadAgent: (agentId) =>
-        ensureAgentLoaded(agentId, {
-          agentManager: manager,
-          agentStorage: storage,
-          logger,
-        }),
-      reloadAgentSession: (agentId, overrides) => manager.reloadAgentSession(agentId, overrides),
-      cancelVoiceRestore: (id) => manager.cancelVoiceRestore(id),
-      restoreVoiceConfig: (options) => manager.restoreVoiceConfig(options),
-      sendSpokenInput: async () => {},
-      interruptAgentIfRunning: async () => {},
-      hasActiveAgentRun: () => false,
-    },
-    logger,
-    sessionId: "voice-restore-test",
-    sttLanguage: "en",
-    tts: null,
-    stt: {
-      id: "local",
-      createSession: vi.fn(() => new IdleSession()),
-    } as SpeechToTextProvider,
-    voice: {
-      turnDetection: {
+  const voiceFor = (owner: AgentManager, disk: AgentStorage) =>
+    new VoiceSession({
+      voiceBridge: {
+        registerVoiceCallerContext: (id) => {
+          active.add(id);
+        },
+        unregisterVoiceCallerContext: (id) => {
+          active.delete(id);
+        },
+      },
+      host: {
+        emit: () => {},
+        loadAgent: (agentId) =>
+          ensureAgentLoaded(agentId, {
+            agentManager: owner,
+            agentStorage: disk,
+            logger,
+          }),
+        reloadAgentSession: (agentId, overrides, options) =>
+          owner.reloadAgentSession(agentId, overrides, options),
+        cancelVoiceRestore: (id, config) => owner.cancelVoiceRestore(id, config),
+        restoreVoiceConfig: (options) => owner.restoreVoiceConfig(options),
+        sendSpokenInput: async () => {},
+        interruptAgentIfRunning: async () => {},
+        hasActiveAgentRun: () => false,
+      },
+      logger,
+      sessionId: "voice-restore-test",
+      sttLanguage: "en",
+      tts: null,
+      stt: {
         id: "local",
         createSession: vi.fn(() => new IdleSession()),
-      } as unknown as TurnDetectionProvider,
-    },
-  });
+      } as SpeechToTextProvider,
+      voice: {
+        turnDetection: {
+          id: "local",
+          createSession: vi.fn(() => new IdleSession()),
+        } as unknown as TurnDetectionProvider,
+      },
+    });
 
+  const voiceSession = voiceFor(manager, storage);
   await voiceSession.handleSetVoiceMode(true, agent.id, "req-on");
   expect((await storage.get(agent.id))?.config?.systemPrompt).not.toBe("Base instructions.");
 
   const id = agent.id;
-  const key = { agentId: id, namespace: "heartbeat", id: "work" } as const;
-  const start = (owner = manager) =>
-    owner.setDaemonBackgroundWork({
-      ...key,
-      kind: "heartbeat",
-      description: "Check build",
-      startedAt: new Date().toISOString(),
-      stop: async () => {},
-    });
+  const shell = (owner: AgentManager, running: boolean) => {
+    const items = owner["backgroundWork"].apply(
+      id,
+      running ? [{ id: "job", kind: "shell", description: "build" }] : [],
+    );
+    owner["publishBackgroundWork"](id, items);
+  };
+  const start = (owner = manager) => shell(owner, true);
   const finish = async (owner = manager) => {
-    owner.removeDaemonBackgroundWork(key);
+    shell(owner, false);
     await owner.flush();
   };
   const off = () => voiceSession.handleSetVoiceMode(false, id);
@@ -111,6 +126,7 @@ async function setup(beforeTurnComplete?: () => Promise<void>) {
     manager,
     storage,
     voiceSession,
+    voiceFor,
     workdir,
     resume,
     start,
@@ -279,4 +295,96 @@ test("repeated idle notifications do not retry or log another restore failure", 
   await finish();
   expect(resume).toHaveBeenCalledTimes(1);
   expect((await storage.get(id))?.voiceRestorePending).toBeUndefined();
+});
+
+test("A heartbeat survives restore", async () => {
+  const { id, manager, off, storage } = await setup();
+  manager.setDaemonBackgroundWork({
+    agentId: id,
+    namespace: "heartbeat",
+    id: "watch",
+    kind: "heartbeat",
+    description: "Check build",
+    startedAt: new Date().toISOString(),
+    stop: async () => {},
+  });
+  await off();
+  await manager.flush();
+  expect((await storage.get(id))?.config?.systemPrompt).toBe(restored);
+  expect(manager.listAgentBackgroundWork(id)).toHaveLength(1);
+});
+
+test.each(["wake-up", "shell report"])("Restore waits for a pending %s", async (kind) => {
+  const { id, manager, off, start, finish, resume, storage } = await setup();
+  const pending = vi.spyOn(manager, "hasPendingWakeup").mockReturnValue(true);
+  if (kind === "shell report") start();
+  await off();
+  if (kind === "shell report") await finish();
+  await manager.flush();
+  expect(resume).not.toHaveBeenCalled();
+  expect((await storage.get(id))?.voiceRestorePending).toMatchObject({ toolPolicy: null });
+  pending.mockReturnValue(false);
+  manager.notifyAgentState(id);
+  await manager.flush();
+  expect(resume).toHaveBeenCalledTimes(1);
+});
+
+test("ON after restart requires speak", async () => {
+  const { id, start, finish, off, restart, voiceFor, resume } = await setup();
+  start();
+  await off();
+  const deps = restart();
+  const owner = deps.agentManager;
+  start(owner);
+  await ensureAgentLoaded(id, deps);
+  const voice = voiceFor(owner, deps.agentStorage);
+  expect(owner.getAgentMcpToken(id)).toBeFalsy();
+  await expect(voice.handleSetVoiceMode(true, id)).rejects.toThrow(/busy chat/);
+  expect((await deps.agentStorage.get(id))?.voiceRestorePending).toBeDefined();
+  await finish(owner);
+  resume.mockClear();
+  await voice.handleSetVoiceMode(true, id);
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(owner.getAgentMcpToken(id)).toBeTruthy();
+});
+
+test("OFF wins during ON", async () => {
+  const { id, manager, storage, voiceSession, off, resume } = await setup();
+  await off();
+  await manager.flush();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let ready!: () => void;
+  const started = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  resume.mockImplementationOnce(async () => {
+    ready();
+    await held;
+  });
+  const enabling = voiceSession.handleSetVoiceMode(true, id);
+  await started;
+  await off();
+  release();
+  await enabling;
+  await manager.flush();
+  expect(voiceSession.isActiveForAgent(id)).toBe(false);
+  expect((await storage.get(id))?.config?.systemPrompt).toBe(restored);
+});
+
+test("A damaged mark keeps both settings", async () => {
+  const { id, manager, storage, restart } = await setup();
+  await manager.flush();
+  const record = await storage.get(id);
+  const file = storage["pathById"].get(id)!;
+  writeFileSync(file, JSON.stringify({ ...record, voiceRestorePending: {} }));
+  const disk = restart().agentStorage;
+  const warn = vi.spyOn(disk["logger"], "warn");
+  const read = await disk.get(id);
+  expect(read?.voiceRestorePending).toBeUndefined();
+  expect(read?.config).toEqual(record?.config);
+  expect(JSON.parse(readFileSync(file, "utf8"))).not.toHaveProperty("voiceRestorePending");
+  expect(warn).toHaveBeenCalledTimes(1);
 });

@@ -61,7 +61,9 @@ const RAW_STORED_AGENT_SCHEMA = z.object({
   voiceRestorePending: SERIALIZABLE_CONFIG_SCHEMA.unwrap()
     .unwrap()
     .pick({ systemPrompt: true, toolPolicy: true })
-    .optional(),
+    .required()
+    .optional()
+    .catch(undefined),
   id: z.string(),
   provider: z.string(),
   cwd: z.string(),
@@ -895,7 +897,16 @@ export class AgentStorage {
     try {
       const content = await fs.readFile(filePath, "utf8");
       const parsed = JSON.parse(content);
-      return parseStoredAgentRecord(parsed);
+      const record = parseStoredAgentRecord(parsed);
+      if (parsed.voiceRestorePending !== undefined && !record.voiceRestorePending) {
+        // Preserve all other fields, including ones this server version does not recognize.
+        const writeError = await this.writeRecordToDisk(filePath, {
+          ...parsed,
+          voiceRestorePending: undefined,
+        }).catch((error) => error);
+        this.logger.warn({ agentId: record.id, writeError }, "Dropped invalid voice restore mark");
+      }
+      return record;
     } catch (error) {
       this.logger.error({ err: error, filePath }, "Skipping invalid agent record");
       return null;

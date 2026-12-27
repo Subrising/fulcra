@@ -23,6 +23,10 @@ export class ReloadRefusedError extends Error {
   }
 }
 
+export function reloadEndsItem(item: { id: string }): boolean {
+  return !isDaemonBackgroundWorkItem(item);
+}
+
 /**
  * FULCRA(FU-496): what a reload of this session would end. It closes the provider process, and its
  * shells and subagents with it. Daemon-owned items, such as heartbeats, outlive the session.
@@ -32,7 +36,7 @@ export async function listWorkEndedByReload(manager: Manager, agentId: string): 
   if (!agent || agent.internal) return [];
   const items = manager
     .listAgentBackgroundWork(agentId)
-    .filter((item) => !isDaemonBackgroundWorkItem(item))
+    .filter(reloadEndsItem)
     .map((item) => `${item.kind} "${shown(item.description ?? item.id)}"`);
   const subagents = (await manager.listProviderSubagents(agentId)).filter(
     (child) => child.status === "running",

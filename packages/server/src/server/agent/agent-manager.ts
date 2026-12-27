@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
@@ -102,7 +103,7 @@ import {
   type ProviderOptionsPatch,
 } from "./option-controls.js";
 import { answerFromToolPolicy, inheritToolPolicy, preapprovedMcpTools } from "./tool-policy.js";
-import { listWorkEndedByReload } from "./reload-work.js";
+import { listWorkEndedByReload, reloadEndsItem } from "./reload-work.js";
 import { startAgentRun } from "./agent-prompt.js";
 import {
   appendUniquePreviousSession,
@@ -1540,6 +1541,7 @@ export class AgentManager {
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
+  private readonly voiceSessions = new WeakSet<AgentSession>();
   private readonly voiceRestores = new Map<string, "waiting" | "failed">();
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
@@ -2625,8 +2627,8 @@ export class AgentManager {
   private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
     if (items) {
       this.dispatch({ type: "background_work", agentId, items });
-      this.checkVoiceRestore(agentId);
     }
+    this.checkVoiceRestore(agentId);
   }
 
   private clearProviderBackgroundWork(agentId: string): void {
@@ -3106,7 +3108,14 @@ export class AgentManager {
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         await this.reconcilePendingProviderSwitchUnlocked(agentId);
-        return (await this.reloadSession(agentId, overrides, options)).agent;
+        const { agent } = await this.reloadSession(agentId, overrides, options);
+        if (options?.requireVoiceSpeak && agent.session) {
+          this.voiceSessions.add(agent.session);
+          if ((await this.registry?.get(agentId))?.voiceRestorePending) {
+            await this.clearVoiceRestore(agentId);
+          }
+        }
+        return agent;
       }),
     );
   }
@@ -3735,8 +3744,15 @@ export class AgentManager {
     }
   }
 
-  private shouldDeferVoiceRestore(agentId: string, options?: { voiceRestore?: boolean }): boolean {
-    return options?.voiceRestore === true && this.voiceRestoreBusy(agentId);
+  private shouldDeferVoiceRestore(
+    agentId: string,
+    options?: { voiceRestore?: boolean; requireVoiceSpeak?: boolean },
+  ): boolean {
+    if (!options?.voiceRestore && !options?.requireVoiceSpeak) return false;
+    if (!this.voiceRestoreBusy(agentId)) return false;
+    if (options.requireVoiceSpeak)
+      throw new AgentTurnBusyError("Voice mode cannot reload a busy chat");
+    return true;
   }
 
   private async reopenAgentSession(
@@ -5296,7 +5312,8 @@ export class AgentManager {
     return (
       this.hasInFlightRun(id) ||
       Boolean(agent?.activeTurnId || agent?.pendingTurnClaim) ||
-      this.backgroundWork.list(id).length > 0 ||
+      this.hasPendingWakeup(id) ||
+      this.backgroundWork.list(id).some(reloadEndsItem) ||
       this.runningProviderSubagents.has(id)
     );
   }
@@ -5319,13 +5336,25 @@ export class AgentManager {
     }
   }
 
-  async cancelVoiceRestore(id: string): Promise<boolean> {
+  private async clearVoiceRestore(id: string): Promise<void> {
+    await this.requireRegistry().setVoiceRestore(id, undefined);
+    this.voiceRestores.delete(id);
+  }
+
+  async cancelVoiceRestore(id: string, config: Partial<AgentSessionConfig>): Promise<boolean> {
     return this.runLifecycleMutation(id, async () => {
-      const pending = (await this.registry?.get(id))?.voiceRestorePending;
-      if (!pending) return false;
-      await this.requireRegistry().setVoiceRestore(id, undefined);
-      this.voiceRestores.delete(id);
-      return this.agents.get(id)?.config.systemPrompt !== pending.systemPrompt;
+      const agent = this.agents.get(id);
+      // Only this provider session passed the speak check. A resumed session needs its own check.
+      if (
+        !agent ||
+        !this.voiceSessions.has(agent.session) ||
+        agent.config.systemPrompt !== config.systemPrompt ||
+        !isDeepStrictEqual(agent.config.toolPolicy, config.toolPolicy) ||
+        !(await this.registry?.get(id))?.voiceRestorePending
+      )
+        return false;
+      await this.clearVoiceRestore(id);
+      return true;
     });
   }
 
@@ -5335,7 +5364,10 @@ export class AgentManager {
   }): Promise<void> {
     const { agentId, config } = options;
     await this.runLifecycleMutation(agentId, async () => {
-      await this.requireRegistry().setVoiceRestore(agentId, config);
+      await this.requireRegistry().setVoiceRestore(agentId, {
+        systemPrompt: config.systemPrompt ?? null,
+        toolPolicy: config.toolPolicy ?? null,
+      });
       this.voiceRestores.set(agentId, "waiting");
       this.checkVoiceRestore(agentId);
     });

@@ -134,7 +134,7 @@ export interface VoiceSessionHost {
     overrides: Partial<AgentSessionConfig>,
     options?: { requireVoiceSpeak?: boolean },
   ): Promise<ManagedAgent>;
-  cancelVoiceRestore(agentId: string): Promise<boolean>;
+  cancelVoiceRestore(agentId: string, config: Partial<AgentSessionConfig>): Promise<boolean>;
   restoreVoiceConfig(options: {
     agentId: string;
     config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
@@ -187,6 +187,7 @@ export class VoiceSession {
   private readonly onIdle: (() => void) | undefined;
   private processingPhase: ProcessingPhase = "idle";
 
+  private voiceOffGeneration = 0;
   private isVoiceMode = false;
   /** Set from the moment the detector hears the user until their turn ends. */
   private userTurn: { ended: Promise<boolean>; end: (playHeldSpeech: boolean) => void } | null =
@@ -374,6 +375,7 @@ export class VoiceSession {
         "set_voice_mode started",
       );
       if (enabled) {
+        const generation = this.voiceOffGeneration;
         const unavailable = this.resolveVoiceFeatureUnavailableContext("voice_mode");
         if (unavailable) {
           throw new VoiceFeatureUnavailableError(unavailable);
@@ -404,9 +406,9 @@ export class VoiceSession {
           );
           const refreshedAgentId = await this.enableVoiceModeForAgent(normalizedAgentId);
           this.voiceModeAgentId = refreshedAgentId;
-          if (this.closed) {
+          if (this.closed || generation !== this.voiceOffGeneration) {
             await this.disableVoiceModeForActiveAgent();
-            return;
+            return this.respondVoiceEnableCancelled(requestId);
           }
           this.sessionLogger.info(
             { agentId: refreshedAgentId, elapsedMs: Date.now() - startedAt },
@@ -419,6 +421,8 @@ export class VoiceSession {
           "set_voice_mode starting voice turn controller",
         );
         await this.startVoiceTurnController();
+        if (generation !== this.voiceOffGeneration)
+          return this.respondVoiceEnableCancelled(requestId);
         this.sessionLogger.info(
           { agentId: this.voiceModeAgentId, elapsedMs: Date.now() - startedAt },
           "set_voice_mode voice turn controller started",
@@ -451,6 +455,7 @@ export class VoiceSession {
         "set_voice_mode disabling active voice mode",
       );
       // The client releases its microphone on this response. Never wait for provider or disk I/O.
+      this.voiceOffGeneration++;
       const disabled = this.disableVoiceModeForActiveAgent();
       this.sessionLogger.info({ elapsedMs: Date.now() - startedAt }, "Voice mode disabled");
       if (requestId) {
@@ -498,6 +503,20 @@ export class VoiceSession {
     }
   }
 
+  private respondVoiceEnableCancelled(requestId?: string): void {
+    if (!requestId || this.closed) return;
+    this.emit({
+      type: "set_voice_mode_response",
+      payload: {
+        requestId,
+        enabled: false,
+        agentId: null,
+        accepted: false,
+        error: "Voice was turned off.",
+      },
+    });
+  }
+
   private parseVoiceTargetAgentId(rawId: string, source: string): string {
     const parsed = AgentIdSchema.safeParse(rawId.trim());
     if (!parsed.success) {
@@ -522,14 +541,16 @@ export class VoiceSession {
       systemPrompt: stripVoiceModeSystemPrompt(existing.config.systemPrompt),
       toolPolicy: stripVoiceModeToolPolicy(existing.config.toolPolicy),
     };
-    this.voiceModeBaseConfig = baseConfig;
     const refreshOverrides: Partial<AgentSessionConfig> = {
       systemPrompt: buildVoiceModeSystemPrompt(baseConfig.systemPrompt, true),
       toolPolicy: buildVoiceModeToolPolicy(baseConfig.toolPolicy),
     };
 
     try {
-      if (await this.host.cancelVoiceRestore(agentId)) return agentId;
+      if (await this.host.cancelVoiceRestore(agentId, refreshOverrides)) {
+        this.voiceModeBaseConfig = baseConfig;
+        return agentId;
+      }
       this.sessionLogger.info(
         { agentId, elapsedMs: Date.now() - startedAt },
         "enableVoiceModeForAgent.reloadAgentSession.start",
@@ -541,6 +562,7 @@ export class VoiceSession {
         { agentId, refreshedAgentId: refreshed.id, elapsedMs: Date.now() - startedAt },
         "enableVoiceModeForAgent.reloadAgentSession.done",
       );
+      this.voiceModeBaseConfig = baseConfig;
       return refreshed.id;
     } catch (error) {
       this.unregisterVoiceSpeakHandler?.(agentId);
@@ -1077,6 +1099,7 @@ export class VoiceSession {
 
   private registerVoiceBridgeForAgent(agentId: string): void {
     this.registerVoiceSpeakHandler?.(agentId, async ({ text, signal }) => {
+      if (!this.isActiveForAgent(agentId)) return;
       this.sessionLogger.info(
         {
           agentId,
