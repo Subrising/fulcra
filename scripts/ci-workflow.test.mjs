@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, matchesGlob } from "node:path";
 import { relative as relativePath } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -49,6 +49,7 @@ const gatedCiJobs = new Map([
   ["typecheck", { name: "typecheck", contract: "quality" }],
   ["website-tests", { name: "website-tests", contract: "website" }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
+  ["server-unit-windows", { name: "server-unit (windows-latest)", contract: "server" }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
   [
     "server-integration-windows",
@@ -273,6 +274,7 @@ test("server builds exclude test utilities at every domain depth", () => {
 
 test("PR routing declares stable behavior ownership", () => {
   const filters = loadFilters(filtersPath);
+  assert.ok(filters.ci.some((pattern) => matchesGlob(".github/scripts/ci-gate.mjs", pattern)));
   assert.deepEqual(filters, {
     routing: [".github/ci-paths.yml"],
     workspace: [
@@ -286,7 +288,7 @@ test("PR routing declares stable behavior ownership", () => {
       "tsconfig.base.json",
       "vitest.config.ts",
     ],
-    ci: [".github/actions/**", ".github/workflows/ci.yml"],
+    ci: [".github/actions/**", ".github/scripts/**", ".github/workflows/ci.yml"],
     format: [
       ".agents/**/*.{cjs,css,html,js,json,jsonc,jsx,md,mjs,ts,tsx,yaml,yml}",
       ".github/**/*.{cjs,css,html,js,json,jsonc,jsx,md,mjs,ts,tsx,yaml,yml}",
@@ -692,8 +694,8 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  // FULCRA: 24 upstream jobs, and machine-data, nix, desktop-packages and ci-passed.
-  assert.equal(jobs.size, 28);
+  // FULCRA: 24 upstream jobs, server-unit-windows, machine-data, nix, desktop-packages and ci-passed.
+  assert.equal(jobs.size, 29);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -803,15 +805,23 @@ test("Windows units and integration run independently with complete routed cover
   const jobs = jobBlocks(source);
   const ubuntu = jobs.get("server-tests-ubuntu").join("\n");
   const windows = jobs.get("server-tests-windows").join("\n");
+  const unit = jobs.get("server-unit-windows").join("\n");
   const integration = jobs.get("server-integration-windows").join("\n");
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
   assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=2\/2/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
-  assert.match(integration, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2/);
-  assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);
-  assert.doesNotMatch(integration, /server_plugin_tests|server_hub_contract/);
-  for (const job of [windows, integration]) {
-    assert.match(job, /^    needs: changes$/m, "both phases become eligible independently");
+  assert.deepEqual(unit.match(/run: .+/g), [
+    "run: npm run test:unit --workspace=@getpaseo/server -- --shard=1/2",
+  ]);
+  assert.deepEqual(integration.match(/run: .+/g), [
+    "run: npm run test:integration --workspace=@getpaseo/server",
+  ]);
+  for (const job of [unit, integration]) {
+    assert.doesNotMatch(job, /server_plugin_tests|server_hub_contract/);
+  }
+  for (const job of [windows, unit, integration]) {
+    assert.match(job, /^    needs: changes$/m);
+    assert.match(job, /- \*windows_defender_exclusions/);
     assert.match(job, /^    runs-on: windows-latest$/m);
     assert.doesNotMatch(job, /continue-on-error|maxWorkers|--exclude/);
     for (const step of [
@@ -862,6 +872,7 @@ test("Windows units and integration run independently with complete routed cover
   }
   const unitCondition = condition(windows);
   const integrationCondition = condition(integration);
+  assert.equal(condition(unit), integrationCondition);
   const unitStep =
     /      - name: Run server unit tests \(shard 2\/2\)\n        if: \$\{\{ (.+) \}\}/.exec(
       windows,
@@ -1716,7 +1727,8 @@ test("ci-passed needs every other CI job, the called packaging workflows include
   const serverJobs = [...gatedCiJobs]
     .filter(([, job]) => (job.contracts ?? [job.contract]).includes("server"))
     .map(([name]) => name);
-  assert.equal(serverJobs.length, 4);
+  assert.equal(serverJobs.length, 5);
+  assert.ok(serverJobs.includes("server-unit-windows"));
   const results = (changed = {}, changedOutputs = {}) =>
     Object.fromEntries(
       gate.needs.map((name) => {

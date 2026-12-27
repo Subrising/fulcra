@@ -17,6 +17,7 @@ workspace:
 
 ci:
   - ".github/actions/**"
+  - ".github/scripts/**"
   - ".github/workflows/ci.yml"
 
 format:
