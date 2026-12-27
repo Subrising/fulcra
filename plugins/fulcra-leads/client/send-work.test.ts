@@ -15,17 +15,31 @@ it("routes two fast taps to one message on the lead's computer", async () => {
   await Promise.all([submit("work", true), submit("work", true)]);
   expect(ref).toHaveBeenCalledWith(lead);
   expect(send).toHaveBeenCalledTimes(1);
-  expect(send).toHaveBeenCalledWith("work", { messageId: expect.any(String) });
+  expect(send).toHaveBeenCalledWith(
+    "work",
+    expect.objectContaining({ messageId: expect.any(String) }),
+  );
 });
-it("reuses the ID after a timeout until the text changes", async () => {
+it("queues work without replacing a running turn", async () => {
+  const { send, submit } = setup();
+  await submit("work", true);
+  expect(send).toHaveBeenCalledWith(
+    "work",
+    expect.objectContaining({ activeTurnBehavior: "queue" }),
+  );
+});
+it("reuses each text’s ID even after another submission times out", async () => {
   const { send, submit } = setup();
   send.mockRejectedValue(new Error("timeout"));
-  for (const text of ["first", "first", "second"]) {
+  for (const text of ["first", "first", "second", "first"]) {
     await expect(submit(text, true)).rejects.toThrow("timeout");
   }
-  const [first, retry, changed] = send.mock.calls.map(([, options]) => options.messageId);
+  const [first, retry, changed, originalAgain] = send.mock.calls.map(
+    ([, options]) => options.messageId,
+  );
   expect(retry).toBe(first);
   expect(changed).not.toBe(first);
+  expect(originalAgain).toBe(first);
 });
 it("skips offline leads and empty messages", async () => {
   const { ref, submit } = setup();

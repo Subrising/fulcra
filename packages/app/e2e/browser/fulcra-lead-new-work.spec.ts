@@ -50,12 +50,30 @@ test("new work reaches only the selected computer", async ({ page }) => {
     await plus.click();
     const text = "Check the remote workspace";
     await input.fill(text);
+    const remoteClient = spaces[1].client;
+    await remoteClient.sendAgentMessage(agentId, "Finish this turn first");
+    await expect
+      .poll(async () => (await remoteClient.fetchAgent({ agentId }))?.agent.status)
+      .toBe("running");
     await send.click();
     await expect(
       page.getByTestId("user-message").filter({ hasText: text, visible: true }),
-    ).toHaveCount(1);
+    ).toHaveCount(1, { timeout: 30_000 });
     for (const [index, space] of spaces.entries()) {
-      const timeline = await space.client.fetchAgentTimeline(agentId);
+      const timeline = await space.client.fetchAgentTimeline(agentId, { wholeTurns: true });
+      if (space.client === remoteClient) {
+        // The mock emits this marker only on natural completion. A replacement
+        // turn cannot satisfy the check because its answer follows the new work.
+        const finished = timeline.entries.findIndex(
+          ({ item }) =>
+            item.type === "assistant_message" && item.text.includes("(end of synthetic stream)"),
+        );
+        const delivered = timeline.entries.findIndex(
+          ({ item }) => item.type === "user_message" && item.text === text,
+        );
+        expect(finished).toBeGreaterThanOrEqual(0);
+        expect(delivered).toBeGreaterThan(finished);
+      }
       expect(
         timeline.entries.filter(({ item }) => item.type === "user_message" && item.text === text),
       ).toHaveLength(index);
