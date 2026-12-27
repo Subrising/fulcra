@@ -11,10 +11,12 @@ const contributors = JSON.parse(
   readFileSync(new URL("./contributors.fixture.json", import.meta.url), "utf8"),
 );
 const entries = [
-  { key: "github-stars:v1", value: "12.3k" },
-  { key: "github-contributors:v1", value: contributors },
+  { source: "stars.ts", key: "github-stars:v1", value: "12.3k" },
+  { source: "contributors.ts", key: "github-contributors:v1", value: contributors },
+  { source: "latest-release.ts", key: "github-android-release:v1", value: "0.15.0" },
   {
-    key: "github-release:v2",
+    source: "latest-release.ts",
+    key: "github-release:v5",
     value: {
       stable: {
         version: "0.15.0",
@@ -22,10 +24,16 @@ const entries = [
         windowsX64Asset: "Paseo-Setup-0.15.0-x64.exe",
         windowsArm64Asset: "Paseo-Setup-0.15.0-arm64.exe",
       },
-      beta: null,
+      nightly: null,
     },
   },
 ];
+for (const { source, key } of entries) {
+  const text = readFileSync(new URL(`../src/${source}`, import.meta.url), "utf8");
+  if (!text.includes(JSON.stringify(key))) {
+    throw new Error(`Cache key "${key}" not found in src/${source}. Update e2e/seed-cache.mjs.`);
+  }
+}
 mkdirSync(state, { recursive: true });
 const file = path.join(state, "fixtures.json");
 writeFileSync(

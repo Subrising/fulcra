@@ -10,6 +10,73 @@ import {
 } from "./fixtures";
 import registry from "./registry.fixture.json" with { type: "json" };
 
+// Five seconds of silent VP8 video, 32 × 32 pixels at one frame per second.
+const galleryVideo = Buffer.from(
+  "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIZEU2bdLpNu4tTq4QVSalmU6yB" +
+    "oU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggETTbuMU6uEHFO7a1OsggID7AEAAAAAAABZAAAAAAAAAAAAAAAA" +
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
+    "AAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiECziAAAAAAAFlSua8iuAQAAAAAAAD/XgQFz" +
+    "xYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhDuaygDgkLCBILqBIJqBAlWwhFW5gQESVMNn0HNz" +
+    "zWPAi2PFiAAAAAAAAAABZ8iYRaOHRU5DT0RFUkSHi0xhdmMgbGlidnB4Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDow" +
+    "NS4wMDAwMDAwMDAAH0O2dUCV54EAo6SBAACAMAIAnQEqIAAgAABHCIWFiJmEiAICAAeQ88nA/v+rUICjmYED6ADR" +
+    "AQAFEKwAGAAeV/QMAA+YAP72uQCjmYEH0ADRAQAFEKwAGAAeV/QMAA+YAP72uQCjmYELuADRAQAFEKwAGAAeV/QM" +
+    "AA+YAP72uQCjmYEPoADRAQAFEKwAGAAeV/QMAA+YAP72uQAcU7trkbuPs4EAt4r3gQHxggFo8IED",
+  "base64",
+);
+
+// Check the page and its thumbnail route here. src/plugins/thumbnails.test.ts checks the worker.
+test.beforeEach(async ({ context }) => {
+  // Context routes also cover the first request in a new tab. Page routes can still abort media.
+  await context.route(
+    ({ hostname, pathname }) =>
+      pathname.startsWith("/plugins/thumb/") ||
+      hostname === "raw.githubusercontent.com" ||
+      hostname === "cdn.jsdelivr.net" ||
+      (hostname === "github.com" && (pathname.includes("/raw/") || pathname.endsWith(".png"))),
+    async (route) => {
+      const request = route.request();
+      const { pathname } = new URL(request.url());
+      // Navigation can cancel a pending request. Leave the image broken if it fails.
+      const abort = () => route.abort().catch(() => {});
+      const fulfill = (options: Parameters<typeof route.fulfill>[0]) =>
+        route.fulfill(options).catch(abort);
+      const isThumbnail = pathname.startsWith("/plugins/thumb/");
+      if (isThumbnail) {
+        const response = await route.fetch({ maxRedirects: 0 }).catch(() => null);
+        if (!response) return abort();
+        const image = response.ok() && response.headers()["content-type"]?.startsWith("image/");
+        if (!image) {
+          if (response.status() !== 502) return fulfill({ response });
+          const body = await response.text().catch(() => null);
+          if (body === null) return abort();
+          if (body !== "Screenshot unavailable") return fulfill({ response });
+        }
+      }
+      if (isThumbnail || !/\.(webm|mp4)$/i.test(pathname)) {
+        return fulfill({ path: `${import.meta.dirname}/../public/logo.svg` });
+      }
+
+      // WebKit can probe the first two bytes before requesting the rest.
+      const range = request.headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+      const size = galleryVideo.length;
+      const start = range ? Number(range[1]) : 0;
+      const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+      if (start > end) {
+        return fulfill({ status: 416, headers: { "Content-Range": `bytes */${size}` } });
+      }
+      await fulfill({
+        status: range ? 206 : 200,
+        contentType: "video/webm",
+        headers: {
+          "Accept-Ranges": "bytes",
+          ...(range && { "Content-Range": `bytes ${start}-${end}/${size}` }),
+        },
+        body: galleryVideo.subarray(start, end + 1),
+      });
+    },
+  );
+});
+
 async function openPlugins(page: Page) {
   await page.goto("/plugins");
   await expect(page.getByRole("heading", { level: 1, name: /^Plugins/ })).toBeVisible();

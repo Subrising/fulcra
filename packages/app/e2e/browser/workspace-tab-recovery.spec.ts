@@ -388,6 +388,7 @@ test.describe("tab recovery reconciliation", () => {
         title: "Rapid Right Agent",
       });
 
+      await page.clock.install();
       await openWorkspaceWithAgents(page, [agentStay, agentTarget, agentRight]);
       const expectedTabOrder = [
         `workspace-tab-agent_${agentStay.id}`,
@@ -398,11 +399,14 @@ test.describe("tab recovery reconciliation", () => {
       const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
       await expect(composer).toBeVisible({ timeout: 10_000 });
 
+      // Freeze each burst so browser round trips cannot consume the idle archive grace period.
       // Step 1: 10x rapid toggle ending open in <1s fires 0 lifecycle RPCs and keeps composer active.
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
       for (let step = 0; step < 5; step += 1) {
         await page.keyboard.press("Alt+Shift+w");
         await page.keyboard.press(REOPEN_WEB_SHORTCUT);
       }
+      await page.clock.resume();
 
       await expectWorkspaceTabVisible(page, agentTarget.id);
       await expect(composer).toBeVisible();
@@ -418,11 +422,13 @@ test.describe("tab recovery reconciliation", () => {
       await expectAgentArchivedState(workspace.client, agentTarget.id, false);
 
       // Step 2: 11x rapid toggle ending closed fires 1 archive RPC and reopens live.
+      await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
       for (let step = 0; step < 5; step += 1) {
         await page.keyboard.press("Alt+Shift+w");
         await page.keyboard.press(REOPEN_WEB_SHORTCUT);
       }
       await page.keyboard.press("Alt+Shift+w");
+      await page.clock.resume();
 
       await expectWorkspaceTabHidden(page, agentTarget.id);
       await expect.poll(() => gate.getClientRequestCount("archive_agent_request")).toBe(1);
