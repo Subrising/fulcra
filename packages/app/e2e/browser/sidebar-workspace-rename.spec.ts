@@ -4,6 +4,7 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { waitForFulcraSidebarRows } from "../support/helpers/fulcra-plugins";
 
 function workspaceRowTestId(workspaceId: string): string {
   return `sidebar-workspace-row-${getServerId()}:${workspaceId}`;
@@ -18,6 +19,7 @@ function workspaceRenameInputTestId(workspaceId: string): string {
 }
 
 async function chooseRenameFromKebab(page: Page, workspaceId: string): Promise<void> {
+  await waitForFulcraSidebarRows(page);
   const serverId = getServerId();
   const row = page.getByTestId(workspaceRowTestId(workspaceId));
   await expect(row).toBeVisible({ timeout: 30_000 });
@@ -87,6 +89,7 @@ test.describe("Sidebar workspace rename", () => {
       await expect(page.getByTestId(workspaceRowTestId(workspace.workspaceId))).toBeVisible({
         timeout: 30_000,
       });
+      await waitForFulcraSidebarRows(page);
       const restingBox = await rowBox(page, workspace.workspaceId);
 
       await chooseRenameFromKebab(page, workspace.workspaceId);
