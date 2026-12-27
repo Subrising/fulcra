@@ -1,6 +1,5 @@
-# Pull-request checks are routed by the behavior they prove. Package consumers
-# do not inherit their dependencies' test suites, except where noted below; main
-# and manual runs execute every contract regardless of these paths.
+# On pull requests, run package tests for changes to their dependencies and shared fixtures.
+# Browser tests keep a narrower path list. Main and manual runs execute all checks.
 routing:
   - ".github/ci-paths.yml"
 
@@ -32,26 +31,61 @@ quality:
 
 hub:
   - "packages/cli/src/commands/hub/**"
-  - "packages/server/src/server/hub/**"
+  - "packages/cli/src/output/{index,render}.ts"
+  - "packages/cli/src/utils/{client,command-options,daemon-target}.ts"
+  - "packages/client/**"
+  - "packages/highlight/**"
+  - "packages/plugin/**"
+  - "packages/protocol/**"
+  - "packages/relay/**"
+  - "packages/server/**"
 
 server:
-  - "plugins/**"
-  - "packages/server/**"
+  - "packages/app/package.json"
+  - "packages/app/src/plugins/execution-approval/shipped-hashes.json"
+  - "packages/app/src/usage/{copy,format,model,pinned,preferences,tone,types}.ts"
   - "packages/app/e2e/support/fixtures/recording.*"
+  - "packages/cli/package.json"
+  - "packages/cli/scripts/build.mjs"
+  - "packages/cli/src/{cli,index}.ts"
+  - "packages/client/**"
+  - "packages/desktop/src/daemon/daemon-manager.ts"
+  - "packages/highlight/**"
+  - "packages/plugin/**"
+  - "packages/protocol/**"
+  - "packages/relay/**"
+  - "packages/server/**"
+  - "packages/website/public/schemas/paseo.config.v1.json"
+  - "plugin-examples/**"
+  - "plugins/**"
 
 desktop:
+  - "packages/app/**"
+  - "packages/cli/**"
+  - "packages/client/**"
   - "packages/desktop/**"
-  - "packages/app/src/desktop/**"
-  - "packages/app/src/**/*.electron.{ts,tsx}"
-  - "packages/server/src/server/browser-tools/**"
-  - "packages/app/e2e/support/**"
-  - "packages/app/*config.{cjs,js,ts}"
-  - "packages/app/package.json"
+  - "packages/expo-two-way-audio/**"
+  - "packages/highlight/**"
+  - "packages/plugin/**"
+  - "packages/protocol/**"
+  - "packages/react-native-enriched-markdown/**"
+  - "packages/relay/**"
+  - "packages/server/**"
+  - "plugins/**"
 
 app:
   - "packages/app/**"
+  - "packages/client/**"
   - "packages/expo-two-way-audio/**"
+  - "packages/highlight/**"
+  - "packages/plugin/**"
+  - "packages/protocol/**"
   - "packages/react-native-enriched-markdown/**"
+  - "packages/relay/**"
+  - "packages/server/src/server/sync/{index,handler,memory-collection,versioned-collection}.ts"
+  - "packages/server/src/server/session/owned-subscriptions/{index,replies}.ts"
+  - "packages/server/src/server/sync/test-utils/{directory,host,timeline}.ts"
+  - "plugin-examples/sidebar-views/client/{nested,rows}.tsx"
 
 sdk:
   - "packages/plugin/**"
@@ -62,6 +96,13 @@ sdk:
   - "packages/highlight/**"
   - "packages/protocol/**"
   - "packages/workflows/**"
+  - "packages/relay/**"
+  - "packages/server/src/server/sync/{index,handler,memory-collection,versioned-collection}.ts"
+  - "packages/server/src/server/session/owned-subscriptions/{index,replies}.ts"
+  - "packages/server/src/server/sync/test-utils/{directory,host,sqlite-timeline,timeline}.ts"
+  - "packages/server/src/server/agent/agent-messages/store.ts"
+  - "packages/server/src/server/session/agent-queue-source.ts"
+  - "plugins/claude-usage-source/icon.svg"
 
 nix_hash:
   - "package-lock.json"
@@ -110,8 +151,12 @@ website:
 # plugins and the plugin runtime included, so their changes run it too.
 cli:
   - "packages/cli/**"
-  - "packages/server/**"
+  - "packages/client/**"
+  - "packages/highlight/**"
   - "packages/plugin/**"
+  - "packages/protocol/**"
+  - "packages/relay/**"
+  - "packages/server/**"
   - "plugins/**"
 
 # FULCRA: the called workflows nix.yml and desktop-packages.yml.
