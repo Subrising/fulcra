@@ -8,6 +8,7 @@ import {
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { WorkRow } from "./client/work-row.js";
 import { compareLeads, leadTitle } from "./shared/order.js";
 
 const roles = new Set(["lead", "owner", "planning", "orchestration", "prime"]);
@@ -30,6 +31,8 @@ function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
     () =>
       ({
         row: {
+          flex: 1,
+          minWidth: 0,
           minHeight: 48,
           paddingVertical: 6,
           paddingHorizontal: 12,
@@ -45,20 +48,24 @@ function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
   if (!agent) return null;
   const title = leadTitle(agent);
   return (
-    <Pressable
+    <WorkRow
+      target={agent.ref}
+      view={view}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={state}
       onPress={open}
       style={styles.row}
     >
-      <Text style={styles.title}>{title}</Text>
+      <Text numberOfLines={1} style={styles.title}>
+        {title}
+      </Text>
       {view.detailed ? (
         <Text style={styles.status}>
           {agent.requiresAttention ? "Needs attention" : agent.status}
         </Text>
       ) : null}
-    </Pressable>
+    </WorkRow>
   );
 }
 
