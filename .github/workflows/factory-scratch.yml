@@ -1,0 +1,38 @@
+name: Factory scratch
+on:
+  push:
+    branches: ["factory-scratch/**"]
+permissions:
+  contents: read
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+jobs:
+  hold:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [alone, file1, file2, load1, load2]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: node scripts/npm-retry.mjs ci
+      - run: npm run build:server
+      - name: Run
+        shell: bash
+        working-directory: packages/server
+        run: |
+          set +e
+          H=src/server/connected-hosts/hosts.e2e.test.ts
+          show(){ sed -E 's/\x1b\[[0-9;]*m//g' o.log | grep -E "PROBE HOLD|FAIL |AssertionError|^ +Tests " | cut -c1-520 | sed "s/^/RESULT ${{ matrix.part }} $1 /"; }
+          case ${{ matrix.part }} in
+          alone) for i in $(seq 1 20); do npx vitest run $H -t "physical link drop once initial turn has settled .timeout" --retry=0 --no-color --disableConsoleIntercept > o.log 2>&1; show $i; done ;;
+          file*) for i in 1 2 3 4 5; do npx vitest run $H --retry=0 --no-color --disableConsoleIntercept > o.log 2>&1; show $i; done ;;
+          load*) for i in 1 2 3 4 5; do npx vitest run --fileParallelism $H src/server/daemon-e2e/daemon-shutdown.e2e.test.ts src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts src/server/creation/creation.e2e.test.ts src/server/plugins/lifecycle.e2e.test.ts src/server/plugins/plugin-subscriptions.e2e.test.ts src/server/owned-subscriptions.e2e.test.ts src/server/daemon-e2e/models.e2e.test.ts --retry=0 --no-color --disableConsoleIntercept > o.log 2>&1; show $i; done ;;
+          esac
+          exit 0

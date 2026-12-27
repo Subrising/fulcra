@@ -2803,10 +2803,27 @@ test.each(["normal", "timeout"] as const)(
       // Hold the live completion read until the destination's own RPC deadline fires.
       const manager = b.daemon.agentManager;
       const wait = manager.waitForAgentEvent.bind(manager);
+      const t0 = Date.now();
+      let calls = 0;
+      let heldOnce = false;
+      const say = (o: object) =>
+        console.log("PROBE HOLD " + JSON.stringify({ at: Date.now() - t0, prompts: parentPrompts.length, ...o }));
+      say({ start: true, child: b.daemon.agentManager.getAgent(childId)?.lifecycle });
+      cleanup.push(async () => say({ end: true, calls, timedOut }));
       const spy = vi
         .spyOn(manager, "waitForAgentEvent")
-        .mockImplementationOnce(async (id, opts) => {
+        .mockImplementation(async (id, opts) => {
+          const n = ++calls;
           const signal = opts?.signal;
+          const who = (new Error().stack ?? "").split("\n").slice(2, 5).map((l) => l.trim().slice(0, 90));
+          say({ call: n, child: id === childId, hasSignal: Boolean(signal), aborted: signal?.aborted, life: manager.getAgent(id)?.lifecycle, who });
+          signal?.addEventListener("abort", () => say({ call: n, abort: String(signal.reason).slice(0, 120) }), { once: true });
+          if (heldOnce) {
+            const r = await wait(id, opts);
+            say({ call: n, done: r.status, last: String(r.lastMessage).slice(0, 60) });
+            return r;
+          }
+          heldOnce = true;
           if (id === childId && signal) {
             if (!signal.aborted) {
               await new Promise<void>((resolve) =>
