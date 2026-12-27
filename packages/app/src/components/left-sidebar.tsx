@@ -38,6 +38,7 @@ import {
 import {
   leadingLineGap,
   SIDEBAR_CONTENT_END_INSET,
+  SIDEBAR_ITEM_GAP,
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
@@ -47,7 +48,7 @@ import { SidebarSelectionHost, useIsSidebarSelectionMode } from "@/sidebar-selec
 import {
   SidebarNavRows,
   useOpenNewWorkspace,
-  useVisibleSidebarNavItems,
+  useSidebarNavBlock,
 } from "@/components/sidebar/sidebar-nav-rows";
 import {
   FooterIconButton,
@@ -405,7 +406,10 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isTouchSized = controlSizingForLayout(isCompactLayout) === "touch";
   const windowHeight = useWindowDimensions().height;
   const isShort = isTouchSized && !isCompactLayout && windowHeight < SHORT_SIDEBAR_HEIGHT;
-  const hasDesktopNavRows = useVisibleSidebarNavItems().length > 0;
+  const { arrangement } = useSidebarArrangement("wide");
+  const header = useMemo(() => shownSidebarItems(arrangement.header), [arrangement.header]);
+  const nav = useSidebarNavBlock("wide", header, !isCompactLayout);
+  const hasDesktopNavRows = nav.present;
   let desktopTopScrimHeight = 0;
   if (isShort) {
     desktopTopScrimHeight = SPACING[2];
@@ -415,16 +419,27 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 
   const renderSidebarContent = useCallback(
     (phoneListTop: ReactNode) => {
+      if (!nav.loaded) return null;
+      const navRows =
+        !isCompactLayout && nav.present ? (
+          <SidebarNavRows
+            block={nav}
+            style={styles.sidebarHeaderGroup}
+            onBeforeNavigate={closeSidebar}
+          />
+        ) : null;
       let listLeading = phoneListTop;
       if (isShort) {
-        listLeading = <ShortSidebarRows onBeforeNavigate={closeSidebar} />;
+        listLeading = (
+          <ShortSidebarRows onBeforeNavigate={closeSidebar}>{navRows}</ShortSidebarRows>
+        );
       } else if (!isCompactLayout) {
         listLeading = hasDesktopNavRows ? undefined : desktopListTopGapNode;
       }
       return (
         <>
-          {!isCompactLayout && !isShort ? (
-            <DesktopSidebarNavRows onBeforeNavigate={closeSidebar} />
+          {!isCompactLayout && !isShort && navRows ? (
+            <SidebarNavScroll filled={nav.visible.length > 0}>{navRows}</SidebarNavScroll>
           ) : null}
 
           <SidebarListTopScrimProvider height={desktopTopScrimHeight}>
@@ -475,6 +490,7 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
       handleSchedules,
       handleSettings,
       hasDesktopNavRows,
+      nav,
       isCompactLayout,
       isShort,
       labels,
@@ -535,32 +551,25 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
 type SidebarWorkspaceListProps = React.ComponentProps<typeof SidebarWorkspaceList>;
 
 /** The rows that are fixed above and below the list on a tall screen. */
-function ShortSidebarRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
-  const hasNavRows = useVisibleSidebarNavItems().length > 0;
+function ShortSidebarRows({
+  onBeforeNavigate,
+  children,
+}: {
+  onBeforeNavigate: () => void;
+  children: ReactNode;
+}) {
   const { arrangement } = useSidebarArrangement("wide");
   const rows = shownSidebarItems(arrangement.footer).filter(
     (item) => !(item.kind === "plugin" && isPluginSidebarFooterIcon(item.group)),
   );
   return (
     <View testID="sidebar-short-rows">
-      {hasNavRows ? (
-        <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={onBeforeNavigate} />
-      ) : null}
+      {children}
       <UsageSidebarRoot>
         <SidebarFooterRows visibleItems={rows} onBeforeNavigate={onBeforeNavigate} />
       </UsageSidebarRoot>
       <SidebarSeparator testID="sidebar-nav-separator" />
     </View>
-  );
-}
-
-function DesktopSidebarNavRows({ onBeforeNavigate }: { onBeforeNavigate: () => void }) {
-  const hasNavRows = useVisibleSidebarNavItems().length > 0;
-  if (!hasNavRows) return null;
-  return (
-    <SidebarNavScroll>
-      <SidebarNavRows style={styles.sidebarHeaderGroup} onBeforeNavigate={onBeforeNavigate} />
-    </SidebarNavScroll>
   );
 }
 
@@ -991,7 +1000,7 @@ function SidebarFooterRows({
 
 // The capped, scrolling nav block above the wide list, with the divider below it. The divider is
 // a sibling because Unistyles does not patch the gesture-handler ScrollView.
-function SidebarNavScroll({ children }: { children: ReactNode }) {
+function SidebarNavScroll({ children, filled }: { children: ReactNode; filled: boolean }) {
   return (
     <>
       {platformIsNative ? (
@@ -1015,7 +1024,11 @@ function SidebarNavScroll({ children }: { children: ReactNode }) {
           {children}
         </ScrollView>
       )}
-      <SidebarSeparator testID="sidebar-nav-separator" />
+      {filled ? (
+        <SidebarSeparator testID="sidebar-nav-separator" />
+      ) : (
+        <View style={styles.emptyDivider} />
+      )}
     </>
   );
 }
@@ -1028,8 +1041,9 @@ const desktopListTopGapNode = <DesktopListTopGap />;
 
 const styles = StyleSheet.create((theme) => ({
   // The rows start flush: the chrome row or top band above them gives the inset.
+  emptyDivider: { height: 1 },
   sidebarHeaderGroup: {
-    gap: 2,
+    gap: SIDEBAR_ITEM_GAP,
     paddingBottom: theme.spacing[1.5],
   },
   // The nav block caps at half the sidebar; a long item list scrolls inside the

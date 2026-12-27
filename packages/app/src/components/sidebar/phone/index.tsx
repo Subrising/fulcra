@@ -36,6 +36,7 @@ import {
   phoneFloatingControlsInsets,
   type PhoneMoreActions,
 } from "./internal/floating-controls";
+import { useSidebarNavBlock } from "../sidebar-nav-rows";
 import { PhonePluginsGroup } from "./internal/plugins-group";
 
 export type { PhoneMoreActions };
@@ -173,7 +174,7 @@ export const PhoneListTopView = memo(function PhoneListTopView({
   const glyphSize = useIconButtonChromeGlyphSize("floating", true);
   const showDisplayMenu = useIsDefaultSidebarViewShown();
   const { inSidebar: showUsage } = useUsageInSidebar();
-  const hasPlugins = plugins.length > 0;
+  const block = useSidebarNavBlock("compact", plugins);
   return (
     <View>
       <View style={styles.leadingLine}>
@@ -212,10 +213,20 @@ export const PhoneListTopView = memo(function PhoneListTopView({
           <UsageSidebarItem />
         </View>
       ) : null}
-      {hasPlugins ? (
-        <PhonePluginsGroup items={plugins} ruled={false} onBeforeNavigate={actions.closeSidebar} />
+      {block.present ? (
+        <View style={block.style}>
+          {block.visible.length ? (
+            <View onLayout={block.onLayout}>
+              <PhonePluginsGroup
+                items={block.visible}
+                ruled={false}
+                onBeforeNavigate={actions.closeSidebar}
+              />
+              <SidebarSectionRule testID="sidebar-nav-separator" />
+            </View>
+          ) : null}
+        </View>
       ) : null}
-      {hasPlugins ? <SidebarSectionRule testID="sidebar-nav-separator" /> : null}
     </View>
   );
 });

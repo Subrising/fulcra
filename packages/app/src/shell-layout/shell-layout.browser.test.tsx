@@ -1242,6 +1242,11 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         root.render(<PersistentLeadingShell queryClient={queryClient} trailingOpen={false} />);
       });
 
+      await expect
+        .poll(() =>
+          container.querySelector('[data-testid="sidebar-project-workspace-list-scroll"]'),
+        )
+        .not.toBeNull();
       const slot = container.querySelector<HTMLElement>('[data-testid="leading-region-slot"]');
       const footer = container.querySelector<HTMLElement>('[data-testid="sidebar-footer"]');
       const listScroll = container.querySelector<HTMLElement>(

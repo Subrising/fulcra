@@ -169,6 +169,10 @@ export function syncPluginCatalog({
     "status.plugin_settings_changed",
   ]);
   observation.subscribe({
+    // The catalog request can still succeed without live change notifications.
+    error: () => {
+      if (!cancelled) void refresh();
+    },
     snapshot: () => {
       void refresh().then(() => {
         if (cancelled) return undefined;
