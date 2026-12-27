@@ -415,10 +415,8 @@ jobs:
       - *server_plugin_tests
       - *server_hub_contract
 
-  # Balance Windows unit tests (shard 1/2) alongside the integration suite so both required
-  # Windows server checks finish together without adding another runner slot.
-  server-integration-windows:
-    name: server-integration (windows-latest)
+  server-unit-windows:
+    name: server-unit (windows-latest)
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false') }}
     runs-on: windows-latest
@@ -435,6 +433,21 @@ jobs:
       - name: Run server unit tests (shard 1/2)
         run: npm run test:unit --workspace=@getpaseo/server -- --shard=1/2
         env: *server_test_env
+
+  server-integration-windows:
+    name: server-integration (windows-latest)
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false') }}
+    runs-on: windows-latest
+    steps:
+      - *server_capacity
+      - *windows_defender_exclusions
+      - *server_checkout
+      - *server_node
+      - *server_fetch
+      - *server_install
+      - *server_agent_clis
+      - *server_build
 
       - name: Run server integration tests
         run: npm run test:integration --workspace=@getpaseo/server
@@ -961,6 +974,7 @@ jobs:
       - website-tests
       - server-tests-ubuntu
       - server-tests-windows
+      - server-unit-windows
       - server-integration-windows
       - server-tests-macos
       - desktop-tests-ubuntu

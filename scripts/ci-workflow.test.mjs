@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, matchesGlob } from "node:path";
 import { relative as relativePath } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
@@ -49,6 +49,7 @@ const gatedCiJobs = new Map([
   ["typecheck", { name: "typecheck", contract: "quality" }],
   ["website-tests", { name: "website-tests", contract: "website" }],
   ["server-tests-ubuntu", { name: "server-tests (ubuntu-latest)", contracts: ["server", "hub"] }],
+  ["server-unit-windows", { name: "server-unit (windows-latest)", contract: "server" }],
   ["server-tests-windows", { name: "server-tests (windows-latest)", contracts: ["server", "hub"] }],
   [
     "server-integration-windows",
@@ -271,8 +272,83 @@ test("server builds exclude test utilities at every domain depth", () => {
   assert.ok(!tsconfig.exclude.includes("src/server/test-utils/**"));
 });
 
+test("PR test groups cover transitive workspace dependencies", () => {
+  const filters = loadFilters(filtersPath);
+  const packages = new Map();
+  const byName = new Map();
+  for (const folder of readdirSync(new URL("packages/", repoRoot))) {
+    const path = new URL(`packages/${folder}/package.json`, repoRoot);
+    if (!existsSync(path)) continue;
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    packages.set(folder, manifest);
+    byName.set(manifest.name, folder);
+  }
+
+  // Start with the packages each job builds or tests. Check individual fixture paths separately.
+  const roots = {
+    server: ["server"],
+    desktop: ["desktop", "app", "react-native-enriched-markdown"],
+    app: ["app", "react-native-enriched-markdown"],
+    sdk: ["plugin", "client", "highlight", "protocol", "workflows"],
+    cli: ["cli"],
+    website: ["website"],
+    hub: ["server"],
+  };
+  const missing = [];
+  for (const [group, folders] of Object.entries(roots)) {
+    const pending = new Set(folders);
+    for (const folder of pending) {
+      const manifest = packages.get(folder);
+      assert.ok(manifest, `Unknown workspace ${folder} in ${group}`);
+      const pattern = `packages/${folder}/**`;
+      if (!filters[group].includes(pattern)) missing.push(`${group}: ${pattern}`);
+      for (const dependency of Object.keys({
+        ...manifest.dependencies,
+        ...manifest.devDependencies,
+      })) {
+        if (!dependency.startsWith("@getpaseo/")) continue;
+        assert.ok(byName.has(dependency), `Unknown dependency ${dependency} in ${folder}`);
+        pending.add(byName.get(dependency));
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
+test("shared files select their consumers without selecting unrelated suites", () => {
+  const filters = loadFilters(filtersPath);
+  const groups = ["app", "cli", "desktop", "hub", "sdk", "server", "website"];
+  function selected(path) {
+    return groups.filter((group) => filters[group].some((pattern) => matchesGlob(path, pattern)));
+  }
+  assert.deepEqual(selected("packages/app/index.ts"), ["app", "desktop"]);
+  assert.deepEqual(selected("packages/app/package.json"), ["app", "desktop", "server"]);
+  assert.deepEqual(selected("packages/app/assets/images/editor-apps/finder.png"), [
+    "app",
+    "desktop",
+    "website",
+  ]);
+  assert.deepEqual(selected("packages/cli/src/commands/agent/logs.ts"), ["cli", "desktop"]);
+  assert.deepEqual(selected("packages/cli/src/commands/hub/index.ts"), ["cli", "desktop", "hub"]);
+  assert.deepEqual(selected("packages/server/src/server/exports.ts"), [
+    "cli",
+    "desktop",
+    "hub",
+    "server",
+  ]);
+  assert.deepEqual(selected("packages/server/src/server/sync/test-utils/host.ts"), [
+    "app",
+    "cli",
+    "desktop",
+    "hub",
+    "sdk",
+    "server",
+  ]);
+});
+
 test("PR routing declares stable behavior ownership", () => {
   const filters = loadFilters(filtersPath);
+  assert.ok(filters.ci.some((pattern) => matchesGlob(".github/scripts/ci-gate.mjs", pattern)));
   assert.deepEqual(filters, {
     routing: [".github/ci-paths.yml"],
     workspace: [
@@ -286,7 +362,7 @@ test("PR routing declares stable behavior ownership", () => {
       "tsconfig.base.json",
       "vitest.config.ts",
     ],
-    ci: [".github/actions/**", ".github/workflows/ci.yml"],
+    ci: [".github/actions/**", ".github/scripts/**", ".github/workflows/ci.yml"],
     format: [
       ".agents/**/*.{cjs,css,html,js,json,jsonc,jsx,md,mjs,ts,tsx,yaml,yml}",
       ".github/**/*.{cjs,css,html,js,json,jsonc,jsx,md,mjs,ts,tsx,yaml,yml}",
@@ -294,21 +370,63 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/expo-two-way-audio/**",
     ],
     quality: ["**/*.{cjs,js,json,jsx,mjs,ts,tsx}", "packages/expo-two-way-audio/**"],
-    hub: ["packages/cli/src/commands/hub/**", "packages/server/src/server/hub/**"],
-    server: ["plugins/**", "packages/server/**", "packages/app/e2e/support/fixtures/recording.*"],
-    desktop: [
-      "packages/desktop/**",
-      "packages/app/src/desktop/**",
-      "packages/app/src/**/*.electron.{ts,tsx}",
-      "packages/server/src/server/browser-tools/**",
-      "packages/app/e2e/support/**",
-      "packages/app/*config.{cjs,js,ts}",
+    hub: [
+      "packages/cli/src/commands/hub/**",
+      "packages/cli/src/output/{index,render}.ts",
+      "packages/cli/src/utils/{client,command-options,daemon-target}.ts",
+      "packages/client/**",
+      "packages/highlight/**",
+      "packages/plugin/**",
+      "packages/protocol/**",
+      "packages/relay/**",
+      "packages/server/**",
+    ],
+    server: [
       "packages/app/package.json",
+      "packages/app/src/plugins/execution-approval/shipped-hashes.json",
+      "packages/app/src/usage/{copy,format,model,pinned,preferences,tone,types}.ts",
+      "packages/app/e2e/support/fixtures/recording.*",
+      "packages/cli/package.json",
+      "packages/cli/scripts/build.mjs",
+      "packages/cli/src/{cli,index}.ts",
+      "packages/client/**",
+      "packages/desktop/src/daemon/daemon-manager.ts",
+      "packages/highlight/**",
+      "packages/plugin/**",
+      "packages/protocol/**",
+      "packages/relay/**",
+      "packages/server/**",
+      "packages/website/public/schemas/paseo.config.v1.json",
+      "plugin-examples/**",
+      "plugins/**",
+    ],
+    desktop: [
+      "packages/app/**",
+      "packages/cli/**",
+      "packages/client/**",
+      "packages/desktop/**",
+      "packages/expo-two-way-audio/**",
+      "packages/highlight/**",
+      "packages/plugin/**",
+      "packages/protocol/**",
+      "packages/react-native-enriched-markdown/**",
+      "packages/relay/**",
+      "packages/server/**",
+      "plugins/**",
     ],
     app: [
       "packages/app/**",
+      "packages/client/**",
       "packages/expo-two-way-audio/**",
+      "packages/highlight/**",
+      "packages/plugin/**",
+      "packages/protocol/**",
       "packages/react-native-enriched-markdown/**",
+      "packages/relay/**",
+      "packages/server/src/server/sync/{index,handler,memory-collection,versioned-collection}.ts",
+      "packages/server/src/server/session/owned-subscriptions/{index,replies}.ts",
+      "packages/server/src/server/sync/test-utils/{directory,host,timeline}.ts",
+      "plugin-examples/sidebar-views/client/{nested,rows}.tsx",
     ],
     sdk: [
       "packages/plugin/**",
@@ -319,6 +437,13 @@ test("PR routing declares stable behavior ownership", () => {
       "packages/highlight/**",
       "packages/protocol/**",
       "packages/workflows/**",
+      "packages/relay/**",
+      "packages/server/src/server/sync/{index,handler,memory-collection,versioned-collection}.ts",
+      "packages/server/src/server/session/owned-subscriptions/{index,replies}.ts",
+      "packages/server/src/server/sync/test-utils/{directory,host,sqlite-timeline,timeline}.ts",
+      "packages/server/src/server/agent/agent-messages/store.ts",
+      "packages/server/src/server/session/agent-queue-source.ts",
+      "plugins/claude-usage-source/icon.svg",
     ],
     nix_hash: [
       "package-lock.json",
@@ -361,7 +486,16 @@ test("PR routing declares stable behavior ownership", () => {
       "assets/brand/**",
       "packages/app/assets/images/editor-apps/finder.png",
     ],
-    cli: ["packages/cli/**", "packages/server/**", "packages/plugin/**", "plugins/**"],
+    cli: [
+      "packages/cli/**",
+      "packages/client/**",
+      "packages/highlight/**",
+      "packages/plugin/**",
+      "packages/protocol/**",
+      "packages/relay/**",
+      "packages/server/**",
+      "plugins/**",
+    ],
     nix: [
       "nix/**",
       "flake.nix",
@@ -436,15 +570,8 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
 
   const routingSource = readFileSync(filtersPath, "utf8");
   assert.doesNotMatch(routingSource, /desktop_bridge|playwright_desktop|browser-\*|browser-\*\//);
-  assert.deepEqual(filters.desktop, [
-    "packages/desktop/**",
-    "packages/app/src/desktop/**",
-    "packages/app/src/**/*.electron.{ts,tsx}",
-    "packages/server/src/server/browser-tools/**",
-    "packages/app/e2e/support/**",
-    "packages/app/*config.{cjs,js,ts}",
-    "packages/app/package.json",
-  ]);
+  assert.ok(filters.desktop.includes("packages/desktop/**"));
+  assert.ok(filters.desktop.includes("packages/app/**"));
   assert.deepEqual(filters.browser, [
     "packages/server/src/server/agent/provider-snapshot-manager.ts",
     "packages/server/src/server/session/provider/provider-catalog-session.ts",
@@ -692,8 +819,8 @@ test("website tests run in their own website-gated job without blocking typechec
 test("eight Playwright shards share three-worker coverage", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const jobs = jobBlocks(source);
-  // FULCRA: 24 upstream jobs, and machine-data, nix, desktop-packages and ci-passed.
-  assert.equal(jobs.size, 28);
+  // FULCRA: 24 upstream jobs, server-unit-windows, machine-data, nix, desktop-packages and ci-passed.
+  assert.equal(jobs.size, 29);
   const webBundle = jobs.get("web-bundle")?.join("\n") ?? "";
   assert.match(webBundle, /^    needs: changes$/m);
   assert.match(
@@ -803,15 +930,23 @@ test("Windows units and integration run independently with complete routed cover
   const jobs = jobBlocks(source);
   const ubuntu = jobs.get("server-tests-ubuntu").join("\n");
   const windows = jobs.get("server-tests-windows").join("\n");
+  const unit = jobs.get("server-unit-windows").join("\n");
   const integration = jobs.get("server-integration-windows").join("\n");
   assert.match(ubuntu, /run: npm run test --workspace=@getpaseo\/server/);
   assert.match(windows, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=2\/2/);
   assert.doesNotMatch(windows, /run: npm run test(?: |:integration)/);
-  assert.match(integration, /run: npm run test:unit --workspace=@getpaseo\/server -- --shard=1\/2/);
-  assert.match(integration, /run: npm run test:integration --workspace=@getpaseo\/server/);
-  assert.doesNotMatch(integration, /server_plugin_tests|server_hub_contract/);
-  for (const job of [windows, integration]) {
-    assert.match(job, /^    needs: changes$/m, "both phases become eligible independently");
+  assert.deepEqual(unit.match(/run: .+/g), [
+    "run: npm run test:unit --workspace=@getpaseo/server -- --shard=1/2",
+  ]);
+  assert.deepEqual(integration.match(/run: .+/g), [
+    "run: npm run test:integration --workspace=@getpaseo/server",
+  ]);
+  for (const job of [unit, integration]) {
+    assert.doesNotMatch(job, /server_plugin_tests|server_hub_contract/);
+  }
+  for (const job of [windows, unit, integration]) {
+    assert.match(job, /^    needs: changes$/m);
+    assert.match(job, /- \*windows_defender_exclusions/);
     assert.match(job, /^    runs-on: windows-latest$/m);
     assert.doesNotMatch(job, /continue-on-error|maxWorkers|--exclude/);
     for (const step of [
@@ -862,6 +997,7 @@ test("Windows units and integration run independently with complete routed cover
   }
   const unitCondition = condition(windows);
   const integrationCondition = condition(integration);
+  assert.equal(condition(unit), integrationCondition);
   const unitStep =
     /      - name: Run server unit tests \(shard 2\/2\)\n        if: \$\{\{ (.+) \}\}/.exec(
       windows,
@@ -1716,7 +1852,8 @@ test("ci-passed needs every other CI job, the called packaging workflows include
   const serverJobs = [...gatedCiJobs]
     .filter(([, job]) => (job.contracts ?? [job.contract]).includes("server"))
     .map(([name]) => name);
-  assert.equal(serverJobs.length, 4);
+  assert.equal(serverJobs.length, 5);
+  assert.ok(serverJobs.includes("server-unit-windows"));
   const results = (changed = {}, changedOutputs = {}) =>
     Object.fromEntries(
       gate.needs.map((name) => {
