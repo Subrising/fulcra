@@ -348,10 +348,8 @@ adb exec-out screencap -p > screenshot.png
 
 ## Cloud build + submit (EAS)
 
-Stable tag pushes like `v0.1.0` trigger:
-
-- The EAS GitHub app on Expo servers, using `packages/app/.eas/workflows/release-mobile.yml` (iOS + Android production builds and distribution).
-- `.github/workflows/android-apk-release.yml` on GitHub Actions (APK asset on GitHub Release).
+For a stable release, start `packages/app/.eas/workflows/release-mobile.yml` manually in EAS at the release tag commit.
+The tag push starts no EAS workflow. Run `.github/workflows/android-apk-release.yml` separately for the GitHub Release APK.
 
 iOS distributes the same build to external TestFlight testers and App Store review; see [Mobile builds (EAS)](release.md#mobile-builds-eas) for the review paths. Android auto-submits to the Play Store via EAS-managed credentials.
 
