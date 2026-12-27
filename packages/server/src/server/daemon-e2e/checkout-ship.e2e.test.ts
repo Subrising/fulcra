@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, describe, expect, test } from "vitest";
+import { beforeEach, afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, existsSync, realpathSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
@@ -9,6 +9,7 @@ import {
   createTempGithubRepoName,
   type DaemonTestContext,
 } from "../test-utils/index.js";
+import { deleteTempGithubRepo } from "../test-utils/temp-github-repo.js";
 import {
   createWorktree as createWorktreePrimitive,
   type CreateWorktreeOptions,
@@ -94,17 +95,6 @@ function getGhToken(): string {
   return execSync("gh auth token", { stdio: "pipe" }).toString().trim();
 }
 
-function deleteRepoBestEffort(fullName: string | null): void {
-  if (!fullName) {
-    return;
-  }
-  try {
-    execSync(`gh repo delete ${fullName} --yes`, { stdio: "pipe" });
-  } catch {
-    // best-effort cleanup
-  }
-}
-
 describe("daemon checkout ship loop", () => {
   let ctx: DaemonTestContext;
 
@@ -120,7 +110,6 @@ describe("daemon checkout ship loop", () => {
     "runs the full checkout ship loop via checkout RPCs",
     async () => {
       const repoDir = tmpCwd("checkout-ship-");
-      let repoFullName: string | null = null;
       let agentId: string | null = null;
 
       try {
@@ -128,7 +117,8 @@ describe("daemon checkout ship loop", () => {
 
         const owner = getGhLogin();
         const repoName = createTempGithubRepoName("checkout-ship");
-        repoFullName = `${owner}/${repoName}`;
+        const repoFullName = `${owner}/${repoName}`;
+        onTestFinished(() => deleteTempGithubRepo(repoFullName));
         createPrivateRepo(repoName);
 
         const token = encodeURIComponent(getGhToken());
@@ -274,7 +264,6 @@ describe("daemon checkout ship loop", () => {
         if (agentId) {
           await ctx.client.deleteAgent(agentId).catch(() => undefined);
         }
-        deleteRepoBestEffort(repoFullName);
         rmSync(repoDir, { recursive: true, force: true });
       }
     },
