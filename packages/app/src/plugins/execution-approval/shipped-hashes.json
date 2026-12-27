@@ -5,7 +5,7 @@
       "esbuild": "0.25.12",
       "plugins": {
         "fulcra-inbox": "3c46765217645e964503465018989f5030d852921d66e5d5db0d2b42fc35e9a8",
-        "fulcra-leads": "398676f11ffb8c99992fc834866b2acce378523820d2383e3089e04c144ab30b"
+        "fulcra-leads": "7bc9488d14e10aa2e23c1af4d4c3b3464cbc269a57481eb2f70fc9a2f61459c8"
       }
     }
   ]

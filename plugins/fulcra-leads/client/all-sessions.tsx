@@ -1,24 +1,16 @@
 import { memo, useState, useMemo, useCallback } from "react";
 import { Pressable, Text, View } from "react-native";
-import { defineSettings } from "@getpaseo/plugin";
 import {
   useAgent,
   useAgents,
   useHosts,
-  useSettings,
   type AgentRef,
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { z } from "zod";
+import { useSessionFold } from "./session-fold.js";
 import { previewSize, sessions, sessionText } from "./sessions.js";
 
-const fold = defineSettings({
-  id: "all-sessions",
-  scope: "device",
-  version: 1,
-  schema: z.object({ open: z.boolean().default(true) }),
-});
 const button = {
   minHeight: 48,
   minWidth: 48,
@@ -81,27 +73,24 @@ const SessionRow = memo(function SessionRow({
 });
 
 export function AllSessions({ theme, navigation, active }: ViewProps) {
-  const settings = useSettings(fold);
+  const { open, toggle, loading } = useSessionFold();
   const hosts = useHosts();
   const groups = useAgents({
     ...sessions,
     hosts: hosts.filter((host) => host.status === "online").map((host) => host.serverId),
   });
   const [expanded, setExpanded] = useState<string[]>([]);
-  const [fallback, setFallback] = useState<boolean>();
   const items = new Map(groups.map((group) => [group.key, group.items]));
   const count = (key: string) => items.get(key)?.length ?? 0;
   const running = count("running"),
     background = count("background"),
     idle = count("idle");
-  const total = running + background + idle;
-  const open = fallback ?? (settings.status === "ready" ? settings.values.open : true);
-  const toggle = useCallback(async () => {
-    if (settings.status === "loading") return;
-    const saved =
-      settings.status !== "error" && (await settings.save({ open: !open }, settings.revision));
-    setFallback(saved ? undefined : !open);
-  }, [open, settings]);
+  const input = count("input");
+  const total = running + background + idle + input;
+  const needs = input === 1 ? "1 needs input" : input + " need input";
+  const summary =
+    running + " running · " + background + " working in background · " + idle + " idle";
+  const inputStyle = useMemo(() => ({ color: theme.colors.foreground }), [theme]);
   const state = useMemo(() => ({ expanded: open }), [open]);
   const label = useMemo(
     () => ({
@@ -116,7 +105,7 @@ export function AllSessions({ theme, navigation, active }: ViewProps) {
     setExpanded((ids) =>
       ids.includes(serverId) ? ids.filter((id) => id !== serverId) : [...ids, serverId],
     );
-  if (!total || settings.status === "loading") return null;
+  if (!total || loading) return null;
   return (
     <View testID="fulcra-all-sessions" style={list}>
       <Pressable
@@ -124,7 +113,7 @@ export function AllSessions({ theme, navigation, active }: ViewProps) {
         accessibilityState={state}
         aria-expanded={open}
         onPress={toggle}
-        disabled={settings.saving}
+        accessibilityLabel={`All sessions (${total}). ${input ? needs + " · " : ""}${summary}`}
         style={button}
       >
         <View style={heading}>
@@ -132,7 +121,9 @@ export function AllSessions({ theme, navigation, active }: ViewProps) {
           <Icon name={open ? "ChevronDown" : "ChevronRight"} size={14} color={label.color} />
         </View>
         <Text style={label}>
-          {running} running · {background} working in background · {idle} idle
+          {input > 0 ? <Text style={inputStyle}>{needs}</Text> : null}
+          {input > 0 ? " · " : ""}
+          {summary}
         </Text>
       </Pressable>
       {open &&

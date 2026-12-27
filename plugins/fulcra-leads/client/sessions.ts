@@ -39,6 +39,7 @@ export const sessions = {
     const priority = rank(chat);
     let count = chat.backgroundWork.count ? "background" : "idle";
     if (priority === 0) count = "running";
+    if ((chat.pendingPermissionCount ?? 0) > 0) count = "input";
     const keys = ["host:" + host, count];
     if (priority < 2) keys.push("priority:" + host);
     return keys;

@@ -1,4 +1,7 @@
-import { expect, it, vi } from "vitest";
+import { useState } from "react";
+import { onlineManager } from "@tanstack/react-query";
+import { createDeviceSettings } from "../../../packages/app/src/plugins/settings/device.js";
+import { afterEach, expect, it, vi } from "vitest";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
@@ -54,7 +57,7 @@ it("sorts by priority, name and key and keeps failed chats with idle chats", () 
   expect(rows.map((row) => sessions.groupBy(row)[1])).toEqual([
     "running",
     "running",
-    "idle",
+    "input",
     "background",
     "idle",
     "idle",
@@ -67,7 +70,11 @@ it("sorts by priority, name and key and keeps failed chats with idle chats", () 
   expect(previewSize(11)).toBe(11);
 });
 
-const settings = vi.hoisted(() => vi.fn<() => unknown>(() => ({ status: "invalid" })));
+const settings = vi.hoisted(() =>
+  vi.fn<(definition: import("@getpaseo/plugin").SettingsDefinition) => unknown>(() => ({
+    status: "invalid",
+  })),
+);
 const renders = vi.hoisted(() => vi.fn());
 vi.mock("react-native", () => ({
   Text: "text",
@@ -119,8 +126,9 @@ async function mountList() {
   });
   return {
     tree: tree!,
-    change: () => {
-      agents = agents.with(0, agent("0", "idle", 1));
+    header: () => tree.root.find((node) => node.props["aria-expanded"] !== undefined),
+    change: (pendingPermissionCount = 0) => {
+      agents = agents.with(0, { ...agent("0", "idle", 1), pendingPermissionCount });
       for (const fn of listeners) fn();
     },
   };
@@ -135,7 +143,7 @@ it("keeps folding locally when the device cannot save", async () => {
     await act(async () => {
       await header().props.onPress();
     });
-    expect(save).toHaveBeenCalledWith({ open: false }, "1");
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ open: false }), "1");
     expect(header().props["aria-expanded"]).toBe(false);
     await act(async () => {
       await header().props.onPress();
@@ -156,5 +164,183 @@ it("renders 100 rows on four hosts, then only the changed row", async () => {
     change();
   });
   expect(renders).toHaveBeenCalledTimes(1);
+  renders.mockClear();
+  await act(async () => change(2));
+  expect(renders).toHaveBeenCalledTimes(1);
+  const header = tree.root.find((node) => node.props["aria-expanded"] !== undefined);
+  expect(header.props.accessibilityLabel).toContain("1 needs input");
+  expect(header.props.accessibilityLabel).toContain(
+    "99 running · 0 working in background · 0 idle",
+  );
   await act(async () => tree.unmount());
+});
+
+const mounted: ReactTestRenderer[] = [];
+afterEach(async () => {
+  await act(async () => {
+    for (const tree of mounted.splice(0)) tree.unmount();
+  });
+  settings.mockReset();
+  onlineManager.setOnline(true);
+});
+
+// Separate hook state per tab, shared device storage. As in useSettings,
+// the promise returns a boolean and the next render carries the revision.
+function device() {
+  let raw: string | null = null;
+  let pause: Promise<void> | undefined;
+  let fail = false;
+  const store = createDeviceSettings({
+    getItem: async () => raw,
+    setItem: async (_, value) => {
+      raw = value;
+    },
+  });
+  const writes = vi.fn();
+  const reads = vi.fn();
+  settings.mockImplementation(function useDevice(definition) {
+    const local = store("fulcra-leads", definition);
+    const [data, setData] = useState<Awaited<ReturnType<typeof local.read>>>({
+      status: "ready",
+      values: { open: true },
+      revision: "missing",
+    });
+    const [saving, setSaving] = useState(false);
+    const [saveError, setError] = useState<string | null>(null);
+    return {
+      ...data,
+      saving,
+      saveError,
+      async save(values: { open: boolean }, revision: string) {
+        writes(values.open);
+        setSaving(true);
+        setError(null);
+        try {
+          await pause;
+          if (fail) throw new Error("Storage unavailable");
+          const result = await local.write({ values, revision });
+          if (result.status !== "saved") throw new Error(result.error);
+          setData({ ...result, status: "ready" });
+          return true;
+        } catch (error) {
+          setError(String((error as Error).message));
+          return false;
+        } finally {
+          setSaving(false);
+        }
+      },
+      async reload() {
+        reads();
+        setError(null);
+        setData(await local.read());
+      },
+    };
+  });
+  return {
+    writes,
+    reads,
+    open: () => JSON.parse(raw ?? "{}").values?.open,
+    pause: (p: Promise<void>) => {
+      pause = p;
+    },
+    fail: (value: boolean) => {
+      fail = value;
+    },
+  };
+}
+function createGate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
+  });
+  return { promise, resolve };
+}
+
+async function tab() {
+  const { tree, header, change } = await mountList();
+  mounted.push(tree);
+  return {
+    header,
+    change,
+    tap: () =>
+      act(async () => {
+        void header().props.onPress();
+      }),
+    open: () => header().props["aria-expanded"],
+  };
+}
+it("folds immediately during a paused save and saves the last fast tap", async () => {
+  const store = device();
+  const gate = createGate();
+  store.pause(gate.promise);
+  const a = await tab();
+  await a.tap();
+  expect(a.open()).toBe(false);
+  expect(a.header().props.disabled).toBeFalsy();
+  await a.tap();
+  await a.tap();
+  await a.tap();
+  expect(a.open()).toBe(true);
+  await act(async () => gate.resolve());
+  expect(store.writes.mock.calls).toEqual([[false], [true]]);
+  expect(store.open()).toBe(true);
+});
+it("queues only the last offline tap and retries a failed write on reconnect", async () => {
+  const store = device();
+  const a = await tab();
+  await act(async () => onlineManager.setOnline(false));
+  await a.tap();
+  await a.tap();
+  expect(store.writes).not.toHaveBeenCalled();
+  store.fail(true);
+  await act(async () => onlineManager.setOnline(true));
+  expect(store.writes).toHaveBeenCalledTimes(1);
+  store.fail(false);
+  await act(async () => onlineManager.setOnline(false));
+  await act(async () => onlineManager.setOnline(true));
+  expect(store.open()).toBe(true);
+  expect(store.writes).toHaveBeenCalledTimes(2);
+});
+it("reloads a stale tab once and saves its newest tap", async () => {
+  const store = device();
+  const a = await tab(),
+    b = await tab();
+  expect(store.writes).not.toHaveBeenCalled();
+  await a.tap();
+  expect(store.open()).toBe(false);
+  await b.tap();
+  expect(store.reads).toHaveBeenCalledTimes(1);
+  expect(store.writes).toHaveBeenCalledTimes(3);
+  await b.tap();
+  expect(store.open()).toBe(true);
+});
+it("counts a question once in the folded header", async () => {
+  device();
+  const a = await tab();
+  await act(async () => a.change(2));
+  await a.tap();
+  expect(a.header().props.accessibilityLabel).toContain("1 needs input");
+});
+
+it("does not replay an older paused tab over a newer tap after conflict", async () => {
+  const store = device();
+  const a = await tab(),
+    b = await tab();
+  const gate = createGate();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+  try {
+    store.pause(gate.promise);
+    await a.tap();
+    clock.mockReturnValue(200);
+    store.pause(Promise.resolve());
+    await b.tap();
+    await b.tap();
+    await act(async () => gate.resolve());
+    expect(store.reads).toHaveBeenCalledTimes(1);
+    expect(store.open()).toBe(true);
+    expect(a.open()).toBe(true);
+    expect(store.writes).toHaveBeenCalledTimes(3);
+  } finally {
+    clock.mockRestore();
+  }
 });
