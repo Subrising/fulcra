@@ -369,6 +369,7 @@ export class VoiceSession {
    */
   async handleSetVoiceMode(enabled: boolean, agentId?: string, requestId?: string): Promise<void> {
     const startedAt = Date.now();
+    let request: { agentId: string } | undefined;
     try {
       this.sessionLogger.info(
         { enabled, requestedAgentId: agentId ?? null, requestId: requestId ?? null },
@@ -380,7 +381,7 @@ export class VoiceSession {
           throw new VoiceFeatureUnavailableError(unavailable);
         }
 
-        const request = { agentId: this.parseVoiceTargetAgentId(agentId ?? "", "set_voice_mode") };
+        request = { agentId: this.parseVoiceTargetAgentId(agentId ?? "", "set_voice_mode") };
         this.voiceRequest = request;
         if (this.voiceModeAgentId && this.voiceModeAgentId !== request.agentId) {
           await this.disableVoiceModeForActiveAgent();
@@ -443,6 +444,11 @@ export class VoiceSession {
         this.sessionLogger.warn({ err, agentId }, "Voice shutdown failed");
       });
     } catch (error) {
+      if (request) {
+        await this.rollbackVoiceEnable(request).catch((err) => {
+          this.sessionLogger.warn({ err, agentId }, "Voice rollback failed");
+        });
+      }
       const errorMessage = error instanceof Error ? error.message : "Failed to set voice mode";
       const unavailable = this.getVoiceFeatureUnavailableResponseMetadata(error);
       this.sessionLogger.error(
@@ -508,31 +514,32 @@ export class VoiceSession {
     };
 
     this.registerVoiceBridgeForAgent(agentId);
-    try {
-      if (!(await this.host.cancelVoiceRestore(agentId, overrides))) {
-        if (this.closed || this.voiceRequest !== request) {
-          if (this.closed || this.voiceRequest?.agentId !== agentId)
-            this.unregisterVoiceBridgeForAgent(agentId);
-          return;
-        }
-        await this.host.reloadAgentSession(agentId, overrides, { requireVoiceSpeak: true });
+    if (!(await this.host.cancelVoiceRestore(agentId, overrides))) {
+      if (this.closed || this.voiceRequest !== request) {
+        if (this.closed || this.voiceRequest?.agentId !== agentId)
+          this.unregisterVoiceBridgeForAgent(agentId);
+        return;
       }
-    } catch (error) {
-      if (this.voiceRequest === request || this.voiceRequest?.agentId !== agentId) {
-        this.unregisterVoiceBridgeForAgent(agentId);
-      }
-      throw error;
+      await this.host.reloadAgentSession(agentId, overrides, { requireVoiceSpeak: true });
     }
 
-    // A later ON for this chat owns its bridge and settings, even while it is still loading.
-    if (this.closed || this.voiceRequest !== request) {
-      if (this.closed || this.voiceRequest?.agentId !== agentId) {
-        await this.restoreVoiceAgent(agentId, base);
-      }
+    if (this.closed || this.voiceRequest?.agentId !== agentId) {
+      await this.restoreVoiceAgent(agentId, base);
       return;
     }
+    // Keep the applied settings for rollback until the newer ON succeeds.
+    if (this.voiceRequest !== request && this.voiceModeAgentId === agentId) return;
     this.voiceModeAgentId = agentId;
     this.voiceModeBaseConfig = base;
+  }
+
+  private async rollbackVoiceEnable(request: { agentId: string }): Promise<void> {
+    const { agentId } = request;
+    if (this.voiceRequest === request) {
+      this.voiceRequest = null;
+      if (this.voiceModeAgentId === agentId) return this.disableVoiceModeForActiveAgent();
+    }
+    if (this.voiceRequest?.agentId !== agentId) this.unregisterVoiceBridgeForAgent(agentId);
   }
 
   private unregisterVoiceBridgeForAgent(agentId: string): void {

@@ -205,6 +205,57 @@ describe("VoiceSession streaming transcription", () => {
     },
   );
 
+  test.each(["before", "after"])(
+    "Late ON finishes %s a failed ON for the same chat",
+    async (order) => {
+      const { voiceSession, host } = createVoiceSession();
+      vi.spyOn(host, "loadAgent").mockResolvedValueOnce({
+        id: VOICE_AGENT_ID,
+        config: { systemPrompt: "First" },
+      } as unknown as ManagedAgent);
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const restore = vi.spyOn(host, "restoreVoiceConfig");
+      const reload = vi.spyOn(host, "reloadAgentSession").mockImplementationOnce(async (id) => {
+        started.resolve();
+        await release.promise;
+        return { id } as unknown as ManagedAgent;
+      });
+      const first = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "first");
+      await started.promise;
+      await voiceSession.handleSetVoiceMode(false);
+      reload.mockImplementationOnce(async () => {
+        if (order === "before") {
+          release.resolve();
+          await first;
+        }
+        throw new Error("No speak tool");
+      });
+      await expect(voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID)).rejects.toThrow(
+        "No speak tool",
+      );
+      if (order === "after") {
+        release.resolve();
+        await first;
+      }
+      expect(restore).toHaveBeenCalledExactlyOnceWith({
+        agentId: VOICE_AGENT_ID,
+        config: { systemPrompt: buildVoiceModeSystemPrompt("First", false), toolPolicy: undefined },
+      });
+    },
+  );
+
+  test("Failed ON without prior voice settings needs no restore", async () => {
+    const { voiceSession, host } = createVoiceSession();
+    const reload = vi
+      .spyOn(host, "reloadAgentSession")
+      .mockRejectedValueOnce(new Error("No speak tool"));
+    await expect(voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID)).rejects.toThrow(
+      "No speak tool",
+    );
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   test("OFF stops input and playback within one second while restore waits", async () => {
     const { voiceSession, detector, host, speak } = createVoiceSession({
       async synthesizeSpeech() {
