@@ -176,6 +176,10 @@ async function touchPidLockFile(pidPath: string): Promise<void> {
   await utimes(pidPath, now, now);
 }
 
+function mayBePartialLock(content: string | undefined, error: unknown): boolean {
+  return content === "" || (content?.startsWith("{") === true && error instanceof SyntaxError);
+}
+
 async function readPidLock(pidPath: string): Promise<PidLockInfo | null> {
   let lastError: unknown;
   let empty = false;
@@ -200,7 +204,7 @@ async function readPidLock(pidPath: string): Promise<PidLockInfo | null> {
     const delay = Math.min(PID_LOCK_READ_RETRY_DELAY_MS, remaining);
     await new Promise((resolve) => setTimeout(resolve, delay));
     if (attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) {
-      if (content === undefined) break;
+      if (!mayBePartialLock(content, lastError)) break;
       try {
         const { mtimeMs } = await stat(pidPath);
         if (Date.now() - mtimeMs >= PID_LOCK_REWRITE_WINDOW_MS) break;

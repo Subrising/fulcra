@@ -317,6 +317,20 @@ describe("pid-lock ownership", () => {
     }
   });
 
+  test.each(["garbage", "{}"])("rejects a fresh invalid lock %s within 3 seconds", async (text) => {
+    const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-invalid-"));
+    try {
+      await writeFile(join(paseoHome, "paseo.pid"), text);
+      const start = performance.now();
+      await expect(getPidLockInfo(paseoHome)).rejects.toMatchObject({
+        code: "DAEMON_STATE_READ_FAILED",
+      });
+      expect(performance.now() - start).toBeLessThan(3_000);
+    } finally {
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
   // Supervisors before this version empty the file and then write it. A slow disk makes that gap long.
   test.each([
     ["empty", () => ""],
