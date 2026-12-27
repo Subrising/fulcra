@@ -38,6 +38,7 @@ vi.mock("react-native", () => ({
     testID,
     children,
     accessibilityLabel,
+    accessibilityRole,
     onPress,
     disabled,
     "aria-expanded": expanded,
@@ -45,6 +46,7 @@ vi.mock("react-native", () => ({
     testID?: string;
     children: React.ReactNode;
     accessibilityLabel?: string;
+    accessibilityRole: "link" | "button";
     onPress: () => void;
     disabled?: boolean;
     "aria-expanded"?: boolean;
@@ -53,6 +55,7 @@ vi.mock("react-native", () => ({
     return (
       <button
         type="button"
+        role={accessibilityRole}
         aria-label={accessibilityLabel}
         aria-expanded={expanded}
         disabled={!!disabled}
@@ -103,6 +106,7 @@ async function mountList() {
   const header = () => tree.container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
   return {
     header,
+    links: () => tree.getAllByRole("link"),
     tap: async () => {
       await act(async () => {
         fireEvent.click(header());
@@ -129,8 +133,10 @@ it("keeps folding locally when the device cannot save", async () => {
 
 it("renders 100 rows on four hosts, then only the changed row", async () => {
   renders.mockClear();
-  const { header, change } = await mountList();
+  const { header, change, links } = await mountList();
   expect(renders).toHaveBeenCalledTimes(100);
+  expect(links()).toHaveLength(100);
+  expect(links()[0].getAttribute("aria-label")).toBe("0, Working, All sessions");
   renders.mockClear();
   await act(async () => {
     change();

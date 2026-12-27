@@ -15,6 +15,31 @@ async function saved(page: Page, open: boolean, previous?: string | null) {
   );
 }
 
+test.describe("new device", () => {
+  test.use({ e2eFoldSessions: false });
+  test("All sessions starts open without a saved setting", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const seed = await seedMockAgentWorkspace({
+      repoPrefix: "fresh-sessions-",
+      title: "First chat",
+    });
+    try {
+      await openAgentRoute(page, seed);
+      const list = page.getByTestId("fulcra-all-sessions");
+      await expect(list.getByRole("button", { name: /All sessions/ })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      expect(await page.evaluate((k) => localStorage.getItem(k), key)).toBeNull();
+      await expect(
+        list.getByRole("link", { name: "First chat, Idle, All sessions", exact: true }),
+      ).toBeVisible();
+    } finally {
+      await seed.cleanup();
+    }
+  });
+});
+
 test("three chats in one workspace keep their own states and selection", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const seed = await seedMockAgentWorkspace({ repoPrefix: "sessions-", title: "Resting" });
@@ -38,15 +63,18 @@ test("three chats in one workspace keep their own states and selection", async (
     });
     await openAgentRoute(page, seed);
     const list = page.getByTestId("fulcra-all-sessions");
-    const rows = list.getByTestId("fulcra-session");
+    const rows = list.getByRole("link");
     const toggle = list.getByRole("button", { name: /All sessions \(3\)/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
     await expect(rows).toHaveCount(3);
     for (const [title, state] of [
       ["Writing", "Working"],
       ["Resting", "Idle"],
       ["Review", "Needs input"],
     ]) {
-      await expect(rows.filter({ hasText: title }).getByText(state, { exact: true })).toBeVisible();
+      const row = list.getByRole("link", { name: `${title}, ${state}, All sessions`, exact: true });
+      await expect(row.getByText(state, { exact: true })).toBeVisible();
     }
     await toggle.click();
     await expect(rows).toHaveCount(0);
@@ -92,7 +120,7 @@ test("three chats in one workspace keep their own states and selection", async (
     }
     await saved(page, true, beforeOffline);
     await reloadPreservingHostRegistry(page);
-    await rows.filter({ hasText: "Writing" }).click();
+    await list.getByRole("link", { name: "Writing, Working, All sessions", exact: true }).click();
     await expect(page.getByTestId(`workspace-tab-agent_${working.id}`)).toHaveAttribute(
       "aria-selected",
       "true",

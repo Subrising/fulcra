@@ -59,7 +59,8 @@ const SessionRow = memo(function SessionRow({
   return (
     <Pressable
       testID="fulcra-session"
-      accessibilityRole="button"
+      accessibilityRole="link"
+      accessibilityLabel={`${chat.title}, ${chat.state}, All sessions`}
       accessibilityState={styles.state}
       onPress={onPress}
       style={styles.row}
