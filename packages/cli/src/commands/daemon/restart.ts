@@ -139,8 +139,13 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
   }
   throw {
     code: "RESTART_NOT_CONFIRMED",
-    message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${String(lastError)}`,
+    message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${describeObservation(lastError)}`,
   };
+}
+
+function describeObservation(value: unknown): string {
+  const message = (value as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : String(value);
 }
 
 function guardOwnSession(

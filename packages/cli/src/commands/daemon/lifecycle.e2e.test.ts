@@ -295,6 +295,7 @@ describe.concurrent("daemon lifecycle", () => {
       const restart = await f.run(["--json", "restart", "--home", b, "--timeout", "30"]);
       expect(restart.code).toBe(1);
       expect(restart.stderr).toContain("RESTART_NOT_CONFIRMED");
+      expect(restart.stderr).not.toContain("[object Object]");
       await f.ok(["daemon", "stop", "--home", b]);
       expect((await f.liveStatus(a)).workerPid).toBe(before.workerPid);
     } finally {
