@@ -4,7 +4,9 @@ import {
   type AgentRef,
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
-import { useMemo, useCallback, useState, type ComponentProps } from "react";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { changeDraft, type WorkDraft } from "./work-drafts.js";
+import { useMemo, useCallback, type ComponentProps } from "react";
 import { KeyboardAvoidingView, Pressable, Text, TextInput, View } from "react-native";
 import { createWorkSender } from "./send-work.js";
 
@@ -19,7 +21,7 @@ const box = { paddingHorizontal: 12 };
 const actions = { ...horizontal, justifyContent: "flex-end", gap: 12 } as const;
 interface Props {
   target: AgentRef;
-  title: string;
+  draft?: WorkDraft;
   view: PluginSidebarViewProps;
 }
 
@@ -27,17 +29,22 @@ export function WorkRow({
   target,
   accessibilityLabel: title,
   view,
+  draft,
   ...button
-}: Omit<Props, "title"> & ComponentProps<typeof Pressable> & { accessibilityLabel: string }) {
-  const [open, setOpen] = useState(false);
-  const show = useCallback(() => setOpen(true), []);
-  const close = useCallback(() => setOpen(false), []);
-  const plus = useMemo(
-    () => ({ color: view.theme.colors.foreground, fontSize: 22 }),
-    [view.theme.colors.foreground],
-  );
+}: Props & ComponentProps<typeof Pressable> & { accessibilityLabel: string }) {
+  const show = useCallback(() => {
+    if (!draft)
+      changeDraft(target.key, {
+        target,
+        title,
+        text: "",
+        state: "idle",
+        submit: createWorkSender(),
+      });
+  }, [draft, target, title]);
+  const close = useCallback(() => changeDraft(target.key, null), [target.key]);
   const online = useHosts().some(
-    (host) => host.serverId === target.hostId && host.status === "online",
+    (host) => !button.disabled && host.serverId === target.hostId && host.status === "online",
   );
   return (
     <>
@@ -50,26 +57,32 @@ export function WorkRow({
             style={action}
             onPress={show}
           >
-            <Text style={plus}>+</Text>
+            <Icon name="Plus" size={18} color={view.theme.colors.foreground} />
           </Pressable>
         )}
       </View>
-      {open && <WorkBox target={target} title={title} view={view} online={online} close={close} />}
+      {draft && <WorkBox draft={draft} view={view} online={online} close={close} />}
     </>
   );
 }
 
 function WorkBox({
-  target,
-  title,
+  draft,
   view,
   online,
   close,
-}: Props & { online: boolean; close(): void }) {
+}: {
+  draft: WorkDraft;
+  view: PluginSidebarViewProps;
+  online: boolean;
+  close(): void;
+}) {
   const paseo = usePaseo();
-  const [submit] = useState(createWorkSender);
-  const [text, setText] = useState("");
-  const [state, setState] = useState<"idle" | "sending" | "failed">("idle");
+  const { target, title, state, text, submit } = draft;
+  const setText = useCallback(
+    (value: string) => changeDraft(target.key, { ...draft, text: value }),
+    [draft, target.key],
+  );
   const busy = state === "sending";
   const disabled = busy || !online || !text.trim();
   const colors = view.theme.colors;
@@ -90,16 +103,16 @@ function WorkBox({
   );
   const send = useCallback(async () => {
     if (disabled) return;
-    setState("sending");
+    changeDraft(target.key, { ...draft, state: "sending" });
     try {
       if (!(await submit(paseo, target, text, online))) return;
     } catch {
-      setState("failed");
+      changeDraft(target.key, { ...draft, state: "failed" });
       return;
     }
     close();
     view.navigation.openAgent(target);
-  }, [disabled, submit, paseo, target, text, online, close, view.navigation]);
+  }, [draft, disabled, submit, paseo, target, text, online, close, view.navigation]);
   return (
     <KeyboardAvoidingView behavior="padding" style={box}>
       <TextInput
