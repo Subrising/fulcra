@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
-import { resolveOpenNewWorkspaceRoute } from "./sidebar-nav-rows";
+import { catalogState, reservedHeight, startupRows } from "@/sidebar-nav/startup";
+import { resolveOpenNewWorkspaceRoute, sidebarNavHeight } from "./sidebar-nav-rows";
 
 const SERVER_ID = "srv-nav";
 
@@ -120,5 +121,49 @@ describe("resolveOpenNewWorkspaceRoute", () => {
     expect(resolveOpenNewWorkspaceRoute(useSessionStore.getState(), SERVER_ID, "ws-1")).toBe(
       `/new?serverId=${SERVER_ID}`,
     );
+  });
+});
+
+describe("sidebar space before the catalog arrives", () => {
+  const rows = (fulcraStart: "for-you" | "home", hidden: string[] = []) =>
+    startupRows({
+      fulcraStart,
+      sidebarNavItems: hidden.map((id) => ({ key: `plugin:fulcra-inbox:${id}`, visible: false })),
+    });
+
+  it("counts only the selected, visible rows on a new device", () => {
+    expect(rows("for-you")).toEqual([
+      "plugin:fulcra-inbox:for-you",
+      "plugin:fulcra-inbox:command-centre",
+    ]);
+    expect(rows("home", ["for-you"])).toHaveLength(3);
+    expect(rows("home", ["inbox", "command-centre"])).toEqual(["plugin:fulcra-inbox:home"]);
+    expect(rows("for-you", ["for-you", "command-centre"])).toEqual([]);
+    expect(sidebarNavHeight(0, 48, true, false)).toBe(0);
+    expect(sidebarNavHeight(2, 28, false, false)).toBe(64);
+    expect(sidebarNavHeight(3, 48, false, false)).toBe(154);
+    expect(sidebarNavHeight(2, 48, true, false, true)).toBe(148);
+    expect(sidebarNavHeight(2, 48, true, true, true)).toBe(54);
+    expect(sidebarNavHeight(2, 48, true, false, false)).toBe(136);
+    expect(sidebarNavHeight(2, 48, true, true, false)).toBe(48);
+  });
+
+  it("uses a matching measurement including zero only while waiting", () => {
+    const saved = { key: "wide", height: 72 };
+    expect(reservedHeight(true, "wide", 64)).toBe(64);
+    expect(reservedHeight(true, "wide", 64, saved)).toBe(72);
+    expect(reservedHeight(true, "wide", 64, { ...saved, height: 0 })).toBe(0);
+    expect(reservedHeight(true, "changed", 34, saved)).toBe(34);
+    expect(reservedHeight(true, "wide", 0, saved)).toBe(72);
+    expect(reservedHeight(false, "wide", 64, saved)).toBe(0);
+  });
+
+  it("waits for the first connection and releases on absence, failure or disconnect", () => {
+    expect(catalogState("connecting", true, "loading")).toBe("loading");
+    expect(catalogState("online", false, "loading")).toBe("loading");
+    expect(catalogState("online", false, "ready")).toBe("ready");
+    expect(catalogState("online", false, "error")).toBe("error");
+    expect(catalogState("offline", false, "loading")).toBe("offline");
+    expect(catalogState("connecting", false, "loading")).toBe("offline");
   });
 });

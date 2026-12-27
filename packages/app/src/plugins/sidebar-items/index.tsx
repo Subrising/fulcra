@@ -18,7 +18,6 @@ import {
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
-import { useSettings } from "@/hooks/use-settings";
 import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
@@ -98,13 +97,6 @@ function PluginSidebarItemHost({
     group.kind === "footer"
       ? group.target
       : selectPluginSidebarTarget(group, hostIdFromPathname(pathname));
-  const start = useSettings((settings) => settings.fulcraStart);
-  if (
-    target.plugin.id === "fulcra-inbox" &&
-    target.item.id !== "command-centre" &&
-    (target.item.id === "for-you") !== (start === "for-you")
-  )
-    return null;
   return (
     <PluginSidebarItemTargetHost
       key={`${target.plugin.serverId}:${target.item.id}`}

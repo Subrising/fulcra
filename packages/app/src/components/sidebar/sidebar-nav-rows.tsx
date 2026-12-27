@@ -1,10 +1,33 @@
 import { router } from "expo-router";
-import { useCallback, useMemo, useRef } from "react";
-import { View, type StyleProp, type ViewStyle } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
+import { isWeb } from "@/constants/platform";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
 import { selectHostFeature } from "@/runtime/host-features";
-import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
+import { useAppSettings } from "@/hooks/use-settings";
+import { pluginRegistry } from "@/plugins/registry";
+import {
+  useHosts,
+  useHostRegistryLoaded,
+  useHostRuntimeConnectionStatuses,
+  useHostsOnFirstConnection,
+} from "@/runtime/host-runtime";
+import type { PluginSidebarNavItem, SidebarLayout } from "@/sidebar-nav";
+import { catalogState, reservedHeight, startupRows } from "@/sidebar-nav/startup";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
+import { SPACING } from "@/styles/theme";
+import { controlSizingForLayout, resolveLayoutValue, type LayoutValue } from "../ui/control-sizing";
+import {
+  sectionBodyLead,
+  sectionBodyTail,
+  sectionHeaderHitSlop,
+  sidebarItemHeight,
+  SIDEBAR_FOLDED_SECTION_TAIL,
+  SIDEBAR_ITEM_GAP,
+  SIDEBAR_SECTION_HEADER_HEIGHT,
+  SIDEBAR_SECTION_RULE,
+} from "./sidebar-metrics";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
@@ -19,34 +42,134 @@ interface SidebarNavRowsProps extends SidebarNavRowProps {
   style?: StyleProp<ViewStyle>;
 }
 
-/** The top-level plugin items the user keeps visible, in display order. */
-export function useVisibleSidebarNavItems() {
-  const { arrangement } = useSidebarArrangement("wide");
-  return useMemo(() => shownSidebarItems(arrangement.header), [arrangement]);
+export function sidebarNavHeight(
+  count: number,
+  row: number,
+  compact: boolean,
+  collapsed: boolean,
+  web = isWeb,
+) {
+  if (!count) return 0;
+  if (!compact) return count * row + (count - 1) * SIDEBAR_ITEM_GAP + SPACING[1.5];
+
+  // A touch target can exceed the section spacing. Padding cannot be negative.
+  const size = (value: LayoutValue) =>
+    Math.max(0, resolveLayoutValue(value, { compactLayout: true }));
+  const reach = sectionHeaderHitSlop("touch");
+  const header =
+    size(SIDEBAR_SECTION_HEADER_HEIGHT) + size(SIDEBAR_SECTION_RULE) + (web ? reach.top : 0);
+  // SidebarSectionHeader's folded tail replaces the web bottom margin.
+  if (collapsed) return header + size(SIDEBAR_FOLDED_SECTION_TAIL);
+  return (
+    header +
+    (web ? reach.bottom : 0) +
+    size(sectionBodyLead("headerRow")) +
+    count * (row + SIDEBAR_ITEM_GAP) +
+    size(sectionBodyTail("headerRow"))
+  );
 }
 
-/**
- * Top-level sidebar plugin navigation, ordered and filtered by the user's
- * `sidebarNavItems` preference. Renders nothing — not even the group wrapper —
- * when no plugin items are visible.
- */
-export function SidebarNavRows({ style, onBeforeNavigate }: SidebarNavRowsProps) {
-  const visibleItems = useVisibleSidebarNavItems();
+/** Keep the first connection in scope, but never wait for an offline host's retries. */
+function useCatalogState() {
+  const hosts = useHosts();
+  const loaded = useHostRegistryLoaded();
+  const ids = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
+  const connections = useHostRuntimeConnectionStatuses(ids);
+  const first = useHostsOnFirstConnection(ids);
+  const read = () => {
+    if (!loaded) return "loading";
+    const states = ids.map((id) =>
+      catalogState(
+        connections.get(id) ?? "connecting",
+        first.has(id),
+        pluginRegistry.getCatalogStatus(id),
+      ),
+    );
+    if (states.includes("loading")) return "loading";
+    // A failed connection tells us nothing about the next start.
+    return states.length && states.every((state) => state === "ready") ? "ready" : "unavailable";
+  };
+  const state = useSyncExternalStore(pluginRegistry.subscribe, read, read);
+  return { state, ids };
+}
+
+export function useSidebarNavBlock(
+  layout: SidebarLayout,
+  items: readonly PluginSidebarNavItem[],
+  enabled = true,
+) {
+  const { settings, updateSettings, isLoading } = useAppSettings();
+  const { state, ids } = useCatalogState();
+  const compact = layout === "compact";
+  const collapsed = useSidebarCollapsedSectionsStore((store) => compact && store.collapsedPlugins);
+  const expected = useMemo(() => startupRows(settings), [settings]);
+  const visible = useMemo(
+    () =>
+      items.filter((item) => item.group.pluginId !== "fulcra-inbox" || expected.includes(item.key)),
+    [expected, items],
+  );
+  const row = sidebarItemHeight("headerRow", controlSizingForLayout(compact));
+  const estimate = sidebarNavHeight(expected.length, row, compact, collapsed);
+  const key = JSON.stringify([
+    ids,
+    expected,
+    settings.sidebarNavItems,
+    row,
+    collapsed,
+    settings.uiBaseFontSize,
+  ]);
+  const saved = settings.sidebarNavHeights[layout];
+  const minHeight = reservedHeight(state === "loading", key, estimate, saved);
+
+  // Measure the natural group, never the minimum on its parent.
+  const [height, setHeight] = useState(0);
+  const onLayout = useCallback((event: LayoutChangeEvent) => {
+    setHeight(event.nativeEvent.layout.height);
+  }, []);
+  const actual = visible.length ? height : 0;
+  useEffect(() => {
+    if (!enabled || isLoading || state !== "ready" || (visible.length && !actual)) return;
+    if (saved?.key === key && saved.height === actual) return;
+    void updateSettings((current) => ({
+      sidebarNavHeights: { ...current.sidebarNavHeights, [layout]: { key, height: actual } },
+    }));
+  }, [actual, enabled, isLoading, key, layout, saved, state, updateSettings, visible.length]);
+
+  return useMemo(
+    () => ({
+      visible,
+      style: { minHeight },
+      onLayout,
+      present: visible.length > 0 || minHeight > 0,
+    }),
+    [visible, minHeight, onLayout],
+  );
+}
+
+type NavBlock = ReturnType<typeof useSidebarNavBlock>;
+
+export function SidebarNavRows({
+  block,
+  style,
+  onBeforeNavigate,
+}: SidebarNavRowsProps & { block: NavBlock }) {
   const groupRef = useRef<View | null>(null);
-
-  if (visibleItems.length === 0) return null;
-
+  if (!block.present) return null;
   return (
-    <View ref={groupRef} collapsable={false} style={style}>
-      {visibleItems.map((item) => (
-        <PluginSidebarItem
-          key={item.key}
-          group={item.group}
-          section="header"
-          fallbackAnchorRef={groupRef}
-          onBeforeNavigate={onBeforeNavigate}
-        />
-      ))}
+    <View style={block.style}>
+      {block.visible.length ? (
+        <View ref={groupRef} collapsable={false} style={style} onLayout={block.onLayout}>
+          {block.visible.map((item) => (
+            <PluginSidebarItem
+              key={item.key}
+              group={item.group}
+              section="header"
+              fallbackAnchorRef={groupRef}
+              onBeforeNavigate={onBeforeNavigate}
+            />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }
