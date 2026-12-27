@@ -1757,8 +1757,8 @@ export class Session {
             if (reloadOptions?.requireVoiceSpeak) await this.assertReloadEndsNoWork(agentId);
             return this.agentManager.reloadAgentSession(agentId, overrides, reloadOptions);
           },
-          rewriteClosedAgentConfig: (rewrite) =>
-            this.agentManager.rewriteClosedAgentConfig(rewrite),
+          cancelVoiceRestore: (id, config) => this.agentManager.cancelVoiceRestore(id, config),
+          restoreVoiceConfig: (restore) => this.agentManager.restoreVoiceConfig(restore),
           sendSpokenInput: async (agentId, text) => {
             await this.handleSendAgentMessage(
               agentId,

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
@@ -102,6 +103,7 @@ import {
   type ProviderOptionsPatch,
 } from "./option-controls.js";
 import { answerFromToolPolicy, inheritToolPolicy, preapprovedMcpTools } from "./tool-policy.js";
+import { listWorkEndedByReload, reloadEndsItem } from "./reload-work.js";
 import { startAgentRun } from "./agent-prompt.js";
 import {
   appendUniquePreviousSession,
@@ -1539,6 +1541,8 @@ export class AgentManager {
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private mcpBaseUrl: string | null;
   private readonly mcpTokenRegistry: AgentMcpTokenRegistry;
+  private readonly voiceSessions = new WeakSet<AgentSession>();
+  private readonly voiceRestores = new Map<string, "waiting" | "failed">();
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
   private paseoToolsEnabled = true;
@@ -2621,7 +2625,10 @@ export class AgentManager {
   }
 
   private publishBackgroundWork(agentId: string, items: AgentBackgroundWorkItem[] | null): void {
-    if (items) this.dispatch({ type: "background_work", agentId, items });
+    if (items) {
+      this.dispatch({ type: "background_work", agentId, items });
+    }
+    this.checkVoiceRestore(agentId);
   }
 
   private clearProviderBackgroundWork(agentId: string): void {
@@ -2713,7 +2720,7 @@ export class AgentManager {
             `Agent ${resolvedAgentId} references unavailable provider '${record.provider}'`,
           );
         }
-        return this.createAgentInternal(
+        const created = await this.createAgentInternal(
           config,
           resolvedAgentId,
           {
@@ -2728,6 +2735,8 @@ export class AgentManager {
           // The stored agent's history is still its own; registration keeps it.
           { history: "keep", publishWhenReady: purpose === "history" },
         );
+        this.resumeVoiceRestore(record);
+        return created;
       }),
     );
   }
@@ -2974,7 +2983,9 @@ export class AgentManager {
       publishWhenReady: requestedPurpose === "history",
     });
     this.syncAgentMcpTokenAfterLaunch(resolvedAgentId, providerLaunchConfig);
-    return await this.settleStoredRewind(registered);
+    const result = await this.settleStoredRewind(registered);
+    if (record) this.resumeVoiceRestore(record);
+    return result;
   }
 
   importProviderSession(input: {
@@ -3097,7 +3108,14 @@ export class AgentManager {
     return this.trackAgentRegistrationOperation(
       this.runLifecycleMutation(agentId, async () => {
         await this.reconcilePendingProviderSwitchUnlocked(agentId);
-        return (await this.reloadSession(agentId, overrides, options)).agent;
+        const { agent } = await this.reloadSession(agentId, overrides, options);
+        if (options?.requireVoiceSpeak && agent.session) {
+          this.voiceSessions.add(agent.session);
+          if ((await this.registry?.get(agentId))?.voiceRestorePending) {
+            await this.clearVoiceRestore(agentId);
+          }
+        }
+        return agent;
       }),
     );
   }
@@ -3701,7 +3719,7 @@ export class AgentManager {
   private reloadSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
-    options?: { rehydrateFromDisk?: boolean; requireVoiceSpeak?: boolean },
+    options?: { rehydrateFromDisk?: boolean; requireVoiceSpeak?: boolean; voiceRestore?: boolean },
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     return this.launchAgent(agentId, () => this.reopenAgentSession(agentId, overrides, options));
   }
@@ -3726,13 +3744,20 @@ export class AgentManager {
     }
   }
 
+  private shouldDeferVoiceRestore(agentId: string, options?: { voiceRestore?: boolean }): boolean {
+    return options?.voiceRestore === true && this.voiceRestoreBusy(agentId);
+  }
+
   private async reopenAgentSession(
     agentId: string,
     overrides?: Partial<AgentSessionConfig>,
-    options?: { rehydrateFromDisk?: boolean; requireVoiceSpeak?: boolean },
+    options?: { rehydrateFromDisk?: boolean; requireVoiceSpeak?: boolean; voiceRestore?: boolean },
   ): Promise<{ agent: ManagedAgent; rewind: RewindSettlement }> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
+    if (this.shouldDeferVoiceRestore(agentId, options)) {
+      return { agent: existing, rewind: "none" };
+    }
     if (this.hasInFlightRun(agentId)) {
       await this.cancelAgentRunBefore(agentId, "reload");
       existing = this.requireSessionAgent(agentId);
@@ -3787,6 +3812,10 @@ export class AgentManager {
     let closedExisting: ManagedAgentClosed | undefined;
     let handedToRegistration = false;
     try {
+      // A turn or shell can start while the launch context is being prepared.
+      if (this.shouldDeferVoiceRestore(agentId, options)) {
+        return { agent: existing, rewind: "none" };
+      }
       // A persisted thread can have only one writer, even when its turn is idle.
       await this.closeReloadedSession(existing.session, agentId);
       await this.drainSessionEvents(agentId);
@@ -5251,6 +5280,7 @@ export class AgentManager {
       // Same publication archiveSnapshot makes, so a stored-only agent reappears for every client.
       this.dispatchStoredAgentState(nextRecord);
     }
+    if (this.voiceRestores.get(agentId) !== "failed") this.resumeVoiceRestore(nextRecord);
     return true;
   }
 
@@ -5270,31 +5300,108 @@ export class AgentManager {
     await this.unarchiveSnapshot(matched.id);
   }
 
-  /**
-   * Replaces the prompt and tool policy kept for a closed agent, so its next open starts from them.
-   * A reload that fails after closing the old session leaves the agent closed with the config it had
-   * before the reload. A live agent is left alone: its config is the one its session runs with.
-   */
-  async rewriteClosedAgentConfig(options: {
+  private voiceRestoreBusy(id: string): boolean {
+    const agent = this.agents.get(id);
+    return (
+      this.hasInFlightRun(id) ||
+      Boolean(agent?.activeTurnId || agent?.pendingTurnClaim) ||
+      this.hasPendingWakeup(id) ||
+      this.backgroundWork.list(id).some(reloadEndsItem) ||
+      this.runningProviderSubagents.has(id)
+    );
+  }
+
+  private resumeVoiceRestore(record: StoredAgentRecord): void {
+    if (!record.voiceRestorePending || record.archivedAt) return;
+    this.voiceRestores.set(record.id, "waiting");
+    this.checkVoiceRestore(record.id);
+  }
+
+  // Only a new busy-to-idle transition or a new session retries a failed restore.
+  private checkVoiceRestore(id: string): void {
+    const state = this.voiceRestores.get(id);
+    if (!state) return;
+    if (this.voiceRestoreBusy(id)) {
+      this.voiceRestores.set(id, "waiting");
+    } else if (state === "waiting") {
+      this.voiceRestores.delete(id);
+      this.trackBackgroundTask(this.runLifecycleMutation(id, () => this.tryVoiceRestore(id)));
+    }
+  }
+
+  private async clearVoiceRestore(id: string): Promise<void> {
+    await this.requireRegistry().setVoiceRestore(id, undefined);
+    this.voiceRestores.delete(id);
+  }
+
+  async cancelVoiceRestore(id: string, config: Partial<AgentSessionConfig>): Promise<boolean> {
+    return this.runLifecycleMutation(id, async () => {
+      const agent = this.agents.get(id);
+      // Only this provider session passed the speak check. A resumed session needs its own check.
+      if (
+        !agent ||
+        !this.voiceSessions.has(agent.session) ||
+        agent.config.systemPrompt !== config.systemPrompt ||
+        !isDeepStrictEqual(agent.config.toolPolicy, config.toolPolicy) ||
+        !(await this.registry?.get(id))?.voiceRestorePending
+      )
+        return false;
+      await this.clearVoiceRestore(id);
+      return true;
+    });
+  }
+
+  async restoreVoiceConfig(options: {
     agentId: string;
     config: Pick<AgentSessionConfig, "systemPrompt" | "toolPolicy">;
   }): Promise<void> {
     const { agentId, config } = options;
     await this.runLifecycleMutation(agentId, async () => {
-      if (this.agents.has(agentId)) return;
-      const registry = this.requireRegistry();
-      const record = await registry.get(agentId);
-      if (!record) return;
-      const { systemPrompt: _systemPrompt, toolPolicy: _toolPolicy, ...rest } = record.config ?? {};
-      await registry.upsert({
-        ...record,
-        config: {
-          ...rest,
-          ...(config.systemPrompt ? { systemPrompt: config.systemPrompt } : {}),
-          ...(config.toolPolicy ? { toolPolicy: structuredClone(config.toolPolicy) } : {}),
-        },
+      await this.requireRegistry().setVoiceRestore(agentId, {
+        systemPrompt: config.systemPrompt ?? null,
+        toolPolicy: config.toolPolicy ?? null,
       });
+      this.voiceRestores.set(agentId, "waiting");
+      this.checkVoiceRestore(agentId);
     });
+  }
+
+  private async tryVoiceRestore(id: string): Promise<void> {
+    try {
+      const storage = this.requireRegistry();
+      const record = await storage.get(id);
+      if (!record?.voiceRestorePending || record.archivedAt) return;
+      const config = record.voiceRestorePending;
+      if (this.voiceRestoreBusy(id) || (await listWorkEndedByReload(this, id)).length) {
+        this.voiceRestores.set(id, "waiting");
+        return;
+      }
+      if (!this.agents.has(id)) {
+        await storage.applyClosedVoiceRestore(id, false);
+        return;
+      }
+      const previous = this.agents.get(id)?.session;
+      const { agent } = await this.reloadSession(
+        id,
+        {
+          systemPrompt: config.systemPrompt ?? undefined,
+          toolPolicy: config.toolPolicy ?? undefined,
+        },
+        { voiceRestore: true },
+      );
+      if (agent.session === previous) {
+        this.voiceRestores.set(id, "waiting");
+        return;
+      }
+      await storage.setVoiceRestore(id, undefined);
+    } catch (err) {
+      this.voiceRestores.set(id, "failed");
+      // A failed reopen can leave no provider. Its next launch must start with voice off.
+      const writeError = !this.agents.has(id)
+        ? await this.registry?.applyClosedVoiceRestore(id, true).catch((error) => error)
+        : undefined;
+      this.logger.warn({ agentId: id, err, writeError }, "Voice restore failed");
+    }
   }
 
   async updateAgentMetadata(
@@ -9163,12 +9270,14 @@ export class AgentManager {
   private markProviderSubagentRunning(parentAgentId: string, subagentId: string): void {
     const running = this.runningProviderSubagents.get(parentAgentId) ?? new Set<string>();
     this.runningProviderSubagents.set(parentAgentId, running.add(subagentId));
+    this.checkVoiceRestore(parentAgentId);
   }
 
   private unmarkProviderSubagentRunning(parentAgentId: string, subagentId: string): void {
     const running = this.runningProviderSubagents.get(parentAgentId);
     if (!running?.delete(subagentId) || running.size > 0) return;
     this.runningProviderSubagents.delete(parentAgentId);
+    this.checkVoiceRestore(parentAgentId);
   }
 
   /** Children spawned by retired tool calls leave with them, before clients learn of the retirement. */
@@ -9383,6 +9492,7 @@ export class AgentManager {
   ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
     this.checkAndSetAttention(agent, options?.finishedTurnId);
+    this.checkVoiceRestore(agent.id);
     if (options?.persist !== false) {
       this.enqueueBackgroundPersist(agent);
     }

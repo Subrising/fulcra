@@ -8,7 +8,7 @@ import { VoiceSession, type VoiceSessionHost } from "./voice-session.js";
 import type { ManagedAgent } from "../../agent/agent-manager.js";
 import type { AgentPermissionRequest, AgentSessionConfig } from "../../agent/agent-sdk-types.js";
 import { answerFromToolPolicy } from "../../agent/tool-policy.js";
-import { buildVoiceModeToolPolicy } from "../../voice-config.js";
+import { buildVoiceModeSystemPrompt, buildVoiceModeToolPolicy } from "../../voice-config.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type {
@@ -78,7 +78,10 @@ function createFakeHost(): FakeVoiceHost {
     loadAgent: async (agentId) =>
       ({ id: agentId, config: { systemPrompt: undefined } }) as unknown as ManagedAgent,
     reloadAgentSession: async (agentId) => ({ id: agentId }) as unknown as ManagedAgent,
-    rewriteClosedAgentConfig: async () => {},
+    cancelVoiceRestore: async () => false,
+    async restoreVoiceConfig({ agentId, config }) {
+      await this.reloadAgentSession(agentId, config);
+    },
     sendSpokenInput: async (agentId, text) => {
       spokenInput.push({ agentId, text });
     },
@@ -141,6 +144,105 @@ async function settle(): Promise<void> {
 }
 
 describe("VoiceSession streaming transcription", () => {
+  test.each(["another chat", "the same chat"])(
+    "Late ON preserves a newer ON for %s",
+    async (target) => {
+      const { voiceSession, host } = createVoiceSession();
+      const next =
+        target === "the same chat" ? VOICE_AGENT_ID : "22222222-2222-4222-8222-222222222222";
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let ready!: () => void;
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      let loads = 0;
+      host.loadAgent = async (id) =>
+        ({
+          id,
+          config: { systemPrompt: ++loads === 1 ? "First" : "Second" },
+        }) as unknown as ManagedAgent;
+      vi.spyOn(host, "reloadAgentSession").mockImplementationOnce(async (id) => {
+        ready();
+        await held;
+        return { id } as unknown as ManagedAgent;
+      });
+      const restore = vi.spyOn(host, "restoreVoiceConfig");
+      const first = voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID, "first");
+      await started;
+      await voiceSession.handleSetVoiceMode(false);
+      await voiceSession.handleSetVoiceMode(true, next, "second");
+      expect(host.emitted).toContainEqual({
+        type: "set_voice_mode_response",
+        payload: expect.objectContaining({ requestId: "second", enabled: true, accepted: true }),
+      });
+      release();
+      await first;
+      expect(host.emitted).toContainEqual({
+        type: "set_voice_mode_response",
+        payload: expect.objectContaining({ requestId: "first", accepted: false }),
+      });
+      expect(voiceSession.isActiveForAgent(next)).toBe(true);
+      expect(restore).toHaveBeenCalledTimes(next === VOICE_AGENT_ID ? 0 : 1);
+      if (next !== VOICE_AGENT_ID)
+        expect(restore).toHaveBeenCalledWith({
+          agentId: VOICE_AGENT_ID,
+          config: {
+            systemPrompt: buildVoiceModeSystemPrompt("First", false),
+            toolPolicy: undefined,
+          },
+        });
+      await voiceSession.handleSetVoiceMode(false);
+      expect(restore).toHaveBeenLastCalledWith({
+        agentId: next,
+        config: {
+          systemPrompt: buildVoiceModeSystemPrompt("Second", false),
+          toolPolicy: undefined,
+        },
+      });
+    },
+  );
+
+  test("OFF stops input and playback within one second while restore waits", async () => {
+    const { voiceSession, detector, host, speak } = createVoiceSession({
+      async synthesizeSpeech() {
+        return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+      },
+    });
+    const close = vi.spyOn(detector, "close");
+    host.interruptAgentIfRunning = vi.fn();
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    const playback = speak({ text: "Still speaking." });
+    await waitForAudioOutput(host);
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    host.reloadAgentSession = async () => {
+      await wait;
+      return { id: VOICE_AGENT_ID } as unknown as ManagedAgent;
+    };
+    const started = Date.now();
+    const off = voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "off");
+    try {
+      expect(host.emitted).toContainEqual({
+        type: "set_voice_mode_response",
+        payload: expect.objectContaining({ requestId: "off", enabled: false, accepted: true }),
+      });
+      await playback;
+      await settle();
+      expect(close).toHaveBeenCalled();
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(host.interruptAgentIfRunning).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await off;
+      await voiceSession.cleanup();
+    }
+  }, 2000);
+
   test("interrupts playback and the agent on speech detection without partial transcripts", async () => {
     const tts: TextToSpeechProvider = {
       async synthesizeSpeech() {
