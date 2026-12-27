@@ -1,0 +1,57 @@
+name: Factory scratch
+on:
+  push:
+    branches: ["factory-scratch/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+jobs:
+  proof:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [new, control]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      E2E_WEB_DIST_DIR: packages/app/dist
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: node scripts/npm-retry.mjs ci
+      - if: matrix.part == 'control'
+        run: git checkout ca337dac1668c42a2208b13b2833c732c38d8091 -- plugins/fulcra-leads packages/app/src
+      - run: npm run build:app-deps
+      - run: npm run build --workspace=@getpaseo/server && npm run build --workspace=@getpaseo/cli
+      - run: cd packages/app && PASEO_WEB_PROFILING=1 npx expo export --platform web
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Run
+        shell: bash
+        run: |
+          set +e
+          [ -e packages/server/dist/server/web-ui ] || cp -R packages/app/dist packages/server/dist/server/web-ui
+          clean(){ sed -E 's/\x1b\[[0-9;]*m//g' o.log; }
+          e(){ n=$1; shift; (cd packages/app; npm run test:e2e -- "$@" > ../../o.log 2>&1); clean | grep -E "PROBE|^ +[0-9]+ (failed|passed|flaky|skipped)|^ +(Error|TimeoutError):|^ +> +[0-9]+ |Locator:|Expected|Received" | cut -c1-330 | head -40 | sed "s/^/RESULT $n /"; }
+          if [ ${{ matrix.part }} = new ]; then
+            e FUNC e2e/browser/fulcra-all-sessions.spec.ts --workers=1 --retries=0 --repeat-each=3 --output=/tmp/pw-func
+            for b in chromium webkit; do export ROWS_ENGINE=$b; e "LOOK-$b" e2e/browser/fulcra-all-sessions-look.spec.ts --workers=1 --retries=0 --output=/tmp/pw-$b; done
+          else
+            e CONTROL e2e/browser/fulcra-all-sessions.spec.ts --workers=1 --retries=0
+          fi
+          exit 0
+      - if: always() && matrix.part == 'new'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: look
+          path: |
+            packages/app/test-results/look/
+            /tmp/pw-*/**/*.png
+          retention-days: 3
