@@ -122,6 +122,7 @@ export function AllSessions({ theme, navigation, active }: ViewProps) {
       <Pressable
         accessibilityRole="button"
         accessibilityState={state}
+        aria-expanded={open}
         onPress={toggle}
         disabled={settings.saving}
         style={button}

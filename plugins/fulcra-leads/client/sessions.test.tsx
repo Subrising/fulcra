@@ -131,17 +131,16 @@ it("keeps folding locally when the device cannot save", async () => {
   settings.mockReturnValue({ status: "ready", values: { open: true }, revision: "1", save });
   const { tree } = await mountList();
   try {
-    const header = () =>
-      tree.root.find((node) => node.props.accessibilityState?.expanded !== undefined);
+    const header = () => tree.root.find((node) => node.props["aria-expanded"] !== undefined);
     await act(async () => {
       await header().props.onPress();
     });
     expect(save).toHaveBeenCalledWith({ open: false }, "1");
-    expect(header().props.accessibilityState.expanded).toBe(false);
+    expect(header().props["aria-expanded"]).toBe(false);
     await act(async () => {
       await header().props.onPress();
     });
-    expect(header().props.accessibilityState.expanded).toBe(true);
+    expect(header().props["aria-expanded"]).toBe(true);
   } finally {
     settings.mockReset();
     await act(async () => tree.unmount());
