@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
+import { observeTimelineSubscriptions } from "../support/helpers/timeline-delivery";
 import { createWsFrameAssembler } from "../support/helpers/ws-frames";
 
 const browserName = process.env.ROWS_ENGINE ?? "chromium";
@@ -68,34 +69,43 @@ function watchSnapshot(page: Page, agentId: string) {
   return () => received;
 }
 
+async function expectInactiveStatus(page: Page, agentId: string, status: "needs_input" | "done") {
+  const tab = page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true });
+  await expect(tab).toHaveAttribute("aria-selected", "false", { timeout: 30000 });
+  await expect(tab.locator(`[data-status-bucket="${status}"]`)).toBeVisible({ timeout: 30000 });
+}
+
 for (const answered of [false, true]) {
   test(
     answered
-      ? "answer while closed clears both marks"
-      : "reload restores both marks for an unopened chat",
+      ? "answer while closed clears Needs input on the inactive chat"
+      : "reload restores Needs input for an unopened chat",
     async ({ page, context }) => {
       test.setTimeout(180000);
-      const other = await seedMockAgentWorkspace({ repoPrefix: "other-", title: "Current chat" });
       const target = await seedMockAgentWorkspace({
         repoPrefix: "question-",
         title: "Waiting chat",
         initialPrompt: "Emit a synthetic permission with long options.",
       });
-      const rowId = `sidebar-workspace-row-${getServerId()}:${target.workspaceId}`;
-      const indicator = "workspace-status-indicator-needs_input";
-      const icon = 'link[rel="icon"]';
       try {
-        const { client, agentId, workspaceId } = target;
+        const { client, agentId, workspaceId, cwd } = target;
+        const other = await client.createAgent({
+          provider: "mock",
+          cwd,
+          workspaceId,
+          title: "Current chat",
+          modeId: "load-test",
+          model: "e2e-fast-stream",
+        });
         expect((await client.waitForFinish(agentId, 30000)).status).toBe("permission");
         // Isolate pendingPermissions. Workspace attention clearing skips open questions.
         const seed = client as typeof client & { clearAgentAttention(id: string): Promise<void> };
         await seed.clearAgentAttention(agentId);
-        await openAgentRoute(page, other);
-        await expect(page.getByTestId(rowId).getByTestId(indicator)).toBeVisible({
-          timeout: 30000,
-        });
-        await expect(page.locator(icon).first()).toHaveAttribute("href", /favicon-.*-attention/);
-        await waitForCache(page, [agentId, other.agentId]);
+        const subscriptions = observeTimelineSubscriptions(page);
+        await openAgentRoute(page, { workspaceId, agentId: other.id });
+        await subscriptions.waitForSubscribedAgents([other.id]);
+        await expectInactiveStatus(page, agentId, "needs_input");
+        await waitForCache(page, [agentId, other.id]);
         const url = page.url();
         if (answered) {
           await page.close();
@@ -106,20 +116,16 @@ for (const answered of [false, true]) {
           await client.clearWorkspaceAttention(workspaceId);
         }
         const next = answered ? await context.newPage() : page;
+        const restored = answered ? observeTimelineSubscriptions(next) : subscriptions;
+        restored.reset();
         const received = watchSnapshot(next, agentId);
         if (answered) await next.goto(url);
         else await next.reload();
-        const row = next.getByTestId(rowId);
-        await expect(row).toBeVisible({ timeout: 30000 });
-        if (answered) await expect.poll(received, { timeout: 30000 }).toBe(true);
-        await expect(next.locator(icon).first()).toHaveAttribute(
-          "href",
-          answered ? /favicon-(dark|light)\.png/ : /favicon-.*-attention/,
-        );
-        await expect(row.getByTestId(indicator)).toHaveCount(answered ? 0 : 1);
-        if (!answered) await expect(row.getByTestId(indicator)).toBeVisible();
+        await restored.waitForSubscribedAgents([other.id]);
+        await expectInactiveStatus(next, agentId, answered ? "done" : "needs_input");
+        await expect.poll(received, { timeout: 30000 }).toBe(true);
       } finally {
-        await Promise.all([target.cleanup(), other.cleanup()]);
+        await target.cleanup();
       }
     },
   );
