@@ -1,3 +1,9 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback } from "react";
+import { z } from "zod";
+import { useFetchQuery } from "@/data/query";
+import type { SidebarLayout } from "./arrangement";
 import type { AppSettings } from "@/hooks/use-settings/storage";
 import type { PluginCatalogStatus } from "@/plugins/registry";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
@@ -33,4 +39,42 @@ export function reservedHeight(
 ) {
   if (!pending) return 0;
   return saved?.key === key ? saved.height : estimate;
+}
+
+const measurement = z.object({ key: z.string(), height: z.number().min(0).max(800) });
+type Measurement = z.infer<typeof measurement>;
+
+async function readHeight(name: string) {
+  try {
+    const raw = await AsyncStorage.getItem(name);
+    return raw === null ? null : measurement.parse(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+// Each layout writes only its own measurement, even if another tab changed settings.
+export function useSidebarHeight(layout: SidebarLayout) {
+  const client = useQueryClient();
+  const name = `sidebar.nav.${layout}`;
+  const { data, isPending } = useFetchQuery({
+    dataShape: "value",
+    queryKey: [name],
+    queryFn: () => readHeight(name),
+    networkMode: "always",
+    staleTimeMs: 0,
+    refetchOnMount: false,
+    gcTime: Infinity,
+  });
+  const save = useCallback(
+    (value: Measurement) => {
+      if (!measurement.safeParse(value).success) return;
+      client.setQueryData([name], value);
+      void AsyncStorage.setItem(name, JSON.stringify(value)).catch((error) =>
+        console.warn("Could not save sidebar height", error),
+      );
+    },
+    [client, name],
+  );
+  return { saved: data ?? undefined, isPending, save };
 }

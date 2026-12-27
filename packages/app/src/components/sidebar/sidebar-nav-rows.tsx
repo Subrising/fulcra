@@ -14,7 +14,7 @@ import {
   useHostsOnFirstConnection,
 } from "@/runtime/host-runtime";
 import type { PluginSidebarNavItem, SidebarLayout } from "@/sidebar-nav";
-import { catalogState, reservedHeight, startupRows } from "@/sidebar-nav/startup";
+import { catalogState, reservedHeight, startupRows, useSidebarHeight } from "@/sidebar-nav/startup";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { SPACING } from "@/styles/theme";
 import { controlSizingForLayout, resolveLayoutValue, type LayoutValue } from "../ui/control-sizing";
@@ -78,16 +78,17 @@ function useCatalogState() {
   const first = useHostsOnFirstConnection(ids);
   const read = () => {
     if (!loaded) return "loading";
-    const states = ids.map((id) =>
-      catalogState(
+    let ready = false;
+    for (const id of ids) {
+      const state = catalogState(
         connections.get(id) ?? "connecting",
         first.has(id),
         pluginRegistry.getCatalogStatus(id),
-      ),
-    );
-    if (states.includes("loading")) return "loading";
-    // A failed connection tells us nothing about the next start.
-    return states.length && states.every((state) => state === "ready") ? "ready" : "unavailable";
+      );
+      if (state === "loading") return "loading";
+      if (state === "ready") ready = true;
+    }
+    return ready ? "ready" : "unavailable";
   };
   const state = useSyncExternalStore(pluginRegistry.subscribe, read, read);
   return { state, ids };
@@ -98,7 +99,7 @@ export function useSidebarNavBlock(
   items: readonly PluginSidebarNavItem[],
   enabled = true,
 ) {
-  const { settings, updateSettings, isLoading } = useAppSettings();
+  const { settings, isLoading } = useAppSettings();
   const { state, ids } = useCatalogState();
   const compact = layout === "compact";
   const collapsed = useSidebarCollapsedSectionsStore((store) => compact && store.collapsedPlugins);
@@ -118,7 +119,8 @@ export function useSidebarNavBlock(
     collapsed,
     settings.uiBaseFontSize,
   ]);
-  const saved = settings.sidebarNavHeights[layout];
+  const { saved, isPending, save } = useSidebarHeight(layout);
+  const loaded = !isLoading && !isPending;
   const minHeight = reservedHeight(state === "loading", key, estimate, saved);
 
   // Measure the natural group, never the minimum on its parent.
@@ -128,21 +130,20 @@ export function useSidebarNavBlock(
   }, []);
   const actual = visible.length ? height : 0;
   useEffect(() => {
-    if (!enabled || isLoading || state !== "ready" || (visible.length && !actual)) return;
+    if (!enabled || !loaded || state !== "ready" || (visible.length && !actual)) return;
     if (saved?.key === key && saved.height === actual) return;
-    void updateSettings((current) => ({
-      sidebarNavHeights: { ...current.sidebarNavHeights, [layout]: { key, height: actual } },
-    }));
-  }, [actual, enabled, isLoading, key, layout, saved, state, updateSettings, visible.length]);
+    save({ key, height: actual });
+  }, [actual, enabled, loaded, key, saved, state, save, visible.length]);
 
   return useMemo(
     () => ({
       visible,
+      loaded,
       style: { minHeight },
       onLayout,
       present: visible.length > 0 || minHeight > 0,
     }),
-    [visible, minHeight, onLayout],
+    [visible, loaded, minHeight, onLayout],
   );
 }
 

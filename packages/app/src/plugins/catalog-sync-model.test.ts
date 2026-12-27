@@ -59,6 +59,7 @@ class CatalogClient extends DaemonClient {
     enabled: boolean;
     status: "running" | "disabled" | "failed";
   }> = [];
+  subscriptionError?: Error;
   fetches = 0;
   listFetches = 0;
   releases = 0;
@@ -89,7 +90,8 @@ class CatalogClient extends DaemonClient {
       subscribe: (observer) => {
         subscribers.add(observer);
         this.observers.add(observer);
-        observer.snapshot(snapshot);
+        if (this.subscriptionError) observer.error?.(this.subscriptionError);
+        else observer.snapshot(snapshot);
         return () => {
           subscribers.delete(observer);
           this.observers.delete(observer);
@@ -261,6 +263,16 @@ it("settles an empty catalog without leaving missing plugin screens loading", as
   await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
   expect(h.registry.getSnapshot()).toBe(snapshot);
   expect(statuses).toEqual(["loading", "ready"]);
+});
+
+it("loads the catalog even if the event subscription fails", async () => {
+  const h = harness();
+  h.client.subscriptionError = new Error("Subscription failed");
+  h.sync();
+
+  await expect.poll(() => h.registry.getCatalogStatus("host")).toBe("ready");
+  expect(h.installed().id).toBe("reports");
+  expect(h.client.fetches).toBe(1);
 });
 
 it("settles a failed catalog request instead of loading indefinitely", async () => {

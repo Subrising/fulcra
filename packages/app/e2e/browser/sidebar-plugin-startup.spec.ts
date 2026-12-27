@@ -42,8 +42,8 @@ async function recordFrames(page: Page, rowId: string) {
 
 async function savedHeight(page: Page, layout: string) {
   return page.evaluate((name) => {
-    const settings = JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}");
-    return settings.sidebarNavHeights?.[name]?.height;
+    const raw = localStorage.getItem(`sidebar.nav.${name}`);
+    return raw === null ? undefined : JSON.parse(raw).height;
   }, layout);
 }
 
