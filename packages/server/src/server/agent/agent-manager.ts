@@ -3744,15 +3744,8 @@ export class AgentManager {
     }
   }
 
-  private shouldDeferVoiceRestore(
-    agentId: string,
-    options?: { voiceRestore?: boolean; requireVoiceSpeak?: boolean },
-  ): boolean {
-    if (!options?.voiceRestore && !options?.requireVoiceSpeak) return false;
-    if (!this.voiceRestoreBusy(agentId)) return false;
-    if (options.requireVoiceSpeak)
-      throw new AgentTurnBusyError("Voice mode cannot reload a busy chat");
-    return true;
+  private shouldDeferVoiceRestore(agentId: string, options?: { voiceRestore?: boolean }): boolean {
+    return options?.voiceRestore === true && this.voiceRestoreBusy(agentId);
   }
 
   private async reopenAgentSession(

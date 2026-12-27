@@ -329,23 +329,50 @@ test.each(["wake-up", "shell report"])("Restore waits for a pending %s", async (
   expect(resume).toHaveBeenCalledTimes(1);
 });
 
+test("ON allows a planned wake-up", async () => {
+  const { id, manager, voiceSession, off, resume } = await setup();
+  await off();
+  await manager.flush();
+  resume.mockClear();
+  vi.spyOn(manager, "hasPendingWakeup").mockReturnValue(true);
+  await voiceSession.handleSetVoiceMode(true, id);
+  expect(voiceSession.isActiveForAgent(id)).toBe(true);
+  expect(resume).toHaveBeenCalledTimes(1);
+});
+
+test("A turn starting during ON does not cause an error", async () => {
+  const { id, manager, voiceSession, off } = await setup();
+  await off();
+  await manager.flush();
+  const live = manager["agents"].get(id)!;
+  // Start after the initial run check, while the reload awaits its timeline.
+  vi.spyOn(manager, "hasInFlightRun").mockImplementationOnce(() => {
+    queueMicrotask(() => {
+      live.lifecycle = "running";
+    });
+    return false;
+  });
+  await voiceSession.handleSetVoiceMode(true, id, "on");
+  expect(manager.getAgent(id)?.lifecycle).not.toBe("error");
+  expect(voiceSession.isActiveForAgent(id)).toBe(true);
+});
+
 test("ON after restart requires speak", async () => {
-  const { id, start, finish, off, restart, voiceFor, resume } = await setup();
+  const { id, start, off, restart, voiceFor, resume } = await setup();
   start();
   await off();
   const deps = restart();
   const owner = deps.agentManager;
-  start(owner);
+  vi.spyOn(owner, "hasPendingWakeup").mockReturnValue(true);
   await ensureAgentLoaded(id, deps);
   const voice = voiceFor(owner, deps.agentStorage);
   expect(owner.getAgentMcpToken(id)).toBeFalsy();
-  await expect(voice.handleSetVoiceMode(true, id)).rejects.toThrow(/busy chat/);
   expect((await deps.agentStorage.get(id))?.voiceRestorePending).toBeDefined();
-  await finish(owner);
   resume.mockClear();
   await voice.handleSetVoiceMode(true, id);
   expect(resume).toHaveBeenCalledTimes(1);
   expect(owner.getAgentMcpToken(id)).toBeTruthy();
+  expect((await deps.agentStorage.get(id))?.voiceRestorePending).toBeUndefined();
 });
 
 test("OFF wins during ON", async () => {
