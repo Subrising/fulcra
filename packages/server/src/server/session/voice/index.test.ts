@@ -32,6 +32,10 @@ test("a failed speech close reports the failure without retaining observation de
         async reloadAgentSession() {
           throw new Error("Unexpected agent reload");
         },
+        async cancelVoiceRestore() {
+          return false;
+        },
+        async restoreVoiceConfig() {},
         async sendSpokenInput() {
           throw new Error("Unexpected spoken input");
         },

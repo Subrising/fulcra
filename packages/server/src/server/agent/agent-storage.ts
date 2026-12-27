@@ -58,6 +58,10 @@ const PERSISTENCE_HANDLE_SCHEMA = PERSISTENCE_HANDLE_OBJECT_SCHEMA.nullable().op
 
 const RAW_STORED_AGENT_SCHEMA = z.object({
   ...FulcraFields,
+  voiceRestorePending: SERIALIZABLE_CONFIG_SCHEMA.unwrap()
+    .unwrap()
+    .pick({ systemPrompt: true, toolPolicy: true })
+    .optional(),
   id: z.string(),
   provider: z.string(),
   cwd: z.string(),
@@ -211,6 +215,7 @@ function mergeStoredAgentSnapshot(
   if (existing && existing.archivedAt !== undefined) {
     record.archivedAt = existing.archivedAt;
   }
+  if (existing?.voiceRestorePending) record.voiceRestorePending = existing.voiceRestorePending;
   if (existing?.archivedQueueIds?.length) {
     record.archivedQueueIds = [...existing.archivedQueueIds];
   }
@@ -482,6 +487,27 @@ export class AgentStorage {
   async get(agentId: string): Promise<StoredAgentRecord | null> {
     await this.load();
     return this.cache.get(agentId) ?? null;
+  }
+
+  async setVoiceRestore(id: string, pending: StoredAgentRecord["voiceRestorePending"]) {
+    await this.load();
+    await this.queueRecordMutation(id, (record) => {
+      if (!record) return null;
+      return { ...record, voiceRestorePending: pending };
+    });
+  }
+
+  async applyClosedVoiceRestore(id: string, keepPending: boolean): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(id, (record) => {
+      if (!record?.voiceRestorePending) return null;
+      const { systemPrompt, toolPolicy } = record.voiceRestorePending;
+      return {
+        ...record,
+        config: { ...record.config, systemPrompt, toolPolicy },
+        voiceRestorePending: keepPending ? record.voiceRestorePending : undefined,
+      };
+    });
   }
 
   async claimRestart(record: StoredAgentRecord, attempt: string, eligible: boolean) {

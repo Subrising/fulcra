@@ -78,7 +78,10 @@ function createFakeHost(): FakeVoiceHost {
     loadAgent: async (agentId) =>
       ({ id: agentId, config: { systemPrompt: undefined } }) as unknown as ManagedAgent,
     reloadAgentSession: async (agentId) => ({ id: agentId }) as unknown as ManagedAgent,
-    rewriteClosedAgentConfig: async () => {},
+    cancelVoiceRestore: async () => false,
+    async restoreVoiceConfig({ agentId, config }) {
+      await this.reloadAgentSession(agentId, config);
+    },
     sendSpokenInput: async (agentId, text) => {
       spokenInput.push({ agentId, text });
     },
@@ -141,6 +144,44 @@ async function settle(): Promise<void> {
 }
 
 describe("VoiceSession streaming transcription", () => {
+  test("OFF stops input and playback within one second while restore waits", async () => {
+    const { voiceSession, detector, host, speak } = createVoiceSession({
+      async synthesizeSpeech() {
+        return { stream: Readable.from([Buffer.from("audio")]), format: "pcm;rate=24000" };
+      },
+    });
+    const close = vi.spyOn(detector, "close");
+    host.interruptAgentIfRunning = vi.fn();
+    await voiceSession.handleSetVoiceMode(true, VOICE_AGENT_ID);
+    const playback = speak({ text: "Still speaking." });
+    await waitForAudioOutput(host);
+    let release!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    host.reloadAgentSession = async () => {
+      await wait;
+      return { id: VOICE_AGENT_ID } as unknown as ManagedAgent;
+    };
+    const started = Date.now();
+    const off = voiceSession.handleSetVoiceMode(false, VOICE_AGENT_ID, "off");
+    try {
+      expect(host.emitted).toContainEqual({
+        type: "set_voice_mode_response",
+        payload: expect.objectContaining({ requestId: "off", enabled: false, accepted: true }),
+      });
+      await playback;
+      await settle();
+      expect(close).toHaveBeenCalled();
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(host.interruptAgentIfRunning).not.toHaveBeenCalled();
+    } finally {
+      release();
+      await off;
+      await voiceSession.cleanup();
+    }
+  }, 2000);
+
   test("interrupts playback and the agent on speech detection without partial transcripts", async () => {
     const tts: TextToSpeechProvider = {
       async synthesizeSpeech() {
