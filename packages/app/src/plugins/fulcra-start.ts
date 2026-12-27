@@ -1,4 +1,10 @@
+import type { AppSettings } from "@/hooks/use-settings/storage";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
+import { FOR_YOU_ENABLED } from "../../../../plugins/fulcra-inbox/shared/for-you/enabled";
+
+export function effectiveFulcraStart(saved: AppSettings["fulcraStart"] | null) {
+  return FOR_YOU_ENABLED ? saved : null;
+}
 
 /**
  * "For you" (or Home) opens when the app starts. It must not open again after a person was on a plugin

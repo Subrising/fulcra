@@ -6,6 +6,12 @@ import { registerInbox } from "./index.server.js";
 import { createForYouStore } from "./server/for-you/store.mjs";
 import { fixtureCards } from "./screens/for-you/fixtures.mjs";
 
+it("registers only Command Centre while question review is off", () => {
+  const handle = vi.fn();
+  registerInbox({ handle } as never, createForYouStore({ root: tmpdir() }));
+  expect(handle.mock.calls.map(([rpc]) => rpc.name)).toEqual(["organization.centre"]);
+});
+
 function setup() {
   const root = mkdtempSync(path.join(tmpdir(), "fulcra-inbox-"));
   const store = createForYouStore({ root });
@@ -19,6 +25,7 @@ function setup() {
       },
     } as never,
     store,
+    true,
   );
   const invoke = (method: string, data = {}) =>
     handlers.get("organization.for-you." + method)(data, { paseo: { agents: { ref } } });

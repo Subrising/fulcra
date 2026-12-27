@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import type { PluginScreenProps } from "@getpaseo/plugin/client";
+import { isDisabledInboxScreen } from "../shared/for-you/enabled.js";
 import { centreRpc } from "../shared/centre.js";
 import { useContract } from "./use-contract.js";
 import { useQuery } from "./read-on-open.js";
@@ -47,9 +48,11 @@ export function Centre(props: PluginScreenProps) {
       <View style={styles.column}>
         <Text style={styles.title}>Command Centre</Text>
         <View style={styles.actions}>
-          <Pressable accessibilityRole="button" style={button} onPress={openQuestions}>
-            <Text style={styles.link}>For you</Text>
-          </Pressable>
+          {isDisabledInboxScreen("for-you") ? null : (
+            <Pressable accessibilityRole="button" style={button} onPress={openQuestions}>
+              <Text style={styles.link}>For you</Text>
+            </Pressable>
+          )}
           <Pressable
             accessibilityRole="button"
             style={button}

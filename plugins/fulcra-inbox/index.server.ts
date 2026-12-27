@@ -1,3 +1,4 @@
+import { FOR_YOU_ENABLED } from "./shared/for-you/enabled.js";
 import path from "node:path";
 import { centreRpc } from "./shared/centre.js";
 import { poolSummary, sessionSummary } from "./server/centre.js";
@@ -21,7 +22,11 @@ function stateRoot() {
   return root;
 }
 
-export function registerInbox(server: PluginServerContext, store: ForYouStore) {
+export function registerInbox(
+  server: PluginServerContext,
+  store: ForYouStore,
+  enabled = FOR_YOU_ENABLED,
+) {
   server.handle(centreRpc, async (_, { paseo }) => {
     const { entries } = await paseo.agents.list();
     return {
@@ -31,6 +36,7 @@ export function registerInbox(server: PluginServerContext, store: ForYouStore) {
       ),
     };
   });
+  if (!enabled) return;
   const running = new Set<string>();
   const counts = () => ({
     waiting: store.due().length,

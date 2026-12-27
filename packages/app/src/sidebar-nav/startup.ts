@@ -4,6 +4,7 @@ import { useCallback } from "react";
 import { z } from "zod";
 import { useFetchQuery } from "@/data/query";
 import type { SidebarLayout } from "./arrangement";
+import { effectiveFulcraStart } from "@/plugins/fulcra-start";
 import type { AppSettings } from "@/hooks/use-settings/storage";
 import type { PluginCatalogStatus } from "@/plugins/registry";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
@@ -14,8 +15,13 @@ const inboxRows: Record<AppSettings["fulcraStart"], readonly string[]> = {
   home: ["home", "inbox", "command-centre"],
 };
 
-export function startupRows(settings: Pick<AppSettings, "fulcraStart" | "sidebarNavItems">) {
-  return inboxRows[settings.fulcraStart]
+export function startupRows(settings: {
+  fulcraStart: AppSettings["fulcraStart"] | null;
+  sidebarNavItems: AppSettings["sidebarNavItems"];
+}) {
+  const start = effectiveFulcraStart(settings.fulcraStart);
+  const rows = start ? inboxRows[start] : ["command-centre"];
+  return rows
     .map((contributionId) => pluginSidebarNavKey({ pluginId: "fulcra-inbox", contributionId }))
     .filter((key) => settings.sidebarNavItems.find((item) => item.key === key)?.visible !== false);
 }

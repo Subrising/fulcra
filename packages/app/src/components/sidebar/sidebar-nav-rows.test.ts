@@ -125,20 +125,19 @@ describe("resolveOpenNewWorkspaceRoute", () => {
 });
 
 describe("sidebar space before the catalog arrives", () => {
-  const rows = (fulcraStart: "for-you" | "home", hidden: string[] = []) =>
+  const rows = (fulcraStart: "for-you" | "home" | null, hidden: string[] = []) =>
     startupRows({
       fulcraStart,
       sidebarNavItems: hidden.map((id) => ({ key: `plugin:fulcra-inbox:${id}`, visible: false })),
     });
 
-  it("counts only the selected, visible rows on a new device", () => {
-    expect(rows("for-you")).toEqual([
-      "plugin:fulcra-inbox:for-you",
-      "plugin:fulcra-inbox:command-centre",
-    ]);
-    expect(rows("home", ["for-you"])).toHaveLength(3);
-    expect(rows("home", ["inbox", "command-centre"])).toEqual(["plugin:fulcra-inbox:home"]);
-    expect(rows("for-you", ["for-you", "command-centre"])).toEqual([]);
+  it.each(["for-you", "home", null] as const)("reserves only Command Centre for %s", (start) => {
+    expect(rows(start)).toEqual(["plugin:fulcra-inbox:command-centre"]);
+    expect(rows(start, ["command-centre"])).toEqual([]);
+  });
+
+  it("sizes the visible rows for each layout", () => {
+    expect(sidebarNavHeight(1, 28, false, false)).toBe(34);
     expect(sidebarNavHeight(0, 48, true, false)).toBe(0);
     expect(sidebarNavHeight(2, 28, false, false)).toBe(64);
     expect(sidebarNavHeight(3, 48, false, false)).toBe(154);

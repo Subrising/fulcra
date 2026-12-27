@@ -65,7 +65,7 @@ Keep the sandbox restrictions in force. Confirm the listening address belongs to
 
 | Control                             | Effect                                                                                                               |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `fulcraStart`                       | Defaults to `for-you`. Select `home` for Home and Inbox.                                                             |
+| `fulcraStart`                       | The rollout ignores saved starts. Restore the workspace or open the normal home.                                     |
 | `fulcraLayout`                      | Defaults to `compact`. Select `detailed` for more labels. Leads stay first.                                          |
 | `fulcraContext`                     | Defaults to `hide`. Select `show` for context from the loaded chat.                                                  |
 | `sendBehavior`                      | Defaults to `steer`. Check the saved preference.                                                                     |
