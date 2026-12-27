@@ -191,6 +191,13 @@ test("shows the language as an abbreviation and lists every language by name", a
 });
 
 test("switches language from the keyboard", async ({ page }) => {
+  // Without a GPU, Linux WebKit can take seconds per frame to draw the blurred foliage.
+  // Hide it before first paint so the menu can finish closing in two frames.
+  await page.addInitScript(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(".understory { display: none !important; }");
+    document.adoptedStyleSheets.push(sheet);
+  });
   await page.goto("/");
   await expect(languageButton(page)).toBeEnabled();
   await languageButton(page).focus();
