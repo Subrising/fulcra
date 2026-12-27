@@ -8,6 +8,7 @@ import {
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { AllSessions } from "./client/all-sessions.js";
 import { compareLeads, leadTitle } from "./shared/order.js";
 
 const roles = new Set(["lead", "owner", "planning", "orchestration", "prime"]);
@@ -72,6 +73,15 @@ const headerStyle = {
 } as const;
 
 export function Leads(view: Layout) {
+  return (
+    <>
+      <LeadList {...view} />
+      <AllSessions {...view} />
+    </>
+  );
+}
+
+function LeadList(view: Layout) {
   const refs = useAgents({
     where: (agent) => !agent.background && isLead(agent.labels),
     orderBy: compareLeads,
