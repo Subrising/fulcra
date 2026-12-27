@@ -2849,27 +2849,28 @@ const [state, setState] = useTabState(tab, schema, { view: "preview" });
 
 Agent 快照字段：
 
-| 字段                | 类型                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO 时间戳                                                     |
-| `updatedAt`         | ISO 时间戳                                                     |
-| `lastActivityAt`    | ISO 时间戳                                                     |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| 字段                     | 类型                                                           |
+| ------------------------ | -------------------------------------------------------------- |
+| `id`                     | `string`                                                       |
+| `workspaceId`            | `string`                                                       |
+| `provider`               | `string`                                                       |
+| `status`                 | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`         | `{ count: number }`                                            |
+| `background`             | `boolean`                                                      |
+| `createdAt`              | ISO 时间戳                                                     |
+| `updatedAt`              | ISO 时间戳                                                     |
+| `lastActivityAt`         | ISO 时间戳                                                     |
+| `title`                  | `string \| null`                                               |
+| `cwd`                    | `string`                                                       |
+| `model`                  | `string \| null`                                               |
+| `currentModeId`          | `string \| null`                                               |
+| `thinkingOptionId`       | `string \| null`                                               |
+| `requiresAttention`      | `boolean`                                                      |
+| `pendingPermissionCount` | `number` — 等待回复的权限请求数                                |
+| `attentionReason`        | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`          | `string \| null`                                               |
+| `labels`                 | `Record<string, string>`                                       |
+| `metadata`               | `Readonly<Record<string, JsonValue>>`                          |
 
 `backgroundWork.count` 是 Agent 在回合结束后仍在运行的 shell 和监视器数量，没有时为 `0`。Agent 可能处于 `idle` 且 `attentionReason: "finished"`，同时这些工作仍在运行，因此请按插件的需要组合这些字段：
 

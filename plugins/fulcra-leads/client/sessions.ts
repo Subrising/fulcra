@@ -2,12 +2,12 @@ import type { PluginAgentSnapshot } from "@getpaseo/plugin";
 
 type Chat = Pick<
   PluginAgentSnapshot,
-  "ref" | "title" | "status" | "attentionReason" | "backgroundWork" | "background"
+  "ref" | "title" | "status" | "pendingPermissionCount" | "backgroundWork" | "background"
 >;
 
 function rank(chat: Chat) {
   if (chat.status === "running" || chat.status === "initializing") return 0;
-  if (chat.backgroundWork.count || chat.attentionReason === "permission") return 1;
+  if (chat.backgroundWork.count || (chat.pendingPermissionCount ?? 0) > 0) return 1;
   return 2;
 }
 
@@ -16,7 +16,7 @@ function title(chat: Chat) {
 }
 
 function state(chat: Chat) {
-  if (chat.attentionReason === "permission") return "Needs input";
+  if ((chat.pendingPermissionCount ?? 0) > 0) return "Needs input";
   if (chat.status === "running") return "Working";
   if (chat.status === "initializing") return "Starting";
   if (chat.status === "error") return "Failed";

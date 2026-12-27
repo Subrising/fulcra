@@ -54,6 +54,7 @@ const agent: PluginAgentSnapshot = {
   provider: "codex",
   status: "running",
   backgroundWork: { count: 0 },
+  pendingPermissionCount: 0,
   background: false,
   createdAt: "2026-08-16T10:00:00.000Z",
   updatedAt: "2026-08-16T10:00:00.000Z",

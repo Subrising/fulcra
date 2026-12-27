@@ -52,7 +52,13 @@ const SessionRow = memo(function SessionRow({
         borderRadius: 10,
         backgroundColor: active ? colors.surface2 : undefined,
       },
-      title: { color: active ? colors.accent : colors.foreground, fontSize: 15, lineHeight: 21 },
+      title: {
+        minWidth: 0,
+        maxWidth: "100%" as const,
+        color: active ? colors.accent : colors.foreground,
+        fontSize: 15,
+        lineHeight: 21,
+      },
       status: { color: colors.foregroundMuted, fontSize: 13, lineHeight: 18 },
     }),
     [active, colors],
@@ -82,17 +88,19 @@ export function AllSessions({ theme, navigation, active }: ViewProps) {
     hosts: hosts.filter((host) => host.status === "online").map((host) => host.serverId),
   });
   const [expanded, setExpanded] = useState<string[]>([]);
-  const [fallback, setFallback] = useState(true);
+  const [fallback, setFallback] = useState<boolean>();
   const items = new Map(groups.map((group) => [group.key, group.items]));
   const count = (key: string) => items.get(key)?.length ?? 0;
   const running = count("running"),
     background = count("background"),
     idle = count("idle");
   const total = running + background + idle;
-  const open = settings.status === "ready" ? settings.values.open : fallback;
-  const toggle = useCallback(() => {
-    if (settings.status === "error") setFallback(!open);
-    else if (settings.status !== "loading") void settings.save({ open: !open }, settings.revision);
+  const open = fallback ?? (settings.status === "ready" ? settings.values.open : true);
+  const toggle = useCallback(async () => {
+    if (settings.status === "loading") return;
+    const saved =
+      settings.status !== "error" && (await settings.save({ open: !open }, settings.revision));
+    setFallback(saved ? undefined : !open);
   }, [open, settings]);
   const state = useMemo(() => ({ expanded: open }), [open]);
   const label = useMemo(
