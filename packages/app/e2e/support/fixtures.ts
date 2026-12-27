@@ -15,6 +15,15 @@ import { createWithWorkspace, type WithWorkspace } from "./helpers/with-workspac
 
 const EXTRA_HOSTS_KEY = "@paseo:e2e-extra-hosts";
 
+// Keep chat titles out of unrelated text selectors until a test opens All sessions.
+function seedFoldedSessions() {
+  if (window !== window.top || location.origin === "null") return;
+  const key = "@paseo:plugin-device-settings:fulcra-leads/all-sessions";
+  if (localStorage.getItem(key) === null) {
+    localStorage.setItem(key, JSON.stringify({ version: 1, values: { open: false } }));
+  }
+}
+
 interface TrackedProjectPickerFixture extends ProjectPickerFixture {
   rememberProjectId: (projectId: string) => void;
 }
@@ -24,7 +33,12 @@ interface TrackedProjectPickerFixture extends ProjectPickerFixture {
 // across spec-file boundaries — Playwright sometimes skips it for the first test of a
 // subsequent spec when multiple specs run in the same worker. Auto fixtures run
 // reliably for every test that uses this `test` object.
-const metroTest = base.extend({
+const metroTest = base.extend<{ e2eFoldSessions: boolean }>({
+  e2eFoldSessions: [true, { option: true }],
+  context: async ({ context, e2eFoldSessions }, provide) => {
+    if (e2eFoldSessions) await context.addInitScript(seedFoldedSessions);
+    await provide(context);
+  },
   baseURL: async ({}, provide) => {
     const metroPort = process.env.E2E_METRO_PORT;
     if (!metroPort) {
