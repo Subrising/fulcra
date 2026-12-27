@@ -2,7 +2,13 @@ import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import type { AgentPromptSource } from "../agent-messages/index.js";
-import { HostObservationError } from "../host-operations/index.js";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { openSubscriptionObservation } from "./internal/observation-stream.js";
+import {
+  createHostObservationResolver,
+  type ToolHosts,
+  HostObservationError,
+} from "../host-operations/index.js";
 import {
   createAgentSubscriptions,
   createMemoryAgentSubscriptionStore,
@@ -13,6 +19,20 @@ import {
 } from "./index.js";
 import type { SubscriptionObservationEvent } from "./internal/observation-buffer.js";
 import type { AgentSubscription } from "./store.js";
+
+const clock = vi.hoisted(() => ({
+  pause: undefined as ((ms: number, signal: AbortSignal) => Promise<void>) | undefined,
+}));
+vi.mock("node:timers/promises", async (importOriginal) => {
+  const timers = await importOriginal<typeof import("node:timers/promises")>();
+  return {
+    ...timers,
+    setTimeout(ms: number, value: undefined, options?: { signal?: AbortSignal }) {
+      if (clock.pause && options?.signal) return clock.pause(ms, options.signal);
+      return timers.setTimeout(ms, value, options);
+    },
+  };
+});
 
 function makeSnapshot(
   id: string,
@@ -113,6 +133,7 @@ function createHarness(options?: {
   forwardNotice?: Parameters<typeof createAgentSubscriptions>[0]["forwardNotice"];
   serverId?: string;
   retryDelayMs?: number;
+  openRemote?: Parameters<typeof createAgentSubscriptions>[0]["open"];
   openHook?: (record: AgentSubscription, attempt: number) => FakeObservationStream | Error;
   beforeEnqueue?: () => void;
 }) {
@@ -178,7 +199,8 @@ function createHarness(options?: {
       maxRetryDelayMs: 50,
       messages: () => messages,
       callerIsActive: async (agentId) => activeCallers.has(agentId),
-      async open(record) {
+      async open(record, signal, tracker) {
+        if (options?.openRemote) return options.openRemote(record, signal, tracker);
         const key = `${record.subscriberAgentId}->${record.targetAgentId}@${record.targetServerId ?? ""}`;
         const attempt = (openAttempts.get(key) ?? 0) + 1;
         openAttempts.set(key, attempt);
@@ -256,6 +278,7 @@ describe("AgentSubscriptions durable lifecycle", () => {
   const activeInstances: AgentSubscriptions[] = [];
 
   afterEach(async () => {
+    clock.pause = undefined;
     for (const sub of activeInstances.splice(0)) {
       await sub.close();
     }
@@ -982,6 +1005,238 @@ describe("AgentSubscriptions durable lifecycle", () => {
 
     await subs.onAgentDetached("child");
     expect(subs.isSubscribed({ subscriberAgentId: "parent", targetAgentId: "child" })).toBe(false);
+  });
+
+  const remote = {
+    subscriberAgentId: "parent",
+    targetAgentId: "child",
+    targetServerId: "srv_remote",
+  };
+  const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  function controlRetries() {
+    const waits: { ms: number; signal: AbortSignal; resume: () => void }[] = [];
+    clock.pause = (ms, signal) =>
+      new Promise<void>((resolve) => {
+        waits.push({ ms, signal, resume: resolve });
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    return waits;
+  }
+
+  async function watchingChild(
+    startIdle = false,
+    afterTimeout: AgentSnapshotPayload["status"] = "idle",
+  ) {
+    const waits = controlRetries();
+    let snapshot = makeSnapshot("child", { status: startIdle ? "idle" : "running" });
+    let stream!: (message: unknown) => void;
+    let disconnect!: (state: unknown) => void;
+    let fetches = 0;
+    let reads = 0;
+    const initial = Promise.withResolvers<{
+      status: "idle";
+      final: AgentSnapshotPayload;
+      lastMessage: string;
+    }>();
+    const subscription = {
+      ready: Promise.resolve(),
+      release: async () => {},
+      subscribe(observer: { update: (message: unknown) => void }) {
+        stream = observer.update;
+        return () => {};
+      },
+    };
+    const client = {
+      observeTimeline: () => subscription,
+      observeAgents: () => subscription,
+      supportsBackgroundWorkspaces: () => true,
+      subscribeConnectionStatus(listener: typeof disconnect) {
+        disconnect = listener;
+        return () => {};
+      },
+      on: () => () => {},
+      close: async () => {},
+      fetchAgent: async () => {
+        fetches++;
+        return { agent: snapshot };
+      },
+      async waitForFinish(_id: string, ms: number) {
+        if (!ms) return initial.promise;
+        reads++;
+        if (reads === 1) {
+          const final = snapshot;
+          snapshot = { ...snapshot, status: afterTimeout };
+          return { status: "timeout", final, lastMessage: null };
+        }
+        return { status: "idle", final: snapshot, lastMessage: "child answer" };
+      },
+    };
+    const unexpected = async () => {
+      throw new Error("Unexpected local observation");
+    };
+    const resolver = createHostObservationResolver({
+      serverId: "srv_local",
+      local: { observe: unexpected, wait: unexpected },
+      hosts: () => ({
+        directory: async () =>
+          ({ hosts: [{ serverId: "srv_remote", status: "online" }] }) as Awaited<
+            ReturnType<ToolHosts["directory"]>
+          >,
+        use: (_id, action) => action(client as unknown as DaemonClient),
+      }),
+    });
+    const h = createHarness({
+      openRemote: (record, signal, reportTracker) =>
+        openSubscriptionObservation({ resolver, record, signal, reportTracker }),
+    });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    await subs.subscribe({ ...remote, initiallyActive: true });
+    await drain();
+    function emit(type: string) {
+      snapshot = { ...snapshot, status: "idle" };
+      stream({
+        type: "agent_stream",
+        payload: {
+          agentId: "child",
+          event: { type, turnId: "one", provider: "codex", requestId: "request", error: "failed" },
+        },
+      });
+    }
+    return {
+      ...h,
+      subs,
+      waits,
+      emit,
+      reads: () => reads,
+      fetches: () => fetches,
+      drop: () => disconnect({ status: "disconnected" }),
+      answer: () =>
+        initial.resolve({ status: "idle", final: snapshot, lastMessage: "child answer" }),
+    };
+  }
+
+  test.each(["alone", "opening wait", "late permission"] as const)(
+    "idle timeout delivers one finish (%s)",
+    async (mode) => {
+      const h = await watchingChild();
+      h.emit("turn_completed");
+      if (mode === "opening wait") h.answer();
+      if (mode === "late permission") h.emit("permission_resolved");
+      await drain();
+      expect(h.delivered).toHaveLength(1);
+      expect(h.delivered[0]?.source).toMatchObject({ event: "finished" });
+      if (mode !== "opening wait")
+        expect(h.delivered[0]?.text).toBe("Agent child (child) finished.\n\nServer: srv_remote");
+      expect(h.fetches()).toBe(mode === "late permission" ? 4 : 3);
+      expect(h.reads()).toBe(mode === "late permission" ? 2 : 1);
+      expect((await h.store.list())[0]?.lastNotifiedTurnId).toBe("remote:2026-12-14T10:00:00.000Z");
+      if (mode === "alone") {
+        h.drop();
+        await drain();
+        h.waits[0]!.resume();
+        await drain();
+        h.answer();
+        await drain();
+        expect(h.reads()).toBe(2);
+        expect(h.delivered).toHaveLength(1);
+      }
+    },
+  );
+
+  test.each(["turn_canceled", "turn_failed", "initial refresh"] as const)(
+    "idle timeout releases parent on %s",
+    async (type) => {
+      const h = await watchingChild(type === "initial refresh");
+      if (type !== "initial refresh") h.emit(type);
+      await drain();
+      expect(h.delivered).toHaveLength(1);
+      const expected = {
+        turn_canceled: "was canceled.",
+        turn_failed: "errored.",
+        "initial refresh": "finished.",
+      };
+      expect(h.delivered[0]?.text).toContain(expected[type]);
+      expect(h.subs.awaitedCount("parent")).toBe(0);
+    },
+  );
+
+  test.each(["running", "closed", "error"] as const)(
+    "timeout when child status is %s does not report a finish",
+    async (status) => {
+      const h = await watchingChild(false, status);
+      h.emit("turn_completed");
+      await drain();
+      expect(h.reads()).toBe(1);
+      expect(h.delivered).toHaveLength(0);
+    },
+  );
+
+  test.each(["unsubscribe", "shutdown"] as const)("offline backoff stops on %s", async (stop) => {
+    const waits = controlRetries();
+    let opens = 0;
+    const h = createHarness({
+      openHook: () =>
+        ++opens === 1 ? new FakeObservationStream() : new HostObservationError("unreachable"),
+    });
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    await subs.subscribe({ ...remote, initiallyActive: true });
+    h.streamFor("parent", "child", "srv_remote").fail(new HostObservationError("unreachable"));
+    for (const [index, ms] of [10, 20, 40, 50, 50].entries()) {
+      await drain();
+      expect(opens).toBe(index + 1);
+      expect(waits).toHaveLength(opens);
+      expect(waits[index]?.ms).toBe(ms);
+      if (index < 4) waits[index]!.resume();
+    }
+    if (stop === "unsubscribe") await subs.unsubscribe(remote);
+    else await subs.close();
+    expect(waits[4]?.signal.aborted).toBe(true);
+    await drain();
+    expect(opens).toBe(5);
+    expect(subs.isSubscribed(remote)).toBe(false);
+    expect(await h.store.list()).toHaveLength(stop === "shutdown" ? 1 : 0);
+  });
+
+  test.each(["archived", "deleted"] as const)("reopen ends on %s", async (reason) => {
+    const waits = controlRetries();
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+    await subs.subscribe({ ...remote, initiallyActive: true });
+    const original = h.streamFor("parent", "child", "srv_remote");
+    original.fail(new HostObservationError("unreachable"));
+    await drain();
+    waits[0]!.resume();
+    await drain();
+    const reopened = h.streamFor("parent", "child", "srv_remote");
+    const snapshot =
+      reason === "deleted"
+        ? null
+        : makeSnapshot("child", { archivedAt: "2026-12-14T10:01:00.000Z" });
+    reopened.push({ kind: "state_change", snapshot, lastMessage: null });
+    reopened.push({
+      kind: "outcome",
+      status: "idle",
+      final: snapshot,
+      lastMessage: null,
+      error: null,
+      fromInitial: true,
+    });
+    await drain();
+    expect(original.closed && reopened.closed).toBe(true);
+    expect(subs.isSubscribed(remote)).toBe(false);
+    expect(await h.store.list()).toEqual([]);
+    expect(waits).toHaveLength(1);
+    expect(h.delivered).toHaveLength(1);
+    expect(h.delivered[0]?.source).toMatchObject({ event: "closed" });
+    expect(h.delivered[0]?.text).toContain(`was ${reason}.`);
+    expect(h.delivered[0]?.text).toContain("Your subscription to this agent has been removed.");
   });
 
   test("remote finish uses consistent updatedAt token across live completion and restart without replaying", async () => {

@@ -740,6 +740,13 @@ function remoteObservation(client: DaemonClient): HostObservation {
         signal,
       });
       let lastAgentSnapshot: AgentSnapshotPayload | null = null;
+      const forwardIfIdle = async (event?: AgentStreamEvent) => {
+        const latest = (await client.fetchAgent(agentId))?.agent;
+        if (latest?.status !== "idle" || latest.archivedAt || latest.pendingPermissions.length)
+          return;
+        lastAgentSnapshot = latest;
+        handler(latest, event, null);
+      };
       const refresh = async (event?: AgentStreamEvent) => {
         let snapshot = (await client.fetchAgent(agentId))?.agent ?? null;
         let lastMessage: string | null = null;
@@ -758,6 +765,7 @@ function remoteObservation(client: DaemonClient): HostObservation {
             // Queued delivery can leave a closed/error snapshot visible before the new turn.
             // A timed-out wait has not established an outcome for that queued work.
             if (event?.type === "permission_resolved") handler(snapshot, event);
+            else if (event?.type !== "permission_requested") await forwardIfIdle(event);
             return;
           }
           if (!current.final && current.error && current.error !== `Agent not found: ${agentId}`)
