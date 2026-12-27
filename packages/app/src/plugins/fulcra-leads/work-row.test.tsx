@@ -2,7 +2,7 @@
 import { fireEvent, render } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
-import { Leads } from "../index.client.js";
+import { Leads } from "../../../../../plugins/fulcra-leads/index.client.js";
 
 const ref = { kind: "agent", hostId: "remote", id: "a", key: "remote/a" };
 const agent = { ref, title: "Remote", labels: { "fulcra.role": "lead" } };
