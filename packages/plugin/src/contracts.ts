@@ -98,6 +98,8 @@ export interface PluginAgentSnapshot {
   readonly status: "initializing" | "idle" | "running" | "error" | "closed";
   /** Shells and monitors the agent left running after its turn. 0 when none are live. */
   readonly backgroundWork: { readonly count: number };
+  /** Permission requests still waiting for a reply. */
+  readonly pendingPermissionCount: number;
   /** A helper hidden from tabs, lists and attention. Fixed at creation. */
   readonly background: boolean;
   readonly createdAt: string;

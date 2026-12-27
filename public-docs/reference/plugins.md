@@ -3344,27 +3344,28 @@ A workspace can belong to no project. Its `project` ref and `project*` fields ar
 
 Agent snapshot fields:
 
-| Field               | Type                                                           |
-| ------------------- | -------------------------------------------------------------- |
-| `id`                | `string`                                                       |
-| `workspaceId`       | `string`                                                       |
-| `provider`          | `string`                                                       |
-| `status`            | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
-| `backgroundWork`    | `{ count: number }`                                            |
-| `background`        | `boolean`                                                      |
-| `createdAt`         | ISO timestamp                                                  |
-| `updatedAt`         | ISO timestamp                                                  |
-| `lastActivityAt`    | ISO timestamp                                                  |
-| `title`             | `string \| null`                                               |
-| `cwd`               | `string`                                                       |
-| `model`             | `string \| null`                                               |
-| `currentModeId`     | `string \| null`                                               |
-| `thinkingOptionId`  | `string \| null`                                               |
-| `requiresAttention` | `boolean`                                                      |
-| `attentionReason`   | `"finished" \| "error" \| "permission" \| null`                |
-| `parentAgentId`     | `string \| null`                                               |
-| `labels`            | `Record<string, string>`                                       |
-| `metadata`          | `Readonly<Record<string, JsonValue>>`                          |
+| Field                    | Type                                                           |
+| ------------------------ | -------------------------------------------------------------- |
+| `id`                     | `string`                                                       |
+| `workspaceId`            | `string`                                                       |
+| `provider`               | `string`                                                       |
+| `status`                 | `"initializing" \| "idle" \| "running" \| "error" \| "closed"` |
+| `backgroundWork`         | `{ count: number }`                                            |
+| `background`             | `boolean`                                                      |
+| `createdAt`              | ISO timestamp                                                  |
+| `updatedAt`              | ISO timestamp                                                  |
+| `lastActivityAt`         | ISO timestamp                                                  |
+| `title`                  | `string \| null`                                               |
+| `cwd`                    | `string`                                                       |
+| `model`                  | `string \| null`                                               |
+| `currentModeId`          | `string \| null`                                               |
+| `thinkingOptionId`       | `string \| null`                                               |
+| `requiresAttention`      | `boolean`                                                      |
+| `pendingPermissionCount` | `number` — Number of permission requests awaiting a reply      |
+| `attentionReason`        | `"finished" \| "error" \| "permission" \| null`                |
+| `parentAgentId`          | `string \| null`                                               |
+| `labels`                 | `Record<string, string>`                                       |
+| `metadata`               | `Readonly<Record<string, JsonValue>>`                          |
 
 `backgroundWork.count` is the number of shells and monitors the agent left running after its turn,
 and `0` when none are live. An agent can be `idle` with `attentionReason: "finished"` while that

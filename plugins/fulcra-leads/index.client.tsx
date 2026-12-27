@@ -10,6 +10,7 @@ import {
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useWorkDraft, useDraftRefs } from "./client/work-drafts.js";
 import { WorkRow } from "./client/work-row.js";
+import { AllSessions } from "./client/all-sessions.js";
 import { compareLeads, leadTitle } from "./shared/order.js";
 
 const roles = new Set(["lead", "owner", "planning", "orchestration", "prime"]);
@@ -83,6 +84,15 @@ const headerStyle = {
 } as const;
 
 export function Leads(view: Layout) {
+  return (
+    <>
+      <LeadList {...view} />
+      <AllSessions {...view} />
+    </>
+  );
+}
+
+function LeadList(view: Layout) {
   const live = useAgents({
     where: (agent) => !agent.background && isLead(agent.labels),
     orderBy: compareLeads,
