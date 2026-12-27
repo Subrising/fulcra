@@ -7,6 +7,9 @@ import { Leads } from "../../../../../plugins/fulcra-leads/index.client.js";
 const ref = { kind: "agent", hostId: "remote", id: "a", key: "remote/a" };
 const agent = { ref, title: "Remote", labels: { "fulcra.role": "lead" } };
 let online = true;
+vi.mock("../../../../../plugins/fulcra-leads/client/all-sessions.js", () => ({
+  AllSessions: () => null,
+}));
 vi.mock("react-native", () => vi.importActual("react-native-web"));
 vi.mock("@getpaseo/plugin/client/ui", () => ({ Icon: () => null }));
 vi.mock("@getpaseo/plugin/client", () => ({

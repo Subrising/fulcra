@@ -13,6 +13,7 @@ import {
   createPluginProjectSnapshot,
 } from "./snapshots";
 
+import { keepUnchangedFields } from "@/runtime/directory-sync/internal/agent-store";
 import { workspace, agent } from "./fixtures";
 describe("plugin context snapshots", () => {
   it("commits a deeply immutable normalized workspace snapshot synchronously", () => {
@@ -131,6 +132,29 @@ describe("sidebar entity snapshots", () => {
     expect(published({ count: 1, runningCount: 0, heartbeatCount: 1 })).toEqual({ count: 0 });
     expect(published({ count: 2, runningCount: 1, heartbeatCount: 1 })).toEqual({ count: 1 });
     expect(Object.isFrozen(published({ count: 1 }))).toBe(true);
+  });
+
+  it("refreshes the cached permission count when only the requests change", () => {
+    const before = createPluginAgentSnapshot(agent, workspace.id);
+    const waiting = keepUnchangedFields(agent, {
+      ...agent,
+      pendingPermissions: [
+        {
+          id: "permission-1",
+          provider: "codex",
+          name: "shell",
+          kind: "tool",
+          input: { command: "ls" },
+        },
+      ],
+    });
+    expect(waiting).not.toBe(agent);
+    expect(createPluginAgentSnapshot(waiting, workspace.id).pendingPermissionCount).toBe(1);
+    expect(before.pendingPermissionCount).toBe(0);
+    expect(
+      createPluginAgentSnapshot(keepUnchangedFields(waiting, agent), workspace.id)
+        .pendingPermissionCount,
+    ).toBe(0);
   });
 
   it("marks a background agent", () => {
