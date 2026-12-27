@@ -506,3 +506,11 @@ test("release-ios-beta.yml is retired and a Beta tag launches no EAS iOS or npm 
   const github = { event_name: "push", ref: `refs/tags/${tag}`, ref_name: tag };
   assert.deepEqual(runningJobs(".github/workflows/npm-release.yml", { github }), []);
 });
+
+test("a v0.22.2 tag push starts no EAS workflow and all require dispatch", () => {
+  for (const [path, workflow] of workflows) {
+    if (!path.startsWith("packages/app/.eas/workflows/")) continue;
+    assert.equal(startsWorkflow(workflow, { name: "push", tag: "v0.22.2" }), false, path);
+    assert.deepEqual(Object.keys(triggersOf(workflow)), ["workflow_dispatch"], path);
+  }
+});
