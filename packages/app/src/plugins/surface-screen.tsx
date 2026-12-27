@@ -1,4 +1,4 @@
-import { router, useLocalSearchParams } from "expo-router";
+import { Redirect, router, useLocalSearchParams } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
@@ -21,6 +21,8 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
 import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
+import { isDisabledInboxScreen } from "../../../../plugins/fulcra-inbox/shared/for-you/enabled";
+import { buildHostRootRoute } from "@/utils/host-routes";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { closePluginPage, markPluginPageShown } from "./fulcra-start";
 import { usePluginHostNavigation } from "./host-navigation";
@@ -353,6 +355,10 @@ export function PluginSurfaceScreen() {
     });
     return () => subscription.remove();
   }, [close, focused]);
+
+  if (pluginId === "fulcra-inbox" && identity && isDisabledInboxScreen(identity.id)) {
+    return <Redirect href={buildHostRootRoute(serverId)} />;
+  }
 
   return (
     <PluginSurfaceScreenView

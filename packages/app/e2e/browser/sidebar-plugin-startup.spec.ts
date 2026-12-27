@@ -71,6 +71,7 @@ for (const width of [1440, 768, 375]) {
         await expect(page.getByTestId(command)).toHaveCount(0);
         gate.releaseHeldServerMessage(catalog);
         await expect(page.getByTestId(command)).toBeInViewport();
+        await expect(page.locator('[data-testid^="plugin-sidebar-fulcra-inbox-"]')).toHaveCount(1);
         await page.waitForTimeout(1000);
         await expect(page.getByTestId(rowId)).toBeInViewport();
         const tops = await page.evaluate(() => window.workspaceTops);

@@ -1,3 +1,4 @@
+import { isDisabledInboxScreen } from "./shared/for-you/enabled.js";
 import { useCallback, useMemo, useState } from "react";
 import { Centre } from "./client/centre.js";
 import { Pressable, ScrollView, Text, View } from "react-native";
@@ -110,6 +111,7 @@ export default function contribute(client: PluginClientContext) {
     ["inbox", "Inbox", Inbox, "Inbox"],
     ["command-centre", "Command Centre", Centre, "Users"],
   ] as const) {
+    if (isDisabledInboxScreen(id)) continue;
     client.addScreen({ id, title, Component });
     client.addSidebarHeaderItem({
       id,

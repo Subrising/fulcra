@@ -4,6 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow, SettingsSection, SettingsSelect } from "@/components/settings";
 import { Button } from "@/components/ui/button";
+import { effectiveFulcraStart } from "../fulcra-start";
 import { useInstalledPlugins } from "../registry";
 import { useAppSettings } from "@/hooks/use-settings";
 import { sidebarViews } from "./catalog";
@@ -12,6 +13,7 @@ import { useSidebarViewSelection } from "./selection";
 export function SidebarViewPicker() {
   const { t } = useTranslation();
   const { settings, updateSettings } = useAppSettings();
+  const start = effectiveFulcraStart(settings.fulcraStart);
   const changeFulcraLayout = useCallback(
     (fulcraLayout: typeof settings.fulcraLayout) => void updateSettings({ fulcraLayout }),
     [updateSettings],
@@ -78,15 +80,17 @@ export function SidebarViewPicker() {
           ]}
           onValueChange={changeFulcraLayout}
         />
-        <SettingsSelect
-          label="Start screen"
-          value={settings.fulcraStart}
-          options={[
-            { value: "for-you", label: "For you" },
-            { value: "home", label: "Home and Inbox" },
-          ]}
-          onValueChange={changeFulcraStart}
-        />
+        {start !== null ? (
+          <SettingsSelect<typeof settings.fulcraStart>
+            label="Start screen"
+            value={start}
+            options={[
+              { value: "for-you", label: "For you" },
+              { value: "home", label: "Home and Inbox" },
+            ]}
+            onValueChange={changeFulcraStart}
+          />
+        ) : null}
         <SettingsSelect
           label="Chat context"
           value={settings.fulcraContext}

@@ -43,7 +43,9 @@ import {
   installAcpCatalogProvider,
   openAddProvider,
   openSettingsHostSection,
+  openSettingsSection,
 } from "../support/helpers/settings";
+import { openSettings } from "../support/helpers/app";
 import { createTempDirectory, createTempGitRepo } from "../support/helpers/workspace";
 
 // Midnight's muted foreground (#9a9db0), which the step description is drawn in.
@@ -244,8 +246,7 @@ test("a setup host that never loads its workspaces still lands on the home", asy
     gate.holdNextClientRequest("fetch_workspaces_request");
     await openAppAsNewUser(page, host);
     await gate.waitForHeldClientRequest();
-    // Fulcra lands on the Inbox's For you page by default (upstream: the empty home).
-    await expect(page).toHaveURL(/fulcra-inbox/, { timeout: 15_000 });
+    await expect(emptyHome(page)).toBeVisible({ timeout: 15_000 });
     await expect(setupModal(page)).toHaveCount(0);
 
     // Setup still opens once the host answers.
@@ -356,6 +357,52 @@ test("setup suggests the repos the user already ran agents in", async ({ page },
     await rm(worktree, { recursive: true, force: true });
     await repo.cleanup();
     await scratch.cleanup();
+  }
+});
+
+test("a saved For you start and old Inbox plugin links open the normal host home", async ({
+  page,
+}) => {
+  const host = await startSetupHost("saved-for-you");
+  const calls: string[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      const method = payload.toString().match(/organization\.(?:for-you\.\w+|centre)/)?.[0];
+      if (method) calls.push(method);
+    });
+  });
+  try {
+    await page.addInitScript(() => {
+      localStorage.setItem("@paseo:app-settings", JSON.stringify({ fulcraStart: "for-you" }));
+    });
+    await openAppAsNewUser(page, host);
+    await expectSetupStep(page, "Welcome to Fulcra");
+    await pickTheme(page, "Midnight");
+    await expect
+      .poll(() =>
+        page.evaluate(() => JSON.parse(localStorage.getItem("@paseo:app-settings") ?? "{}")),
+      )
+      .toMatchObject({ theme: "midnight", fulcraStart: "for-you" });
+    await skipSetup(page);
+    await expect(emptyHome(page)).toBeVisible();
+    const row = (id: string) => page.getByTestId(`plugin-sidebar-fulcra-inbox-${id}`);
+    await row("command-centre").click();
+    const body = page.getByTestId("plugin-surface-body");
+    await expect(body.getByText("Refresh", { exact: true })).toBeVisible();
+    await expect(body.getByText("For you", { exact: true })).toHaveCount(0);
+    expect(calls).toContain("organization.centre");
+    await openSettings(page);
+    await openSettingsSection(page, "sidebar");
+    await expect(page.getByText("Sidebar layout", { exact: true })).toBeVisible();
+    await expect(page.getByText("Start screen", { exact: true })).toHaveCount(0);
+    for (const route of ["surface/for-you", "surface/home", "surface/inbox", "sidebar/inbox"]) {
+      await page.goto(`/h/${host.serverId}/plugin/fulcra-inbox/${route}`);
+      await expect(emptyHome(page)).toBeVisible();
+      await expect(page).toHaveURL(`/new?serverId=${host.serverId}`);
+    }
+    expect(calls.filter((method) => method.startsWith("organization.for-you."))).toEqual([]);
+  } finally {
+    await host.close();
   }
 });
 
