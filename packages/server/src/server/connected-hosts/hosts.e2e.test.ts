@@ -6,7 +6,7 @@ import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { buildCli } from "../../../../cli/scripts/build.mjs";
-import { afterAll, afterEach, expect, test } from "vitest";
+import { afterAll, afterEach, expect, test, vi } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
@@ -2724,10 +2724,10 @@ test.each(["removed", "disabled"] as const)(
   },
 );
 
-test(
-  "durable remote subscription recovers after physical link drop once initial turn has settled",
+test.each(["normal", "timeout"] as const)(
+  "durable remote subscription recovers after physical link drop once initial turn has settled (%s)",
   { timeout: 30000 },
-  async () => {
+  async (read) => {
     const b = await daemon({ agentClients: createTestAgentClients() });
     const wire = await hostWire(b);
     const { parentPrompts, a, origin, destination, saved, serverId, mcp, childId } =
@@ -2798,6 +2798,29 @@ test(
     expect(parentPrompts[2]).toContain("TURN_THREE_DURING_OUTAGE");
 
     // 3. Subsequent live turn on the recovered observation session delivers normally.
+    let timedOut = false;
+    if (read === "timeout") {
+      // Hold the live completion read until the destination's own RPC deadline fires.
+      const manager = b.daemon.agentManager;
+      const wait = manager.waitForAgentEvent.bind(manager);
+      const spy = vi
+        .spyOn(manager, "waitForAgentEvent")
+        .mockImplementationOnce(async (id, opts) => {
+          const signal = opts?.signal;
+          if (id === childId && signal) {
+            if (!signal.aborted) {
+              await new Promise<void>((resolve) =>
+                signal.addEventListener("abort", () => resolve(), { once: true }),
+              );
+            }
+            timedOut = signal.reason === "timeout";
+          }
+          return wait(id, opts);
+        });
+      cleanup.push(async () => {
+        spy.mockRestore();
+      });
+    }
     const turn4 = await mcp.callTool({
       name: "send_agent_prompt",
       arguments: {
@@ -2809,7 +2832,8 @@ test(
     expect(turn4.isError).not.toBe(true);
     await expect.poll(() => parentPrompts, { timeout: 15000 }).toHaveLength(4);
     expect(parentPrompts[3]).toContain('event="finished"');
-    expect(parentPrompts[3]).toContain("TURN_FOUR_LIVE_AFTER_RECONNECT");
+    if (read === "normal") expect(parentPrompts[3]).toContain("TURN_FOUR_LIVE_AFTER_RECONNECT");
+    expect(timedOut).toBe(read === "timeout");
     expect(await readSavedSubscriptions(a.paseoHome)).toHaveLength(1);
   },
 );
