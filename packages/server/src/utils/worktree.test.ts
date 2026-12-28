@@ -1,3 +1,5 @@
+import { gateWorktreeRemoval } from "./worktree-removal-gate.js";
+import { vi } from "vitest";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import { removalProof } from "../test-utils/worktree-removal.js";
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
@@ -159,6 +161,80 @@ describe("paseo worktree manager", () => {
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  async function ignoredFixture() {
+    const { worktreePath: path } = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "outputs",
+      worktreeSlug: "outputs",
+      baseBranch: "main",
+      paseoHome,
+    });
+    writeFileSync(
+      join(repoDir, ".git/info/exclude"),
+      "dist\nnode_modules\ncoverage\nbuild\nexpo-env.d.ts\n*.tsbuildinfo\n",
+    );
+    return { path, cwd: repoDir, root: join(paseoHome, "worktrees"), chats: removalProof(repoDir) };
+  }
+
+  it.each(["dist", "node_modules", "coverage", "build", "expo-env.d.ts/", "cache.tsbuildinfo/"])(
+    "checks ignored output type for %s",
+    async (name) => {
+      const check = await ignoredFixture();
+      const output = join(check.path, name);
+      if (name.endsWith("/")) {
+        mkdirSync(output);
+        writeFileSync(join(output, "notes"), "keep");
+      } else writeFileSync(output, "keep");
+      await expect(gateWorktreeRemoval(check)).rejects.toThrow("not rebuildable");
+      expect(existsSync(output)).toBe(true);
+    },
+  );
+
+  it("batches ignored outputs in one NUL-delimited Git request", async () => {
+    const check = await ignoredFixture();
+    mkdirSync(join(check.path, "dist"));
+    writeFileSync(join(check.path, "dist", "bundle"), "built");
+    for (const name of ["expo-env.d.ts", "first.tsbuildinfo", "second file.tsbuildinfo"])
+      writeFileSync(join(check.path, name), "built");
+    const trace = join(tempDir, "trace");
+    vi.stubEnv("GIT_TRACE", trace);
+    try {
+      await expect(gateWorktreeRemoval({ ...check, chats: undefined })).rejects.toThrow(
+        "No agent proof",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const calls = readFileSync(trace, "utf8")
+      .split("\n")
+      .filter((line) => line.includes("built-in: git check-ignore"));
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain("check-ignore -v -z --stdin");
+  });
+
+  it("shares the removal deadline with a stalled chat scan", async () => {
+    const check = await ignoredFixture();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<never[]>();
+    const remove = vi.fn(async () => true);
+    check.chats.agentStorage.listAll = () => {
+      entered.resolve();
+      return resume.promise;
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const outcome = gateWorktreeRemoval(check, remove).catch((error) => error);
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(30000);
+      const result = await Promise.race([outcome, Promise.resolve("still waiting")]);
+      expect(result).toBeInstanceOf(Error);
+      expect(result.message).toMatch(/30 seconds/);
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      resume.resolve([]);
+    }
   });
   it.skipIf(
     process.platform === "win32" || (process.platform === "linux" && process.getuid?.() !== 0),

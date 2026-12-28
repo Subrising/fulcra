@@ -69,7 +69,6 @@ const outputs = new Set([
   "test-results",
   ".turbo",
   ".next",
-  "expo-env.d.ts",
 ]);
 const normalize = (pattern: string) =>
   pattern
@@ -78,7 +77,7 @@ const normalize = (pattern: string) =>
     .replace(/\/$/, "");
 type Git = (...args: string[]) => Promise<string>;
 
-async function clean(git: Git) {
+async function clean(git: Git, root: string, matches: (input: string) => Promise<string>) {
   const status = await git(
     "status",
     "--porcelain=v1",
@@ -103,16 +102,27 @@ async function clean(git: Git) {
       );
     }),
   );
-  for (const field of fields) {
-    const file = field.slice(3);
-    const match = (await git("check-ignore", "-v", "--", file)).match(/^.+?:[0-9]+:([^\t]+)\t/);
-    if (!match) throw new Error("Git could not verify the ignore pattern.");
-    const pattern = normalize(match[1]!);
-    const name = file.replace(/\/$/, "").split("/").pop()!;
-    if (outputs.has(pattern) || pattern === "*.tsbuildinfo" || lists.every((l) => l.has(pattern)))
-      continue;
-    if (pattern && !/[*?[\]]/.test(pattern) && (outputs.has(name) || name.endsWith(".tsbuildinfo")))
-      continue;
+  const files = fields.map((field) => field.slice(3));
+  const records = (await matches(files.join("\0") + "\0")).split("\0");
+  if (records.length !== 4 * files.length + 1 || records.at(-1) !== "")
+    throw new Error("Git could not verify the ignore patterns.");
+  for (const [i, file] of files.entries()) {
+    const pattern = normalize(records[i * 4 + 2]!);
+    if (!pattern || records[i * 4 + 3] !== file)
+      throw new Error("Git could not verify the ignore pattern.");
+    const path = file.replace(/\/$/, "");
+    const name = path.split("/").pop()!;
+    const directory = outputs.has(name);
+    const generatedFile = name === "expo-env.d.ts" || name.endsWith(".tsbuildinfo");
+    const listed = lists.every((l) => l.has(pattern));
+    if (directory || generatedFile) {
+      const info = await lstat(join(root, path));
+      if (
+        (directory ? info.isDirectory() : info.isFile()) &&
+        (listed || pattern === "*.tsbuildinfo" || !/[*?[\]]/.test(pattern))
+      )
+        continue;
+    } else if (listed) continue;
     throw new Error(`The worktree has an ignored path that is not rebuildable: ${file}`);
   }
 }
@@ -139,13 +149,13 @@ async function merged(git: Git) {
   return head + "\n" + main + "\n";
 }
 
-async function idle(path: string) {
+async function idle(path: string, signal: AbortSignal) {
   if (process.platform === "win32")
     throw new Error("The open-file check is not available on Windows.");
   if (process.platform === "linux" && process.getuid?.() !== 0)
     throw new Error("On Linux the open-file check needs a daemon that runs as root.");
   const { stdout, stderr } = await execute("lsof", ["-n", "-P", "-F", "pn0"], {
-    timeout: 30000,
+    signal,
     maxBuffer: 256 * 1024 * 1024,
   }).catch(() => {
     throw new Error("The open-file check (lsof) failed.");
@@ -164,13 +174,29 @@ export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Pr
   const { path, cwd, root } = check;
   if (!cwd || !isAbsolute(path) || path.split(sep).includes(".."))
     throw new Error("The worktree repository or path is not valid.");
-  const run = async (dir: string, args: string[]) => {
-    const { stdout, stderr } = await execute("git", args, {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const expired = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  const timer = setTimeout(() => {
+    const error = new Error("The worktree removal checks exceeded 30 seconds.");
+    controller.abort(error);
+  }, 30000);
+  const within = <T>(task: Promise<T>) => Promise.race([task, expired]);
+  const run = async (dir: string, args: string[], input?: string) => {
+    const command = execute("git", args, {
       cwd: dir,
-      timeout: 30000,
+      signal,
       maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
     });
+    if (input !== undefined) {
+      const stdin = command.child.stdin!;
+      stdin.on("error", (error) => controller.abort(error));
+      stdin.end(input);
+    }
+    const { stdout, stderr } = await command;
     if (stderr || stdout.includes("\uFFFD"))
       throw new Error(stderr || "Git returned an unreadable path.");
     return stdout;
@@ -200,27 +226,29 @@ export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Pr
         (await realpath(common))
     )
       throw new Error("Refusing to delete non-Paseo worktree");
-    await clean(git);
+    await clean(git, path, (input) => run(path, ["check-ignore", "-v", "-z", "--stdin"], input));
     await checkChats(check);
     return real;
   }
-  const real = await verify();
-  const head = await merged(git);
-  await idle(real);
-  if (!remove) return false;
-  if (
-    [...starting].some((s) => overlaps(real, s.cwd)) ||
-    [...removing].some((p) => overlaps(real, p) || overlaps(p, real))
-  )
-    throw new Error("The worktree is in use.");
-  removing.add(real);
+  let locked: string | undefined;
   try {
+    const real = await within(verify());
+    const head = await within(merged(git));
+    await within(idle(real, signal));
+    if (!remove) return false;
     if (
-      (await verify()) !== real ||
-      (await git("rev-parse", "HEAD", "refs/remotes/origin/main")) !== head
+      [...starting].some((s) => overlaps(real, s.cwd)) ||
+      [...removing].some((p) => overlaps(real, p) || overlaps(p, real))
+    )
+      throw new Error("The worktree is in use.");
+    removing.add(real);
+    locked = real;
+    if (
+      (await within(verify())) !== real ||
+      (await within(git("rev-parse", "HEAD", "refs/remotes/origin/main"))) !== head
     )
       throw new Error("The worktree changed during removal.");
-    const active = await check.chats?.listActiveWorkspaces?.();
+    const active = await within(check.chats?.listActiveWorkspaces?.() ?? Promise.resolve([]));
     if (
       active?.some(
         (w) =>
@@ -230,9 +258,12 @@ export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Pr
       )
     )
       throw new Error("An active workspace uses the worktree.");
-    await idle(real);
+    await within(idle(real, signal));
+    // Once removal starts, hold the lock until the operation actually settles.
+    clearTimeout(timer);
     return await remove();
   } finally {
-    removing.delete(real);
+    clearTimeout(timer);
+    if (locked) removing.delete(locked);
   }
 }
