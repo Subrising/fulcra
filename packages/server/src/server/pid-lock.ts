@@ -46,6 +46,7 @@ export class PidLockError extends Error {
 const PID_LOCK_HEARTBEAT_INTERVAL_MS = 30_000;
 const PID_LOCK_READ_RETRY_ATTEMPTS = 10;
 const PID_LOCK_READ_RETRY_DELAY_MS = 50;
+const PID_LOCK_REWRITE_WINDOW_MS = 10_000;
 
 function isPidRunning(pid: number): boolean {
   try {
@@ -118,12 +119,18 @@ async function touchPidLockFile(pidPath: string): Promise<void> {
   await utimes(pidPath, now, now);
 }
 
-async function readPidLock(pidPath: string): Promise<PidLockInfo | null> {
+function mayBePartialLock(content: string | undefined, error: unknown): boolean {
+  return content === "" || (content?.startsWith("{") === true && error instanceof SyntaxError);
+}
+
+async function readPidLock(pidPath: string, waitForOwner = true): Promise<PidLockInfo | null> {
   let lastError: unknown;
   let empty = false;
-  for (let attempt = 0; attempt < PID_LOCK_READ_RETRY_ATTEMPTS; attempt++) {
+  const deadline = performance.now() + PID_LOCK_REWRITE_WINDOW_MS;
+  for (let attempt = 0; ; attempt++) {
+    let content: string | undefined;
     try {
-      const content = await readFile(pidPath, "utf-8");
+      content = await readFile(pidPath, "utf-8");
       empty = content === "";
       if (!empty) {
         const lock = parsePidLockInfo(JSON.parse(content));
@@ -135,7 +142,22 @@ async function readPidLock(pidPath: string): Promise<PidLockInfo | null> {
       empty = false;
       lastError = error;
     }
-    await new Promise((resolve) => setTimeout(resolve, PID_LOCK_READ_RETRY_DELAY_MS));
+    let remaining = deadline - performance.now();
+    // Older supervisors truncate the lock before publishing their new endpoint.
+    if (waitForOwner && mayBePartialLock(content, lastError)) {
+      try {
+        const { mtimeMs } = await stat(pidPath);
+        remaining = Math.min(remaining, PID_LOCK_REWRITE_WINDOW_MS - (Date.now() - mtimeMs));
+      } catch (error) {
+        if (isErrnoException(error) && error.code === "ENOENT") return null;
+        break;
+      }
+    } else if (attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) {
+      break;
+    }
+    if (remaining <= 0) break;
+    const delay = Math.min(PID_LOCK_READ_RETRY_DELAY_MS, remaining);
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   // A supervisor writes its lock right after creating the file, so a file still empty
   // after the retries was abandoned in between and names no owner.
@@ -379,8 +401,10 @@ export async function updatePidLock(
       ...existingLock,
       ...patch,
     };
-    await fd.truncate(0);
-    await fd.writeFile(JSON.stringify(updatedLock));
+    // Pad in place so readers never see an empty lock or bytes from the previous record.
+    const record = JSON.stringify(updatedLock);
+    const padding = Math.max(0, (await fd.stat()).size - Buffer.byteLength(record));
+    await fd.write(record + " ".repeat(padding), 0);
   } finally {
     await fd.close();
   }
@@ -407,9 +431,12 @@ export async function releasePidLock(
   }
 }
 
-export async function getPidLockInfo(paseoHome: string): Promise<PidLockInfo | null> {
+export async function getPidLockInfo(
+  paseoHome: string,
+  options?: { waitForOwner?: boolean },
+): Promise<PidLockInfo | null> {
   const pidPath = getPidFilePath(paseoHome);
-  return readPidLock(pidPath);
+  return readPidLock(pidPath, options?.waitForOwner);
 }
 
 export async function isLocked(

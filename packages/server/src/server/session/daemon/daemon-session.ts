@@ -232,7 +232,7 @@ export class DaemonSession {
     );
     const terminalsUnavailable = this.getTerminalsUnavailable();
     try {
-      const pidInfo = await getPidLockInfo(this.paseoHome);
+      const pidInfo = await getPidLockInfo(this.paseoHome, { waitForOwner: false });
       const providers = await this.listProviderAvailabilityWithin(PROVIDER_PROBE_BUDGET_MS);
       this.host.emit({
         type: "daemon.get_status.response",

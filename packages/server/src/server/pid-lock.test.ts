@@ -1,6 +1,7 @@
 import { mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -252,6 +253,25 @@ describe("pid-lock ownership", () => {
       const lock = await getPidLockInfo(paseoHome);
       expect(lock?.pid).toBe(process.pid);
       expect(lock?.listen).toBe("127.0.0.1:6767");
+    } finally {
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a live owner visible during a slow lock rewrite", async () => {
+    const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-rewrite-"));
+    const pidPath = join(paseoHome, "paseo.pid");
+    try {
+      await acquirePidLock(paseoHome, null);
+      const record = await readFile(pidPath);
+      // An older supervisor can pause between truncation and writing the new record.
+      await writeFile(pidPath, "");
+      const [lock] = await Promise.all([
+        getPidLockInfo(paseoHome),
+        delay(1_000).then(() => writeFile(pidPath, record)),
+      ]);
+      expect(lock).not.toBeNull();
+      expect(lock?.pid).toBe(process.pid);
     } finally {
       await rm(paseoHome, { recursive: true, force: true });
     }
