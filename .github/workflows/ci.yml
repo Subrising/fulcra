@@ -650,7 +650,7 @@ jobs:
           restore-keys: browser-failed-${{ github.run_id }}-${{ github.sha }}-${{ env.PLAYWRIGHT_ARTIFACT }}-
 
       - name: Install agent CLIs for provider tests
-        run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code @openai/codex@0.105.0 opencode-ai
+        run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code @openai/codex@0.105.0 opencode-ai && opencode session list > /dev/null # One start makes its database before three workers use it.
 
       - name: Run timed browser test selection
         id: browser-tests
