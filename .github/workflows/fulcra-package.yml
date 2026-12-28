@@ -1,0 +1,106 @@
+name: Fulcra unsigned packages
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: mac-arm64 }
+          - { os: windows-2025, target: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      ONNXRUNTIME_NODE_INSTALL: skip
+      PASEO_DESKTOP_SMOKE: "0"
+      PASEO_WEB_PLATFORM: electron
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - name: Require a release or test branch
+        shell: bash
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/release/0.2.49|refs/heads/m0249/?*) ;;
+            *) echo "Unsupported ref"; exit 1 ;;
+          esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.19.0"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:server:clean
+      - run: node scripts/build-command-centre.mjs control
+      - run: npm --prefix packages/desktop run build:app-dist
+      - run: npm --prefix packages/desktop run build:main
+      - name: Prepare the directory build and record the effective builder identity
+        shell: bash
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const yaml = require('js-yaml');
+          const desktop = path.resolve('packages/desktop');
+          const cfg = yaml.load(fs.readFileSync(path.join(desktop, 'electron-builder.yml'), 'utf8'));
+          if (cfg.publish !== null) throw Error('Unexpected feed');
+          cfg.mac = { ...cfg.mac, identity: null, notarize: false, hardenedRuntime: false };
+          if (process.platform === 'win32') {
+            cfg.extraResources.push({ from: '../../LICENSE', to: 'Fulcra-LICENSE.txt' });
+            cfg.win.signAndEditExecutable = true;
+          }
+          const hook = path.resolve(desktop, cfg.afterPack);
+          cfg.afterPack = path.resolve('record.cjs');
+          fs.writeFileSync(cfg.afterPack, `
+            exports.default = async context => {
+              await require(${JSON.stringify(hook)}).default(context);
+              const { id, productName } = context.packager.appInfo;
+              require('node:fs').writeFileSync(${JSON.stringify(path.resolve('identity.json'))},
+                JSON.stringify({ id, productName, ref: process.env.GITHUB_REF }));
+            };
+          `);
+          fs.writeFileSync(path.join(desktop, 'unsigned.json'), JSON.stringify(cfg));
+          JS
+      - if: runner.os == 'macOS'
+        working-directory: packages/desktop
+        run: |
+          npm exec --offline -- electron-builder --config unsigned.json --publish never --mac dir --arm64
+          for key in CFBundleShortVersionString CFBundleVersion; do
+            plutil -replace "$key" -string 0.2.49 release/mac-arm64/Fulcra.app/Contents/Info.plist
+          done
+      - if: runner.os == 'Windows'
+        working-directory: packages/desktop
+        run: npm exec --offline -- electron-builder --config unsigned.json --publish never --win dir --x64
+      - name: Write release metadata and preserve file modes and links
+        shell: bash
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const mac = process.platform === 'darwin';
+          const base = 'packages/desktop/release/' + (mac ? 'mac-arm64' : 'win-unpacked');
+          const res = base + (mac ? '/Fulcra.app/Contents/Resources' : '/resources');
+          const sha = process.env.GITHUB_SHA;
+          const meta = {
+            schema: 1, fixCommit: sha, originalCandidate: sha, product: 'Fulcra',
+            productReleaseVersion: '0.2.49', compatibilityCoreVersion: require('./packages/desktop/package.json').version,
+            applicationCodeSource: sha, verificationSource: sha,
+            applicationAsarSha256: require('node:crypto').createHash('sha256').update(fs.readFileSync(res + '/app.asar')).digest('hex'),
+            versionPolicy: 'Native product release metadata is distinct from preserved app/daemon/SDK compatibility package versions.'
+          };
+          fs.writeFileSync(res + '/fulcra-release.json', JSON.stringify(meta, null, 2) + '\n');
+          require('node:child_process').execFileSync('tar', ['-cf', 'package.tar', '-C', base, mac ? 'Fulcra.app' : '.']);
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fulcra-${{ matrix.target }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            package.tar
+            identity.json
