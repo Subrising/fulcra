@@ -159,7 +159,8 @@ async function readPidLock(pidPath: string, waitForOwner = true, broken: { bytes
     }
     let remaining = deadline - performance.now();
     // Older supervisors truncate the lock before publishing their new endpoint.
-    if (mayBePartialLock(content, lastError)) {
+    const partial = mayBePartialLock(content, lastError);
+    if (partial && attempt >= PID_LOCK_READ_RETRY_ATTEMPTS) {
       try {
         const { mtimeMs } = await stat(pidPath);
         if (abandonedUpdate(content, mtimeMs)) {
@@ -171,8 +172,8 @@ async function readPidLock(pidPath: string, waitForOwner = true, broken: { bytes
         if (isErrnoException(error) && error.code === "ENOENT") return null;
         break;
       }
-      if (!waitForOwner && attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) break;
-    } else if (attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) {
+      if (!waitForOwner) break;
+    } else if (!partial && attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) {
       break;
     }
     if (remaining <= 0) break;

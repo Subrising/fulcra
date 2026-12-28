@@ -278,6 +278,25 @@ describe("pid-lock ownership", () => {
     }
   });
 
+  test("keeps the minimum retries when an empty lock is 9.9 seconds old", async () => {
+    const home = await mkdtemp(join(tmpdir(), "paseo-pid-lock-retries-"));
+    const path = join(home, "paseo.pid");
+    try {
+      await acquirePidLock(home, null);
+      const record = await readFile(path, "utf-8");
+      await writeFile(path, "");
+      const old = new Date(Date.now() - 9_900);
+      await utimes(path, old, old);
+      const [lock] = await Promise.all([
+        getPidLockInfo(home),
+        delay(300).then(() => writeFile(path, record)),
+      ]);
+      expect(lock).toEqual(JSON.parse(record));
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   test("takes over a half-written update only after the owner has exited", async () => {
     const home = await mkdtemp(join(tmpdir(), "paseo-pid-lock-crash-"));
     const path = join(home, "paseo.pid");
