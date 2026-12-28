@@ -6,7 +6,32 @@ permissions:
   contents: read
 
 jobs:
+  # The installed 0.2.48 has the same web files on Mac and Windows. Metro on Windows adds one more module.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PASEO_WEB_PLATFORM: electron
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.19.0"
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:server:clean
+      - run: npm --prefix packages/desktop run build:app-dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fulcra-web
+          retention-days: 7
+          if-no-files-found: error
+          path: packages/app/dist
+
   package:
+    needs: web
     strategy:
       fail-fast: false
       matrix:
@@ -46,7 +71,10 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund && npm run postinstall
       - run: npm run build:server:clean
       - run: node scripts/build-command-centre.mjs control
-      - run: npm --prefix packages/desktop run build:app-dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: fulcra-web
+          path: packages/app/dist
       - run: npm --prefix packages/desktop run build:main
       - name: Prepare the directory build and record the effective builder identity
         shell: bash
