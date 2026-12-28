@@ -1,6 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -254,6 +256,129 @@ describe("pid-lock ownership", () => {
       expect(lock?.listen).toBe("127.0.0.1:6767");
     } finally {
       await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a live owner visible during a slow lock rewrite", async () => {
+    const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-rewrite-"));
+    const pidPath = join(paseoHome, "paseo.pid");
+    try {
+      await acquirePidLock(paseoHome, null);
+      const record = await readFile(pidPath);
+      // An older supervisor can pause between truncation and writing the new record.
+      await writeFile(pidPath, "");
+      const [lock] = await Promise.all([
+        getPidLockInfo(paseoHome),
+        delay(1_000).then(() => writeFile(pidPath, record)),
+      ]);
+      expect(lock).not.toBeNull();
+      expect(lock?.pid).toBe(process.pid);
+    } finally {
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the minimum retries when an empty lock is 9.9 seconds old", async () => {
+    const home = await mkdtemp(join(tmpdir(), "paseo-pid-lock-retries-"));
+    const path = join(home, "paseo.pid");
+    try {
+      await acquirePidLock(home, null);
+      const record = await readFile(path, "utf-8");
+      await writeFile(path, "");
+      const old = new Date(Date.now() - 9_900);
+      await utimes(path, old, old);
+      const [lock] = await Promise.all([
+        getPidLockInfo(home),
+        delay(300).then(() => writeFile(path, record)),
+      ]);
+      expect(lock).toEqual(JSON.parse(record));
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("takes over a half-written update only after the owner has exited", async () => {
+    const home = await mkdtemp(join(tmpdir(), "paseo-pid-lock-crash-"));
+    const path = join(home, "paseo.pid");
+    const old = new Date(Date.now() - 60_000);
+    try {
+      const child = spawnSync(process.execPath, ["-e", ""]);
+      expect(child.status).toBe(0);
+      for (const [ownerPid, broken] of [
+        [child.pid, false],
+        [process.pid, true],
+        [child.pid, true],
+      ] as const) {
+        const owner = { ownerPid };
+        await acquirePidLock(home, null, owner);
+        await updatePidLock(home, { listen: "a".repeat(1024), serverId: "old" }, owner);
+        const mixed = await readFile(path);
+        await updatePidLock(
+          home,
+          broken ? { listen: null, serverId: null } : { listen: "b".repeat(1024), serverId: "new" },
+          owner,
+        );
+        const next = await readFile(path);
+        next.copy(mixed, 0, 0, Math.floor(next.length / 2));
+        if (broken) {
+          expect(() => JSON.parse(mixed.toString())).toThrow(SyntaxError);
+        } else {
+          expect(JSON.parse(mixed.toString()).listen).toMatch(/^b+a+$/);
+        }
+        await writeFile(path, mixed);
+        await utimes(path, old, old);
+        if (ownerPid === process.pid) {
+          await expect(acquirePidLock(home, null, { ownerPid: child.pid })).rejects.toThrow(
+            PidLockError,
+          );
+          expect(await readFile(path)).toEqual(mixed);
+        } else {
+          await acquirePidLock(home, null);
+          expect((await getPidLockInfo(home))?.pid).toBe(process.pid);
+        }
+        await rm(path);
+      }
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("takes over a broken pre-boot lock even when its PID is in use", async () => {
+    const home = await mkdtemp(join(tmpdir(), "paseo-pid-lock-boot-"));
+    const path = join(home, "paseo.pid");
+    try {
+      const content = `{"pid":${process.ppid},"startedAt":`;
+      const old = new Date(Date.now() - uptime() * 1000 - 60_000);
+      await writeFile(path, content);
+      await utimes(path, old, old);
+      expect(await getPidLockInfo(home, { waitForOwner: false })).toBeNull();
+      expect(await readFile(path, "utf-8")).toBe(content);
+      await acquirePidLock(home, null);
+      expect((await getPidLockInfo(home))?.pid).toBe(process.pid);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  test("only one concurrent start takes over a broken lock", async () => {
+    const home = await mkdtemp(join(tmpdir(), "paseo-pid-lock-race-"));
+    const path = join(home, "paseo.pid");
+    try {
+      const child = spawnSync(process.execPath, ["-e", ""]);
+      expect(child.status).toBe(0);
+      const old = new Date(Date.now() - 60_000);
+      await writeFile(path, `{"pid":${child.pid},"startedAt":`);
+      await utimes(path, old, old);
+      expect(await getPidLockInfo(home)).toBeNull();
+      const owners = [process.pid, process.ppid];
+      const starts = await Promise.allSettled(
+        owners.map((ownerPid) => acquirePidLock(home, null, { ownerPid })),
+      );
+      const winners = owners.filter((_, index) => starts[index].status === "fulfilled");
+      expect(winners).toHaveLength(1);
+      expect((await getPidLockInfo(home))?.pid).toBe(winners[0]);
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 

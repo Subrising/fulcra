@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeFileAtomic, writeJsonFileAtomic } from "./atomic-file.js";
 
 let directory: string;
@@ -10,6 +10,55 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
+});
+
+it("does not flush a receipt by default", async () => {
+  const file = path.join(directory, "receipt.json");
+  const handle = await fs.open(file, "w");
+  const prototype: typeof handle = Object.getPrototypeOf(handle);
+  await handle.close();
+  const sync = vi.spyOn(prototype, "sync");
+  try {
+    await writeJsonFileAtomic(file, { state: "pending" });
+    expect(sync).not.toHaveBeenCalled();
+  } finally {
+    sync.mockRestore();
+  }
+});
+
+it("flushes once per save even when Windows retries the rename", async () => {
+  const file = path.join(directory, "session.json");
+  const handle = await fs.open(file, "w");
+  const prototype: typeof handle = Object.getPrototypeOf(handle);
+  await handle.close();
+  const sync = vi.spyOn(prototype, "sync");
+  try {
+    await writeJsonFileAtomic(file, { title: "previous" }, undefined, { flush: true });
+    expect(sync).toHaveBeenCalledTimes(1);
+    sync.mockClear();
+    let attempts = 0;
+    await writeJsonFileAtomic(
+      file,
+      { title: "next" },
+      {
+        platform: "win32",
+        now: () => 0,
+        sleep: async () => {},
+        rename: async (source, destination) => {
+          expect(sync).toHaveBeenCalledTimes(1);
+          if (++attempts === 1) {
+            throw Object.assign(new Error("destination held open"), { code: "EBUSY" });
+          }
+          await fs.rename(source, destination);
+        },
+      },
+      { flush: true },
+    );
+    expect(attempts).toBe(2);
+    expect(sync).toHaveBeenCalledTimes(1);
+  } finally {
+    sync.mockRestore();
+  }
 });
 
 it.each(["EPERM", "EACCES", "EBUSY"])(
