@@ -1,3 +1,4 @@
+import { localMain } from "../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -144,6 +145,7 @@ function createGitRepo(): { tempDir: string; repoDir: string } {
   const tempDir = createFixtureDirectory();
   const repoDir = path.join(tempDir, "repo");
   cpSync(templateRepoDir, repoDir, { recursive: true });
+  localMain(repoDir);
   return { tempDir, repoDir };
 }
 
@@ -152,6 +154,7 @@ async function createPaseoOwnedWorktree(
   paseoHome: string,
   worktreeSlug: string,
 ): Promise<WorktreeConfig> {
+  localMain(repoDir);
   return createWorktree({
     cwd: repoDir,
     worktreeSlug,
@@ -206,6 +209,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
       }),
     },
     agentStorage: {
+      listAll: async () => [],
       listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
     } as Pick<AgentStorage, "listByWorkspace">,
     findWorkspaceIdForCwd: input.findWorkspaceIdForCwd ?? vi.fn(async () => null),
@@ -396,7 +400,7 @@ describe("archiveByScope", () => {
     expect(existsSync(worktreePath)).toBe(false);
   });
 
-  test("workspace scope deletes a plugin-placed directory on registry proof even with the marker gone", async () => {
+  test("workspace scope retains a plugin-placed directory on registry proof alone even with the marker gone", async () => {
     const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const worktree = await createWorktree({
@@ -430,9 +434,11 @@ describe("archiveByScope", () => {
       { scope: { kind: "workspace", workspaceId }, requestId: "req-registry-proven-workspace" },
     );
 
-    assertArchiveResult(result, { archivedWorkspaceIds: [workspaceId], removedDirectory: true });
-    expect(result.directoryLeftBehind).toBeUndefined();
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    assertArchiveResult(result, { archivedWorkspaceIds: [workspaceId], removedDirectory: false });
+    expect(result.directoryLeftBehind).toMatchObject({
+      reason: expect.stringContaining("outside"),
+    });
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("workspace scope runs teardown while keeping a directory referenced by a sibling", async () => {
@@ -1304,14 +1310,14 @@ describe("archiveByScope", () => {
       removedDirectory: false,
       directoryLeftBehind: {
         path: worktree.worktreePath,
-        reason: "Git could not check the worktree for uncommitted changes.",
+        reason: expect.any(String),
       },
     });
     expect(existsSync(worktree.worktreePath)).toBe(true);
     expect(invalidateWorktrees).not.toHaveBeenCalled();
   });
 
-  test("worktree scope removes a worktree with missing Git administration when forced", async () => {
+  test("worktree scope retains a worktree with missing Git administration when forced", async () => {
     const { tempDir, repoDir } = createGitRepo();
     const paseoHome = path.join(tempDir, ".paseo");
     const worktree = await createPaseoOwnedWorktree(repoDir, paseoHome, "zero-records-forced");
@@ -1334,10 +1340,10 @@ describe("archiveByScope", () => {
     expect(result).toMatchObject({
       status: "archived",
       archivedWorkspaceIds: [],
-      removedDirectory: true,
+      removedDirectory: false,
     });
-    expect(existsSync(worktree.worktreePath)).toBe(false);
-    expect(invalidateWorktrees).toHaveBeenCalledTimes(1);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
+    expect(invalidateWorktrees).not.toHaveBeenCalled();
   });
 
   test("marks archiving, emits an upsert carrying the archiving state, then clears it and emits a remove", async () => {
@@ -1471,13 +1477,13 @@ describe("archiveByScope", () => {
 
     assertArchiveResult(result, {
       archivedWorkspaceIds: [targetWorkspaceId],
-      removedDirectory: true,
+      removedDirectory: false,
     });
     expect(result.archivedAgentIds).toContain(liveAgentId);
     expect(result.archivedAgentIds).toContain(targetStoredAgentId);
     expect(result.archivedAgentIds).not.toContain(otherStoredAgentId);
     expect(deps.archivedSnapshotIds).toEqual([targetStoredAgentId]);
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("archives the durable snapshot when an observed live agent closes before teardown", async () => {
@@ -1871,7 +1877,7 @@ test.each(["outer", "inner"])(
   },
 );
 
-test("removes only the empty managed directory, never the enclosing Paseo worktree around it", async () => {
+test("retains both the empty managed directory and the enclosing Paseo worktree around it", async () => {
   const { repoDir } = createGitRepo();
   const outerHome = path.dirname(repoDir);
   const enclosing = await createWorktree({
@@ -1908,9 +1914,9 @@ test("removes only the empty managed directory, never the enclosing Paseo worktr
   });
 
   expect(result.archivedWorkspaceIds).toEqual(["wks_1111111111111111"]);
-  expect(result.removedDirectory).toBe(true);
+  expect(result.removedDirectory).toBe(false);
   expect(existsSync(enclosing.worktreePath)).toBe(true);
-  expect(existsSync(managedDir)).toBe(false);
+  expect(existsSync(managedDir)).toBe(true);
   expect(existsSync(path.join(nestedHome, "workspaces"))).toBe(true);
   expect(readFileSync(path.join(enclosing.worktreePath, "keep.txt"), "utf8")).toBe(
     "enclosing-worktree",

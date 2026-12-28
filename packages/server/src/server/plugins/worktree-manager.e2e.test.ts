@@ -1,3 +1,4 @@
+import { allowCleanRemoval } from "../../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -257,7 +258,12 @@ export default function contribute(server) {
       source: { kind: "worktree", cwd: repository, worktreeSlug: "fail-after" },
     });
     expect(rejectedAfter.error).toContain("Paseo after-hook failed");
-    expect(git(repository, ["branch", "--list", "team/fail-after"])).toBe("");
+    expect(rejectedAfter.error).toContain(".wt-hook-ran");
+    const failedPath = path.join(path.dirname(repository), "repo.team-fail-after");
+    expect(await readFile(path.join(failedPath, ".wt-hook-ran"), "utf8")).toBe("pre-start");
+    // Preserve the failed checkout under another name before retrying.
+    git(failedPath, ["branch", "-m", "team/failed-attempt"]);
+    git(repository, ["worktree", "move", failedPath, failedPath + "-kept"]);
     await writeFile(path.join(repository, ".after-fixed"), "");
     const retriedAfter = await client.createWorkspace({
       source: { kind: "worktree", cwd: repository, worktreeSlug: "fail-after" },
@@ -275,6 +281,9 @@ export default function contribute(server) {
       directoryLeftBehind: { path: worktreePath },
     });
     expect((await stat(worktreePath)).isDirectory()).toBe(true);
+    expect(retained.directoryLeftBehind?.reason).toContain(".wt-hook-ran");
+    await rm(path.join(worktreePath, ".wt-hook-ran"));
+    allowCleanRemoval(repository);
     const archived = await client.archiveWorkspace(workspaceId, undefined, { force: true });
     expect(archived.error).toBeNull();
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -340,22 +349,12 @@ export default function contribute(server) {
         create: true,
       }),
       expect.objectContaining({ command: "switch", branch: "team/fail-after", create: true }),
-      expect.objectContaining({
-        command: "remove",
-        target: path.join(path.dirname(repository), "repo.team-fail-after"),
-      }),
       expect.objectContaining({ command: "switch", branch: "team/fail-after", create: true }),
       expect.objectContaining({
         command: "remove",
         cwd: repository,
         keptRefsCount: 1,
-        args: expect.arrayContaining([
-          "remove",
-          "--foreground",
-          "--no-delete-branch",
-          "--yes",
-          "--force",
-        ]),
+        args: expect.arrayContaining(["remove", "--foreground", "--no-delete-branch", "--yes"]),
       }),
       expect.objectContaining({
         command: "switch",
@@ -374,7 +373,7 @@ export default function contribute(server) {
   }
 }, 90_000);
 
-test("worktree manager supports decline fallback, rollback delegation, and disabled-plugin fallback on archive and restore", async () => {
+test("worktree manager supports decline fallback, retained rollback, and disabled-plugin fallback on archive and restore", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-manager-fallback-"));
   const repository = await createRepo(path.join(root, "repo"));
   const eventsFile = path.join(root, "events.jsonl");
@@ -450,17 +449,16 @@ export default function contribute(server) {
     const declinedMeta = await readPaseoWorktreeMetadata(declined.workspace!.workspaceDirectory);
     expect(declinedMeta?.worktreeManagerPluginId).toBeUndefined();
 
-    // 2. Failure in worktree.create.after rolls back through the manager's remove(reason: "rollback").
+    // A failed creation lacks chat proof. The manager must not receive a remove request.
     const aborted = await client.createWorkspace({
       source: { kind: "worktree", cwd: repository, branchName: "abort-after" },
     });
     expect(aborted.workspace).toBeNull();
     expect(aborted.error).toContain("rejected after creation");
-    await expect(
-      stat(path.join(path.dirname(repository), "managed-abort-after")),
-    ).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    expect(aborted.error).toContain("No agent proof was given.");
+    expect(
+      (await stat(path.join(path.dirname(repository), "managed-abort-after"))).isDirectory(),
+    ).toBe(true);
 
     // 3. Create a managed worktree, then disable the plugin: archive & restore fall back to Git.
     const managed = await client.createWorkspace({
@@ -470,15 +468,18 @@ export default function contribute(server) {
     const managedPath = managed.workspace!.workspaceDirectory;
     await client.disablePlugin("custom-manager");
 
+    allowCleanRemoval(repository);
     const archived = await client.archiveWorkspace(managed.workspace!.id);
     expect(archived.error).toBeNull();
     await expect(stat(managedPath)).rejects.toMatchObject({ code: "ENOENT" });
 
     await client.enablePlugin("custom-manager");
-    await expect(client.restoreWorkspace(managed.workspace!.id)).rejects.toThrow(
-      "expected branch survive-disable",
-    );
-    await expect(stat(managedPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const wrong = client.restoreWorkspace(managed.workspace!.id);
+    await expect(wrong).rejects.toThrow("expected branch survive-disable");
+    await expect(wrong).rejects.toThrow("outside the daemon worktrees root");
+    expect(git(managedPath, ["branch", "--show-current"])).toBe("wrong-restore");
+    // Simulate external removal before testing Git fallback.
+    git(repository, ["worktree", "remove", managedPath]);
     await client.disablePlugin("custom-manager");
 
     await client.restoreWorkspace(managed.workspace!.id);
@@ -494,9 +495,7 @@ export default function contribute(server) {
       .map((line) => JSON.parse(line));
     expect(events).toEqual([
       expect.objectContaining({ op: "create", branch: "abort-after" }),
-      expect.objectContaining({ op: "remove", reason: "rollback" }),
       expect.objectContaining({ op: "create", branch: "survive-disable" }),
-      expect.objectContaining({ op: "remove", reason: "rollback" }),
     ]);
   } finally {
     await client.close();
@@ -602,14 +601,15 @@ export default function contribute(server) {
       });
       expect(created.workspace).toBeNull();
       expect(created.error).toContain(expectedError);
+      if (branchName === "detached")
+        expect(created.error).toContain("outside the daemon worktrees root");
     }
 
     // The pre-existing manual worktree must stay untouched and un-owned by Paseo.
     expect(await readPaseoWorktreeMetadata(existingManual)).toBeNull();
     expect((await stat(existingManual)).isDirectory()).toBe(true);
-    // The newly created detached worktree failed adoption and must be rolled back cleanly.
-    await expect(stat(path.join(root, "detached-wt"))).rejects.toMatchObject({ code: "ENOENT" });
-    expect(git(repository, ["worktree", "list", "--porcelain"])).not.toContain("detached-wt");
+    expect((await stat(path.join(root, "detached-wt"))).isDirectory()).toBe(true);
+    expect(git(repository, ["worktree", "list", "--porcelain"])).toContain("detached-wt");
     const pending = client.createWorkspace({
       source: { kind: "worktree", cwd: repository, branchName: "concurrent" },
     });
@@ -819,6 +819,9 @@ test("untrusted workspaces pass untrusted=true to worktree manager remove and re
       directoryLeftBehind: { path: worktreePath },
     });
     expect((await stat(worktreePath)).isDirectory()).toBe(true);
+    expect(retained.directoryLeftBehind?.reason).toContain(".wt-hook-ran");
+    await rm(path.join(worktreePath, ".wt-hook-ran"));
+    allowCleanRemoval();
     const archived = await client.archiveWorkspace(workspaceId, undefined, { force: true });
     expect(archived.error).toBeNull();
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -848,6 +851,10 @@ test("untrusted workspaces pass untrusted=true to worktree manager remove and re
     await writeFile(path.join(subDir, "README.md"), "sub");
     git(worktreePath, ["add", "packages/sub/README.md"]);
     git(worktreePath, ["commit", "-m", "add subpackage"]);
+    git(remote, ["fetch", repository, "refs/heads/fork-pr-branch"]);
+    git(remote, ["merge", "--ff-only", "FETCH_HEAD"]);
+    git(repository, ["fetch", "origin", "main"]);
+    await rm(path.join(worktreePath, ".wt-hook-ran"));
     const siblingCreated = await client.createWorkspace({
       source: { kind: "directory", path: subDir },
     });
@@ -962,6 +969,7 @@ export default function contribute(server) {
     const workspaceId = created.workspace!.id;
     const worktreePath = created.workspace!.workspaceDirectory;
 
+    allowCleanRemoval(repository);
     const archived = await client1.archiveWorkspace(workspaceId);
     expect(archived.error).toBeNull();
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1092,7 +1100,8 @@ export default function contribute(server) {
     const workspaceId = created.workspace!.id;
     const worktreePath = created.workspace!.workspaceDirectory;
 
-    // Client 1 starts a CLI worktree archive (scope: "worktree"); pause inside manager.remove after the record is archived.
+    allowCleanRemoval(repository);
+    // Pause inside manager.remove after the record is archived.
     const cliArchive = client1.archivePaseoWorktree({ worktreePath, scope: "worktree" });
     await expect
       .poll(
@@ -1205,6 +1214,7 @@ export default function contribute(server) {
 
     // Persist the same manager owner on both records, disable the plugin, archive both, and restore via Git fallback.
     await client.disablePlugin("owner-tracking-manager");
+    allowCleanRemoval(repository);
     const archived = await client.archivePaseoWorktree({ worktreePath, scope: "worktree" });
     expect(archived.success).toBe(true);
     await expect(stat(worktreePath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -1267,7 +1277,7 @@ while (!existsSync(${JSON.stringify(releaseTeardownMarker)})) {
     const workspaceId = created.workspace!.id;
     const worktreePath = created.workspace!.workspaceDirectory;
     const uncommittedFile = path.join(worktreePath, "uncommitted.txt");
-    await writeFile(uncommittedFile, "keep-me");
+    allowCleanRemoval(repository);
 
     const archivePromise = client1.archiveWorkspace(workspaceId);
     await expect
@@ -1281,7 +1291,8 @@ while (!existsSync(${JSON.stringify(releaseTeardownMarker)})) {
       )
       .toBe(true);
 
-    // Send Restore, then Undo while teardown is still running.
+    // Introduce the edit only after the clean checkout has entered teardown.
+    await writeFile(uncommittedFile, "keep-me");
     const restorePromise = client2.restoreWorkspace(workspaceId);
     await new Promise((resolve) => setTimeout(resolve, 100));
     const undoPromise = client1.undoWorkspaceArchive(workspaceId);
@@ -1382,7 +1393,8 @@ export default function contribute(server) {
       source: { kind: "worktree", cwd: repository, branchName: "topic" },
     });
     expect(nested.error).toContain("nested inside an existing worktree");
-    await expect(stat(path.join(teamPath, "topic"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(nested.error).toContain("outside the daemon worktrees root");
+    expect((await stat(path.join(teamPath, "topic"))).isDirectory()).toBe(true);
     expect(await readFile(path.join(teamPath, "team-dirty.txt"), "utf8")).toBe("team-work");
 
     // 2. Reject creating a worktree enclosing an existing worktree without deleting the inner worktree.
@@ -1422,7 +1434,7 @@ async function addNestedGitContent(checkout: string, dependency: string, middle:
   expect((await stat(path.join(checkout, "middle", "leaf", "README.md"))).isFile()).toBe(true);
 }
 
-test("built-in archive removes the worktree with dependency clones and recursive submodules", async () => {
+test("built-in archive retains the worktree with dependency clones and recursive submodules", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-built-in-archive-"));
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
@@ -1445,10 +1457,9 @@ test("built-in archive removes the worktree with dependency clones and recursive
       force: true,
     });
     expect(archived.error).toBeNull();
-    await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(git(repository, ["worktree", "list", "--porcelain"])).not.toContain(
-      "refs/heads/built-in",
-    );
+    expect(archived.directoryLeftBehind?.reason).toContain("changed or untracked");
+    expect((await stat(path.join(checkout, "middle", "leaf", "README.md"))).isFile()).toBe(true);
+    expect(git(repository, ["worktree", "list", "--porcelain"])).toContain("refs/heads/built-in");
   } finally {
     await client.close();
     await daemon.close();
@@ -1557,7 +1568,7 @@ export default function contribute(server) {
     await writeFile(releaseDetachedMarker, "go");
     const detachedResult = await detachedCreate;
     expect(detachedResult.error).toContain("detached HEAD");
-    expect(detachedResult.error).toContain("contains nested Git worktree");
+    expect(detachedResult.error).toContain("outside the daemon worktrees root");
     expect(await readFile(nestedRollbackFile, "utf8")).toBe("keep-rollback-nested");
     await expect(readFile(removeCallsFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 
@@ -1592,10 +1603,9 @@ export default function contribute(server) {
       force: true,
     });
     expect(archivedWithContent.error).toBeNull();
-    expect(path.normalize((await readFile(removeCallsFile, "utf8")).trim())).toBe(
-      path.normalize(checkout),
-    );
-    await expect(stat(checkout)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(archivedWithContent.directoryLeftBehind?.reason).toContain("changed or untracked");
+    expect((await stat(path.join(checkout, "middle", "leaf", "README.md"))).isFile()).toBe(true);
+    await expect(stat(removeCallsFile)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await client.close();
     await daemon.close();

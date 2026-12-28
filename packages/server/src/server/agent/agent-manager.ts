@@ -1,3 +1,4 @@
+import { withWorktreeUse } from "../../utils/worktree-removal-gate.js";
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -2747,8 +2748,10 @@ export class AgentManager {
     options: CreateAgentOptions,
     registration: CreateAgentRegistrationOptions = { history: "discard" },
   ): Promise<ManagedAgent> {
-    return this.launchAgent(resolvedAgentId, () =>
-      this.createAgentSession(config, resolvedAgentId, options, registration),
+    return this.launchAgent(
+      resolvedAgentId,
+      () => this.createAgentSession(config, resolvedAgentId, options, registration),
+      config.cwd,
     );
   }
 
@@ -2997,7 +3000,11 @@ export class AgentManager {
   }): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
-      this.launchAgent(resolvedAgentId, () => this.importAgentSession(input, resolvedAgentId)),
+      this.launchAgent(
+        resolvedAgentId,
+        () => this.importAgentSession(input, resolvedAgentId),
+        input.cwd,
+      ),
     );
   }
 
@@ -3729,10 +3736,14 @@ export class AgentManager {
    * `registerSession` admits the agent. A launch that fails before then discards that open, so a session still
    * running keeps its plugin tools.
    */
-  private async launchAgent<T>(agentId: string, launch: () => Promise<T>): Promise<T> {
+  private async launchAgent<T>(
+    agentId: string,
+    launch: () => Promise<T>,
+    cwd?: string,
+  ): Promise<T> {
     this.launchingAgents.add(agentId);
     try {
-      return await launch();
+      return await withWorktreeUse(cwd, launch);
     } catch (error) {
       this.pluginSessions?.sessionLaunchFailed(agentId);
       if (!this.agents.has(agentId)) {
@@ -5226,7 +5237,9 @@ export class AgentManager {
     updates?: { workspaceId?: string; labels?: AgentLabelPatch },
   ): Promise<boolean> {
     return this.runLifecycleMutation(agentId, () =>
-      this.unarchiveSnapshotUnlocked(agentId, updates),
+      withWorktreeUse(this.agents.get(agentId)?.cwd, () =>
+        this.unarchiveSnapshotUnlocked(agentId, updates),
+      ),
     );
   }
 

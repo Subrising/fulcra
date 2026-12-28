@@ -1649,7 +1649,7 @@ describe("checkout approval state on open and unarchive", () => {
     expect(await projectRegistry.list()).toEqual([]);
   });
 
-  test("createWorkspaceForManagedDirectory removes the allocated directory if registry write fails", async () => {
+  test("createWorkspaceForManagedDirectory retains the allocated directory if registry write fails", async () => {
     const failingRegistry: WorkspaceRegistry = {
       ...workspaceRegistry,
       get: (id) => workspaceRegistry.get(id),
@@ -1677,7 +1677,7 @@ describe("checkout approval state on open and unarchive", () => {
     await expect(
       failingProvisioning.createWorkspaceForManagedDirectory({ workspaceId }),
     ).rejects.toThrow("disk full");
-    expect(await isDirectory(path.join(tmpDir, "workspaces", workspaceId))).toBe(false);
+    expect(await isDirectory(path.join(tmpDir, "workspaces", workspaceId))).toBe(true);
   });
 
   test("ensureWorkspaceRecordUnarchived restores a projectless workspace without touching projects", async () => {

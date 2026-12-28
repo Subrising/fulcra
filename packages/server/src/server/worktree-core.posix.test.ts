@@ -27,9 +27,7 @@ import {
   readPaseoWorktreeMetadata,
 } from "../utils/worktree-metadata.js";
 import { validateBeforeRequest, validateBeforeResult } from "./plugins/lifecycle/index.js";
-import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import {
-  deletePaseoWorktree,
   createWorktree,
   isPaseoOwnedWorktreeCwd,
   listGitWorktrees,
@@ -1694,7 +1692,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
       expect(getBranchUpstream(second.worktree.worktreePath)).toBe(`${pushRemote}/main`);
     });
 
-    test("rejects and rolls back a managed fork PR checkout whose HEAD is behind the current PR head", async () => {
+    test("rejects and retains a managed fork PR checkout whose HEAD is behind the current PR head", async () => {
       const { tempDir, repoDir, headRemoteDir, paseoHome } = createForkGitHubPrRemoteRepo();
       cleanupPaths.push(tempDir);
       const staleBranch = "archived-fork-pr-526";
@@ -1736,7 +1734,7 @@ printf 'setup' > "$repo-pr-checkout/.worktrunk-setup"
           },
         ),
       ).rejects.toThrow("expected change request head");
-      expect(existsSync(staleWorktreePath)).toBe(false);
+      expect(existsSync(staleWorktreePath)).toBe(true);
     });
 
     test("fails before calling the manager when the remote PR ref cannot be fetched", async () => {
@@ -2798,13 +2796,8 @@ exit 1
       expect(remoteConfig ? JSON.parse(remoteConfig) : null).toEqual(expectedSource);
 
       // Delete the PR worktree while keeping the local fork branch and synthetic PR remote.
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: prWorktree.worktree.worktreePath,
-        paseoHome,
-        untrusted: true,
-        projectConfigStore: createTestProjectConfigStore(),
-      });
+      // Simulate a checkout removed outside the daemon.
+      git(repoDir, "worktree", "remove", prWorktree.worktree.worktreePath);
 
       // 1. Subsequent checkout-branch targeting the retained fork branch preserves untrustedSource.
       const rechecked = await createCoreWorktree(
@@ -2970,13 +2963,8 @@ exit 1
 
       // 9. Deleting the fork branch automatically cleans up its provenance config, so a newly
       // created branch of the same name from main is trusted.
-      await deletePaseoWorktree({
-        cwd: repoDir,
-        worktreePath: rechecked.worktree.worktreePath,
-        paseoHome,
-        untrusted: true,
-        projectConfigStore: createTestProjectConfigStore(),
-      });
+      // Simulate a checkout removed outside the daemon.
+      git(repoDir, "worktree", "remove", rechecked.worktree.worktreePath);
       git(repoDir, "branch", "-D", "therainisme/fork-feature");
       expect(
         getGitConfigValue(repoDir, "branch.therainisme/fork-feature.paseoUntrustedSource"),

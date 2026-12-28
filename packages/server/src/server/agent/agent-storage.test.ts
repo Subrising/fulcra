@@ -156,6 +156,11 @@ describe("AgentStorage", () => {
   afterEach(() => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
+  test("a partial chat scan cannot clear a worktree for removal", async () => {
+    await fs.mkdir(storagePath, { recursive: true });
+    await fs.writeFile(path.join(storagePath, "invalid.json"), "{");
+    await expect(storage.listAll({ requireComplete: true })).rejects.toThrow("agent records");
+  });
 
   test("Fulcra migration keeps costs, notices and interruption markers across a fresh snapshot", async () => {
     const id = "worker";

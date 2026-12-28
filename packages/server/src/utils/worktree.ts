@@ -1,6 +1,7 @@
+import { gateWorktreeRemoval, type RemovalCheck } from "./worktree-removal-gate.js";
 import { promisify } from "util";
 import { constants as fsConstants, type Dirent, realpath } from "fs";
-import { copyFile, mkdir, readdir, rm, rmdir, stat } from "fs/promises";
+import { copyFile, mkdir, readdir, stat } from "fs/promises";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
@@ -1540,7 +1541,7 @@ type DeletePaseoWorktreeTeardownOptions =
       projectConfigStore: WorktreeProjectConfigReader;
     };
 
-export type DeletePaseoWorktreeOptions = {
+export type DeletePaseoWorktreeOptions = Pick<RemovalCheck, "chats" | "workspaceIds"> & {
   cwd: string | null;
   worktreePath?: string;
   worktreeSlug?: string;
@@ -1634,7 +1635,8 @@ async function deletePaseoWorktreeAtRepositoryRoot({
   worktreeManagers,
   worktreeManagerPluginId,
   removeReason = "archive",
-  force = true,
+  chats,
+  workspaceIds,
   untrusted = false,
   signal,
   projectConfigStore,
@@ -1677,93 +1679,46 @@ async function deletePaseoWorktreeAtRepositoryRoot({
     await assertWorktreeBelongsToRepo(cwd, resolvedWorktree);
   }
 
-  if (await pathExists(resolvedWorktree)) {
-    const removedByPlugin = await prepareAndTryPluginWorktreeRemove({
-      cwd,
-      resolvedWorktree,
-      teardown: resolveWorktreeTeardownPlan({
-        resolvedWorktree,
-        teardownCwds,
-        projectConfigStore,
-      }),
-      worktreeManagers,
-      worktreeManagerPluginId,
-      removeReason,
-      force,
-      untrusted,
-      signal,
-    });
-    if (removedByPlugin) {
-      await pruneWorktreesBestEffort(cwd);
-      return;
-    }
-  }
-
-  if (!force) return removeCleanWorktree(cwd, resolvedWorktree);
-
-  if (cwd) {
-    try {
-      await runGitCommand(["worktree", "remove", resolvedWorktree, "--force"], {
-        cwd,
-        timeout: 120_000,
-      });
-    } catch {
-      // `git worktree remove` fails if the admin dir is already gone (e.g. a
-      // prior archive attempt removed it before the working tree could be
-      // fully cleaned up), or if the repo root has moved. Fall through to the
-      // rm retry loop below so the operation stays idempotent.
-    }
-  }
-
-  await removeDirectoryWithRetries(resolvedWorktree);
-  await pruneWorktreesBestEffort(cwd);
-}
-
-async function assertCleanWorktree(worktreePath: string): Promise<void> {
-  if (!(await pathExists(join(worktreePath, ".git")))) {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
-  }
-  const status = await runGitCommand(
-    ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
-    { cwd: worktreePath, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => {
-    throw new Error("Git could not check the worktree for uncommitted changes.");
+  if (!(await pathExists(requestedPath))) return;
+  const check = {
+    path: requestedPath,
+    root: resolvePaseoWorktreesBaseRoot({ paseoHome, worktreesRoot: worktreesBaseRoot }),
+    cwd,
+    chats,
+    workspaceIds,
+  };
+  const teardown = resolveWorktreeTeardownPlan({
+    resolvedWorktree,
+    teardownCwds,
+    projectConfigStore,
   });
-  if (status.stdout.length > 0) {
-    throw new Error("The worktree has uncommitted changes.");
+  for (const teardownCwd of teardown?.targets ?? []) {
+    await gateWorktreeRemoval(check);
+    await runWorktreeTeardownCommands({
+      worktreePath: requestedPath,
+      teardownCwd,
+      projectConfigStore: teardown!.projectConfigStore,
+    });
   }
-}
-
-async function removeCleanWorktree(cwd: string | null, worktreePath: string): Promise<void> {
-  if (!(await pathExists(worktreePath))) return;
-  if (!cwd) throw new Error("The worktree repository could not be located.");
-  const options = { cwd, timeout: 120_000, envOverlay: { LC_ALL: "C" } };
-  try {
-    await runGitCommand(["worktree", "remove", worktreePath], options);
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !error.message.endsWith(
-        "\nfatal: working trees containing submodules cannot be moved or removed",
-      )
-    ) {
-      // Git can unregister the checkout even when removal fails. Only finish
-      // removing an empty directory so files left behind stay recoverable.
-      const registeredPaths = await listExactGitWorktreePaths(cwd).catch(() => null);
-      if (!registeredPaths || registeredPaths.has(normalizePathForIdentity(worktreePath))) {
-        throw error;
-      }
-      await removeDirectoryWithRetries(worktreePath, rmdir).catch(() => {
-        throw error;
-      });
-      return;
-    }
-    // Git refuses even a clean initialized submodule. Recheck the contents
-    // before using Git's submodule removal path, without a recursive fallback.
-    await assertNoNestedLinkedWorktrees(worktreePath);
-    await assertCleanWorktree(worktreePath);
-    await runGitCommand(["worktree", "remove", "--force", worktreePath], options);
-  }
+  await gateWorktreeRemoval(check);
+  await assertNoNestedLinkedWorktrees(requestedPath);
+  const removed = await prepareAndTryPluginWorktreeRemove({
+    check,
+    cwd,
+    resolvedWorktree: requestedPath,
+    worktreeManagers,
+    worktreeManagerPluginId,
+    removeReason,
+    untrusted,
+    signal,
+  });
+  if (removed) return;
+  await gateWorktreeRemoval(check, async () => {
+    await runGitCommand(["worktree", "remove", requestedPath], { cwd: cwd!, timeout: 120_000 });
+    if (await pathExists(requestedPath))
+      throw new Error("partial removal: the worktree folder still exists.");
+    return true;
+  });
 }
 
 async function assertNoNestedLinkedWorktrees(worktreePath: string): Promise<void> {
@@ -1800,60 +1755,35 @@ async function isLinkedGitWorktree(directory: string): Promise<boolean> {
   const result = await runGitCommand(
     ["rev-parse", "--path-format=absolute", "--git-path", "commondir"],
     { cwd: directory, envOverlay: READ_ONLY_GIT_ENV },
-  ).catch(() => null);
-  return result !== null && (await pathExists(result.stdout.replace(/\r?\n$/, "")));
-}
-
-async function pruneWorktreesBestEffort(cwd: string | null): Promise<void> {
-  if (!cwd) return;
-  try {
-    await runGitCommand(["worktree", "prune"], { cwd, timeout: 30_000 });
-  } catch {
-    // not critical; git will prune lazily
-  }
+  );
+  return pathExists(result.stdout.replace(/\r?\n$/, ""));
 }
 
 async function prepareAndTryPluginWorktreeRemove(options: {
   cwd: string | null;
   resolvedWorktree: string;
-  teardown: { targets: readonly string[]; projectConfigStore: WorktreeProjectConfigReader } | null;
+  check: RemovalCheck;
   worktreeManagers?: Pick<PluginWorktreeManagerRuntime, "removeWorktree">;
   worktreeManagerPluginId?: string | null;
   removeReason: "archive" | "rollback";
-  force: boolean;
   untrusted: boolean;
   signal?: AbortSignal;
 }): Promise<boolean> {
   const {
     cwd,
     resolvedWorktree,
-    teardown,
+    check,
     worktreeManagers,
     worktreeManagerPluginId,
     removeReason,
-    force,
     untrusted,
     signal,
   } = options;
-  if (teardown) {
-    for (const teardownCwd of teardown.targets) {
-      await runWorktreeTeardownCommands({
-        worktreePath: resolvedWorktree,
-        teardownCwd,
-        projectConfigStore: teardown.projectConfigStore,
-      });
-    }
-  }
-  if (!force) await assertCleanWorktree(resolvedWorktree);
-
   const effectiveManagerPluginId =
     worktreeManagerPluginId !== undefined
       ? worktreeManagerPluginId
       : ((await readPaseoWorktreeMetadata(resolvedWorktree).catch(() => null))
           ?.worktreeManagerPluginId ?? null);
-  if (effectiveManagerPluginId) {
-    await assertNoNestedLinkedWorktrees(resolvedWorktree);
-  }
   const branch = effectiveManagerPluginId
     ? await getCurrentBranch(resolvedWorktree).catch(() => null)
     : null;
@@ -1866,26 +1796,28 @@ async function prepareAndTryPluginWorktreeRemove(options: {
   if (!effectiveManagerPluginId || !worktreeManagers) {
     return false;
   }
-  const removedByPlugin = await worktreeManagers.removeWorktree(
-    {
-      repoRoot: cwd,
-      path: resolvedWorktree,
-      branch,
-      reason: removeReason,
-      force,
-      untrusted,
-    },
-    { preferredPluginId: effectiveManagerPluginId, signal },
-  );
-  if (removedByPlugin === null) {
-    return false;
-  }
-  if (await pathExists(resolvedWorktree)) {
-    throw new Error(
-      `Plugin ${removedByPlugin.pluginId} worktree.remove reported removed, but the directory still exists: ${resolvedWorktree}`,
+  return gateWorktreeRemoval(check, async () => {
+    const removedByPlugin = await worktreeManagers.removeWorktree(
+      {
+        repoRoot: cwd,
+        path: resolvedWorktree,
+        branch,
+        reason: removeReason,
+        force: false,
+        untrusted,
+      },
+      { preferredPluginId: effectiveManagerPluginId, signal },
     );
-  }
-  return true;
+    if (removedByPlugin === null) {
+      return false;
+    }
+    if (await pathExists(resolvedWorktree)) {
+      throw new Error(
+        `Plugin ${removedByPlugin.pluginId} worktree.remove reported removed, but the directory still exists: ${resolvedWorktree}`,
+      );
+    }
+    return true;
+  });
 }
 
 export async function rollbackCreatedPaseoWorktree(
@@ -1899,6 +1831,7 @@ export async function rollbackCreatedPaseoWorktree(
     cleanupError = error;
   }
   if (cleanupError) {
+    console.warn(`KEEP cleanup: ${String(cleanupError)}`);
     const failure = new Error(
       `${cause instanceof Error ? cause.message : "Worktree workflow failed"}; rollback also failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
       { cause },
@@ -1918,38 +1851,6 @@ async function pathExists(path: string): Promise<boolean> {
       return false;
     }
     throw error;
-  }
-}
-
-async function removeDirectoryWithRetries(
-  path: string,
-  remove = (directory: string) => rm(directory, { recursive: true, force: true }),
-): Promise<void> {
-  if (!(await pathExists(path))) {
-    return;
-  }
-
-  const delaysMs = [0, 100, 300, 700, 1500];
-  let lastError: unknown = null;
-  for (const delay of delaysMs) {
-    if (delay > 0) {
-      await new Promise((resolvePromise) => setTimeout(resolvePromise, delay));
-    }
-    try {
-      await remove(path);
-      if (!(await pathExists(path))) {
-        return;
-      }
-      lastError = new Error(`Directory still present after removal: ${path}`);
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  if (await pathExists(path)) {
-    throw lastError instanceof Error
-      ? lastError
-      : new Error(`Failed to remove worktree directory: ${path}`);
   }
 }
 

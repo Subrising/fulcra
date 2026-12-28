@@ -375,14 +375,15 @@ export async function createPaseoWorktreeWorkflow(
     return createdWorktree;
   }
 
+  // Register naming before a fast first turn can trigger archive. Naming itself is deferred.
+  if (input.firstAgentContext) {
+    dependencies.autoNameWorkspaceBranchForFirstAgent({
+      workspace,
+      firstAgentContext: input.firstAgentContext,
+      firstAgentSelection: input.firstAgentSelection,
+    });
+  }
   setTimeout(() => {
-    if (input.firstAgentContext) {
-      dependencies.autoNameWorkspaceBranchForFirstAgent({
-        workspace,
-        firstAgentContext: input.firstAgentContext,
-        firstAgentSelection: input.firstAgentSelection,
-      });
-    }
     void dependencies.warmWorkspaceGitData(workspace).catch((error) => {
       dependencies.sessionLogger.warn(
         { err: error, workspaceId: workspace.workspaceId },

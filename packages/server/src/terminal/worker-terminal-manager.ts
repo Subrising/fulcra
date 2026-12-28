@@ -1,3 +1,4 @@
+import { guardTerminal } from "../utils/worktree-removal-gate.js";
 import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -833,7 +834,7 @@ export function createWorkerTerminalManager(
       return sessions;
     },
 
-    async createTerminal(
+    createTerminal: guardTerminal(async function startTerminal(
       options: WorkerCreateTerminalOptions & { workspaceId: string },
     ): Promise<TerminalSession> {
       const terminalId = options.id ?? randomUUID();
@@ -865,7 +866,7 @@ export function createWorkerTerminalManager(
       } finally {
         pendingCreationsById.delete(terminalId);
       }
-    },
+    }),
 
     registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void {
       sendBestEffortRequest({

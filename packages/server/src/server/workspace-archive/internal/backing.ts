@@ -1,4 +1,5 @@
-import { readdir, rm, rmdir } from "node:fs/promises";
+import { gateWorktreeRemoval } from "../../../utils/worktree-removal-gate.js";
+import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
@@ -16,6 +17,7 @@ import {
 } from "../../../utils/path.js";
 import {
   deletePaseoWorktree,
+  resolvePaseoWorktreesBaseRoot,
   isPaseoOwnedWorktreeCwd,
   runWorktreeTeardownCommands,
   WorktreeTeardownError,
@@ -157,7 +159,7 @@ class ManagedDirectoryBacking implements WorkspaceBacking {
     try {
       entries = (await readdir(this.path)).length;
     } catch (error) {
-      if (isErrnoException(error, "ENOENT")) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return [];
       }
       throw error;
@@ -183,50 +185,18 @@ class ManagedDirectoryBacking implements WorkspaceBacking {
     return { status: "ready" };
   }
 
-  async dispose(options: WorkspaceBackingDisposeOptions): Promise<WorkspaceBackingDisposeResult> {
-    try {
-      // Checked again here, not only when the backing was resolved: this is the call that deletes.
-      if (!(await resolveOwnedManagedWorkspaceRoot(this.path, this.dependencies.paseoHome))) {
-        return { status: "retained", reason: "Not a Paseo managed workspace directory." };
-      }
-      if (options.force) {
-        await rm(this.path, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      } else {
-        // rmdir is the atomic emptiness check: it refuses if anything was written after inspect.
-        await rmdir(this.path);
-      }
-      return { status: "disposed" };
-    } catch (error) {
-      if (isErrnoException(error, "ENOENT")) {
-        return { status: "disposed" };
-      }
-      this.dependencies.sessionLogger?.warn(
-        { err: error, targetPath: this.path },
-        "Managed directory removal failed during archive; workspace already archived",
-      );
-      return {
-        status: "retained",
-        reason: describeManagedDisposalFailure(error),
-      };
-    }
+  async dispose(): Promise<WorkspaceBackingDisposeResult> {
+    const reason = "The folder is not a linked worktree.";
+    this.dependencies.sessionLogger?.warn({ targetPath: this.path }, reason);
+    return { status: "retained", reason };
   }
-}
-
-function describeManagedDisposalFailure(error: unknown): string {
-  if (isErrnoException(error, "ENOTEMPTY") || isErrnoException(error, "EEXIST")) {
-    return "The workspace folder is not empty.";
-  }
-  return error instanceof Error ? error.message : String(error);
-}
-
-function isErrnoException(error: unknown, code: string): boolean {
-  return error instanceof Error && (error as NodeJS.ErrnoException).code === code;
 }
 
 class PaseoWorktreeBacking implements WorkspaceBacking {
   readonly key: string;
   readonly path: string;
   readonly ownedByPaseo = true;
+  private workspaceIds: readonly string[] = [];
   private untrustedBacking = false;
 
   constructor(
@@ -235,6 +205,9 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       ArchiveDependencies,
       | "paseoHome"
       | "paseoWorktreesBaseRoot"
+      | "agentManager"
+      | "agentStorage"
+      | "listActiveWorkspaces"
       | "worktreeManagers"
       | "workspaceGitService"
       | "projectConfigStore"
@@ -256,6 +229,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
   async prepareDisposal(
     options: WorkspaceBackingPrepareDisposalOptions,
   ): Promise<WorkspaceBackingPrepareDisposalResult> {
+    this.workspaceIds = options.checkoutWorkspaceIds;
     const teardownPlan = await resolveCheckoutTeardownPlan(
       this.dependencies,
       this.descriptor,
@@ -269,6 +243,18 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
     try {
       for (const teardownTarget of uniqueTeardownTargets(teardownPlan.allowedTargets)) {
         options.checkpoint();
+        await gateWorktreeRemoval({
+          path: this.descriptor.path,
+          cwd: this.descriptor.mainRepoRoot,
+          root: resolvePaseoWorktreesBaseRoot({
+            paseoHome: this.dependencies.paseoHome,
+            worktreesRoot: this.dependencies.paseoWorktreesBaseRoot,
+          }),
+          chats: this.dependencies,
+          workspaceIds: this.workspaceIds,
+        }).catch((error) => {
+          throw new WorktreeTeardownError(error.message, []);
+        });
         await runWorktreeTeardownCommands({
           worktreePath: this.path,
           teardownCwd: teardownTarget.cwd,
@@ -285,7 +271,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       if (error instanceof WorktreeTeardownError) {
         this.dependencies.sessionLogger?.warn(
           { err: error, targetPath: this.path, requestId: options.requestId },
-          "Worktree teardown failed during archive; workspace already archived",
+          `KEEP cleanup: ${error.message}`,
         );
         return {
           status: "failed",
@@ -304,7 +290,9 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       // manager is still removing files on disk.
       await deletePaseoWorktree({
         cwd: this.descriptor.mainRepoRoot,
-        worktreePath: this.path,
+        worktreePath: this.descriptor.path,
+        chats: this.dependencies,
+        workspaceIds: this.workspaceIds,
         teardownCwds: [],
         worktreesRoot: this.descriptor.paseoWorktreesRoot ?? undefined,
         paseoHome: this.dependencies.paseoHome,
@@ -326,7 +314,7 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
     } catch (error) {
       this.dependencies.sessionLogger?.warn(
         { err: error, targetPath: this.path },
-        "Worktree disk removal failed during archive; workspace already archived",
+        `KEEP cleanup: ${error instanceof Error ? error.message : String(error)}`,
       );
       return {
         status: "retained",
@@ -346,6 +334,9 @@ export function createBackingFromDescriptor(
     ArchiveDependencies,
     | "paseoHome"
     | "paseoWorktreesBaseRoot"
+    | "agentManager"
+    | "agentStorage"
+    | "listActiveWorkspaces"
     | "worktreeManagers"
     | "workspaceGitService"
     | "projectConfigStore"
@@ -459,7 +450,7 @@ export async function resolveWorkspaceBackingDescriptor(
   }
   if (workspace.isPaseoOwnedWorktree && workspace.worktreeRoot && workspace.mainRepoRoot) {
     return {
-      path: resolve(workspace.worktreeRoot),
+      path: workspace.worktreeRoot,
       isPaseoOwnedWorktree: true,
       isPaseoOwnedDirectory: false,
       expectsPaseoOwnership: true,

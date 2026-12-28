@@ -1,3 +1,9 @@
+import { WorkspaceAutoName } from "../workspace-auto-name.js";
+import { AgentManager } from "../agent/agent-manager.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
+import { localMain } from "../../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -51,6 +57,7 @@ function createGitRepo(): { tempDir: string; repoDir: string; paseoHome: string 
     cwd: repoDir,
     stdio: "pipe",
   });
+  localMain(repoDir);
   return { tempDir, repoDir, paseoHome };
 }
 
@@ -105,6 +112,7 @@ function createDeps(input: {
       archiveSnapshot: vi.fn(async () => undefined),
     },
     agentStorage: {
+      listAll: async () => [],
       listByWorkspace: vi.fn(async () => []),
     },
     findWorkspaceIdForCwd: vi.fn(async () => null),
@@ -234,9 +242,9 @@ describe("WorkspaceArchive safety engine", () => {
     expect(result).toMatchObject({
       status: "archived",
       archivedWorkspaceIds: ["wks_unpushed"],
-      removedDirectory: true,
+      removedDirectory: false,
     });
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("inspecting a truly archived workspace returns an error", async () => {
@@ -628,7 +636,7 @@ describe("WorkspaceArchive safety engine", () => {
       removedDirectory: false,
       directoryLeftBehind: {
         path: worktree.worktreePath,
-        reason: "The worktree has uncommitted changes.",
+        reason: expect.stringContaining("dirty.txt"),
       },
     });
     expect(existsSync(worktree.worktreePath)).toBe(true);
@@ -648,6 +656,7 @@ describe("WorkspaceArchive safety engine", () => {
       stdio: "pipe",
     });
 
+    localMain(repoDir);
     const worktree = await createWorktree({
       cwd: repoDir,
       worktreeSlug: "teardown-fail",
@@ -752,7 +761,7 @@ describe("WorkspaceArchive safety engine", () => {
       };
     }
 
-    test("archives an empty managed directory silently and removes it", async () => {
+    test("archives an empty managed directory and retains it", async () => {
       const { paseoHome, managedDir, workspace } = createManagedWorkspace();
       const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
       const archive = createWorkspaceArchive(deps);
@@ -768,10 +777,10 @@ describe("WorkspaceArchive safety engine", () => {
       expect(result).toMatchObject({
         status: "archived",
         archivedWorkspaceIds: [workspace.workspaceId],
-        removedDirectory: true,
+        removedDirectory: false,
       });
-      expect(result).not.toHaveProperty("directoryLeftBehind");
-      expect(existsSync(managedDir)).toBe(false);
+      expect(result).toHaveProperty("directoryLeftBehind");
+      expect(existsSync(managedDir)).toBe(true);
       expect(existsSync(path.join(paseoHome, "workspaces"))).toBe(true);
     });
 
@@ -864,7 +873,7 @@ describe("WorkspaceArchive safety engine", () => {
       ]);
     });
 
-    test("force deletes a non-empty managed directory including .git", async () => {
+    test("force keeps a non-empty managed directory including .git", async () => {
       const { paseoHome, managedDir, workspace } = createManagedWorkspace();
       execFileSync("git", ["init", "-b", "main"], { cwd: managedDir, stdio: "pipe" });
       writeFileSync(path.join(managedDir, "work.txt"), "x");
@@ -876,8 +885,8 @@ describe("WorkspaceArchive safety engine", () => {
         requestId: "req-force",
       });
 
-      expect(result).toMatchObject({ status: "archived", removedDirectory: true });
-      expect(existsSync(managedDir)).toBe(false);
+      expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+      expect(existsSync(managedDir)).toBe(true);
     });
 
     test("a file written between the check and a non-forced disposal survives", async () => {
@@ -1151,8 +1160,8 @@ describe("WorkspaceArchive safety engine", () => {
 
     const [childResult, parentResult] = await Promise.all([childArchive, parentArchive]);
     expect(childResult).toMatchObject({ status: "archived", removedDirectory: false });
-    expect(parentResult).toMatchObject({ status: "archived", removedDirectory: true });
-    expect(existsSync(managedDir)).toBe(false);
+    expect(parentResult).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(existsSync(managedDir)).toBe(true);
   });
 
   test("PaseoWorktreeBacking invalidates worktrees and schedules main-repo refresh only after disposal removes the directory", async () => {
@@ -1259,4 +1268,91 @@ describe("WorkspaceArchive safety engine", () => {
     expect(spies.invalidateWorktrees).not.toHaveBeenCalled();
     expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
   });
+});
+
+test("archive keeps the folder during slow branch naming and removes it when naming finishes", async () => {
+  const { repoDir, paseoHome } = createGitRepo();
+  const { worktreePath: cwd } = await createWorktree({
+    cwd: repoDir,
+    paseoHome,
+    worktreeSlug: "naming",
+    source: { kind: "branch-off", branchName: "naming", baseBranch: "main" },
+  });
+  const workspaceId = "naming";
+  const now = new Date().toISOString();
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId: null,
+    cwd,
+    kind: "worktree",
+    worktreeRoot: cwd,
+    isPaseoOwnedWorktree: true,
+    mainRepoRoot: repoDir,
+    displayName: "naming",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+  const logger = createTestLogger();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const hidden = Promise.withResolvers<void>();
+  const agentManager = new AgentManager({
+    logger,
+    clients: createTestAgentClients({
+      beforeTurnComplete: async () => {
+        started.resolve();
+        await finish.promise;
+      },
+    }),
+  });
+  deps.agentManager = agentManager;
+  deps.emitWorkspaceUpdatesForWorkspaceIds = async () => {
+    if (!(await deps.listActiveWorkspaces()).length) hidden.resolve();
+  };
+  const autoName = new WorkspaceAutoName({
+    agentManager,
+    logger,
+    workspaceRegistry: { update: vi.fn() },
+    workspaceGitService:
+      deps.workspaceGitService as import("../workspace-git-service.js").WorkspaceGitService,
+    projectConfigStore: deps.projectConfigStore,
+    providerSnapshotManager:
+      {} as import("../agent/provider-snapshot-manager.js").ProviderSnapshotManager,
+    readDaemonConfig: () => ({}),
+    gitMutation: { notifyGitMutation: vi.fn() },
+    emitWorkspaceUpdateForCwd: vi.fn(),
+    emitWorkspaceUpdateForWorkspaceId: vi.fn(),
+    generateWorkspaceName: async () => {
+      const agent = await agentManager.createAgent(
+        { provider: "codex", cwd, internal: true, title: "Branch name generator" },
+        undefined,
+        { persistSession: false, workspaceId: undefined },
+      );
+      try {
+        await agentManager.runAgent(agent.id, "Name the branch");
+      } finally {
+        await agentManager.closeAgent(agent.id);
+        await agentManager.deleteAgentState(agent.id);
+      }
+      return null;
+    },
+  });
+  autoName.scheduleForWorktree({ workspace, firstAgentContext: { prompt: "Name the branch" } });
+  await started.promise;
+  const archive = createWorkspaceArchive(deps, { autoName }).archive({
+    scope: { kind: "workspace", workspaceId },
+    requestId: "archive-naming",
+  });
+  try {
+    await hidden.promise;
+    await deps.workspaceArchiveOperations!.withCheckout(cwd, async () =>
+      expect(existsSync(cwd)).toBe(true),
+    );
+  } finally {
+    finish.resolve();
+  }
+  const result = await archive;
+  expect(result).toMatchObject({ status: "archived", removedDirectory: true });
+  expect(existsSync(cwd)).toBe(false);
 });

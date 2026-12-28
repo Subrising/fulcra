@@ -22,8 +22,7 @@ import {
   readPaseoWorktreeMetadata,
   writePaseoWorktreeMetadata,
 } from "../../../utils/worktree-metadata.js";
-import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
-import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
+import { createWorktree } from "../../../utils/worktree.js";
 import {
   FileBackedProjectRegistry,
   FileBackedWorkspaceRegistry,
@@ -249,7 +248,7 @@ describe("workspace recovery", () => {
       "Selected project directory is missing from the recreated worktree",
     );
     expect(unarchived).toEqual([]);
-    expect(existsSync(worktreeRoot)).toBe(false);
+    expect(existsSync(worktreeRoot)).toBe(true);
     expect(
       execFileSync("git", ["worktree", "list", "--porcelain"], {
         cwd: repoDir,
@@ -257,7 +256,7 @@ describe("workspace recovery", () => {
       })
         .toString()
         .includes("without-subproject"),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   test("keeps the workspace archived when its persisted source repository is missing", async () => {
@@ -559,12 +558,8 @@ async function createBaseRecoveryFixture(
         workspaceRegistry: registry,
       });
     }
-    await deletePaseoWorktree({
-      cwd: repoDir,
-      worktreePath: workspace.cwd,
-      paseoHome,
-      projectConfigStore: createTestProjectConfigStore(),
-    });
+    // Simulate a checkout removed outside the daemon.
+    execFileSync("git", ["worktree", "remove", workspace.cwd], { cwd: repoDir, stdio: "pipe" });
     expect(existsSync(workspace.cwd)).toBe(false);
   }
   return { workspace, registry, service, paseoHome, repoDir, tempDir, archiveAndRemove };
@@ -782,6 +777,10 @@ test("restores the archived detached checkout at its recorded commit", async () 
     cwd: fixture.workspace.cwd,
     encoding: "utf8",
   }).trim();
+  // Reproduce the retention ref left by a historical archive before garbage collection.
+  execFileSync("git", ["update-ref", `refs/paseo/kept-commits/${commit}`, commit], {
+    cwd: fixture.repoDir,
+  });
   await fixture.archiveAndRemove();
   expect(await fixture.registry.get(fixture.workspace.workspaceId)).toMatchObject({
     branch: "feature",
@@ -969,11 +968,10 @@ describe("recovery approval ownership for shared archived history", () => {
       isPaseoOwnedWorktree: true,
     });
     await workspaceRegistry.archive(olderApproved.workspaceId, "2026-04-01T00:00:00.000Z");
-    await deletePaseoWorktree({
+    // Simulate a checkout removed outside the daemon.
+    execFileSync("git", ["worktree", "remove", firstWorktree.worktreePath], {
       cwd: repoDir,
-      worktreePath: firstWorktree.worktreePath,
-      paseoHome,
-      projectConfigStore: createTestProjectConfigStore(),
+      stdio: "pipe",
     });
 
     const untrustedSource = {
@@ -1005,11 +1003,10 @@ describe("recovery approval ownership for shared archived history", () => {
     });
     await workspaceRegistry.archive(laterUntrusted.workspaceId, "2026-04-02T00:00:00.000Z");
     if (!options.keepLatestCheckoutOnDisk) {
-      await deletePaseoWorktree({
+      // Simulate a checkout removed outside the daemon.
+      execFileSync("git", ["worktree", "remove", secondWorktree.worktreePath], {
         cwd: repoDir,
-        worktreePath: secondWorktree.worktreePath,
-        paseoHome,
-        projectConfigStore: createTestProjectConfigStore(),
+        stdio: "pipe",
       });
     }
 

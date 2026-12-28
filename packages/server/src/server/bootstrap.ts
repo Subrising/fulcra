@@ -1521,7 +1521,10 @@ async function assemblePaseoDaemon({
     getWorkspace: (workspaceIdToCheck) => workspaceRegistry.get(workspaceIdToCheck),
   });
   const workspaceArchiveFactory: WorkspaceArchiveFactory = (archiveDeps) =>
-    createWorkspaceArchive(archiveDeps, { extraChecks: [pluginWorkspaceArchiveCheck] });
+    createWorkspaceArchive(archiveDeps, {
+      autoName: workspaceAutoName,
+      extraChecks: [pluginWorkspaceArchiveCheck],
+    });
   const buildDaemonWorkspaceArchiveDependencies = (
     overrides: Partial<ArchiveDependencies> = {},
   ): ArchiveDependencies => ({

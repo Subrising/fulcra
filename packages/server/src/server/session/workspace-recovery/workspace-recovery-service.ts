@@ -12,7 +12,7 @@ import {
   resolveOwnedManagedWorkspaceRoot,
 } from "../../../utils/managed-workspace.js";
 import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
-import { runGitCommand } from "../../../utils/run-git-command.js";
+
 import { setPaseoWorktreeUntrustedSource } from "../../../utils/worktree-metadata.js";
 import {
   createWorktree,
@@ -234,12 +234,6 @@ export function createWorkspaceRecoveryService(deps: {
         branchName: `restored/${randomUUID().slice(0, 8)}`,
         baseRef: await resolveRecoveryBase(sourceRepoRoot, workspace.baseBranch),
       };
-    }
-
-    try {
-      await runGitCommand(["worktree", "prune"], { cwd: sourceRepoRoot, timeout: 30_000 });
-    } catch {
-      // A stale worktree registration is not guaranteed; creation reports any real conflict.
     }
 
     let previousWorktreePath = workspace.worktreeRoot;

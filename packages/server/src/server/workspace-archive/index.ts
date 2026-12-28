@@ -11,6 +11,7 @@ import {
   type ArchiveDependencies,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
+import type { WorkspaceAutoName } from "../workspace-auto-name.js";
 import type { UntrustedWorkspaceSource } from "../workspace-automation-gate.js";
 import {
   backingKeyForPath,
@@ -82,6 +83,7 @@ export interface WorkspaceArchiveRequest {
 }
 
 export interface WorkspaceArchiveOptions {
+  autoName?: Pick<WorkspaceAutoName, "waitForNaming">;
   /** Check sources beyond the built-in ones, such as plugin `workspace.archive.before` hooks. */
   extraChecks?: readonly WorkspaceArchiveCheck[];
 }
@@ -131,6 +133,7 @@ export interface WorkspaceArchive {
 export type WorkspaceArchiveFactory = (dependencies: ArchiveDependencies) => WorkspaceArchive;
 
 interface ResolvedArchiveTarget {
+  isWorktree: boolean;
   backing: WorkspaceBacking | null;
   teardownTargets: Array<{ workspaceId: string; cwd: string }>;
   checkoutWorkspaceIds: string[];
@@ -275,7 +278,19 @@ export function createWorkspaceArchive(
 
     checkpoint();
 
-    const runArchive = async (): Promise<WorkspaceArchiveRunResult> => {
+    const operations = dependencies.workspaceArchiveOperations;
+    const backingKey = operations
+      ? await resolveScopeBackingKey(dependencies, request.scope)
+      : null;
+    function withBacking<T>(run: () => Promise<T>): Promise<T> {
+      if (!operations || !backingKey) return run();
+      return operations.withBacking
+        ? operations.withBacking(backingKey, run)
+        : operations.withCheckout(backingKey, run);
+    }
+    const runArchive = async (): Promise<
+      WorkspaceArchiveRunResult | (() => Promise<ArchivedWorkspaceResult>)
+    > => {
       checkpoint();
       const target = await resolveArchiveTarget(dependencies, request.scope);
       const targetWorkspaceIds = target.workspaceIds;
@@ -322,9 +337,6 @@ export function createWorkspaceArchive(
         dependencies.markWorkspaceArchiving(targetWorkspaceIds, archivedAt);
       }
 
-      let removedDirectory = false;
-      let directoryLeftBehind: { path: string; reason: string } | undefined;
-
       try {
         if (targetWorkspaceIds.length > 0) {
           await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
@@ -343,9 +355,19 @@ export function createWorkspaceArchive(
         );
         checkpoint();
 
-        if (target.backing !== null) {
-          const removal = await disposeBackingAfterRecordArchive({
-            backing: target.backing,
+        const result: ArchivedWorkspaceResult = {
+          status: "archived",
+          archivedAt,
+          archivedAgentIds: Array.from(archivedAgents),
+          archivedWorkspaceIds,
+          removedDirectory: false,
+        };
+        const backing = target.backing;
+        if (!backing) return result;
+        const dispose = async () => ({
+          ...result,
+          ...(await disposeBackingAfterRecordArchive({
+            backing,
             dependencies,
             teardownTargets: target.teardownTargets,
             checkoutWorkspaceIds: target.checkoutWorkspaceIds,
@@ -354,18 +376,30 @@ export function createWorkspaceArchive(
             force: request.force ?? false,
             signal,
             checkpoint,
-          });
-          removedDirectory = removal.removedDirectory;
-          directoryLeftBehind = removal.directoryLeftBehind;
-        }
+          })),
+        });
+        const naming =
+          target.isWorktree && options.autoName?.waitForNaming(target.setupWorkspaceIds, signal);
+        if (!naming) return await dispose();
 
-        return {
-          status: "archived",
-          archivedAt,
-          archivedAgentIds: Array.from(archivedAgents),
-          archivedWorkspaceIds,
-          removedDirectory,
-          ...(directoryLeftBehind ? { directoryLeftBehind } : {}),
+        // Publish removal and release the backing before waiting. A restore may use it meanwhile.
+        return async () => {
+          await naming;
+          checkpoint();
+          return withBacking(async () => {
+            checkpoint();
+            if (
+              !(await isBackingUnreferenced(
+                await dependencies.listActiveWorkspaces(),
+                backing.path,
+                new Set(),
+                dependencies,
+              ))
+            )
+              return result;
+            checkpoint();
+            return dispose();
+          });
         };
       } finally {
         if (targetWorkspaceIds.length > 0) {
@@ -375,16 +409,8 @@ export function createWorkspaceArchive(
       }
     };
 
-    const backingKey = dependencies.workspaceArchiveOperations
-      ? await resolveScopeBackingKey(dependencies, request.scope)
-      : null;
-    if (dependencies.workspaceArchiveOperations && backingKey) {
-      if (dependencies.workspaceArchiveOperations.withBacking) {
-        return dependencies.workspaceArchiveOperations.withBacking(backingKey, runArchive);
-      }
-      return dependencies.workspaceArchiveOperations.withCheckout(backingKey, runArchive);
-    }
-    return runArchive();
+    const outcome = await withBacking(runArchive);
+    return typeof outcome === "function" ? outcome() : outcome;
   }
 
   async function archiveOneInSet(
@@ -616,6 +642,7 @@ async function resolveArchiveTarget(
         "Workspace not found for archive-by-scope; skipping",
       );
       return {
+        isWorktree: false,
         backing: null,
         teardownTargets: [],
         checkoutWorkspaceIds: [],
@@ -649,6 +676,7 @@ async function resolveArchiveTarget(
     );
     return {
       backing,
+      isWorktree: descriptor.isPaseoOwnedWorktree,
       teardownTargets: isArchived ? [] : [{ workspaceId, cwd: record.cwd }],
       checkoutWorkspaceIds,
       setupWorkspaceIds: [workspaceId],
@@ -684,6 +712,7 @@ async function resolveArchiveTarget(
   );
   return {
     backing,
+    isWorktree: resolvedDescriptor.isPaseoOwnedWorktree,
     teardownTargets: targetWorkspaces.map((workspace) => ({
       workspaceId: workspace.workspaceId,
       cwd: workspace.cwd,

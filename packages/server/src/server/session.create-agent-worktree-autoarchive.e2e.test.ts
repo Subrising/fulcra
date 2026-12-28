@@ -1,3 +1,4 @@
+import { allowCleanRemoval } from "../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -127,6 +128,7 @@ async function createAgentInBranchOffWorktree(options?: {
 
 test("create_agent_request creates a worktree and auto-archives both after the first turn", async () => {
   const repoDir = createGitRepo();
+  allowCleanRemoval(repoDir);
   const worktree: CreateAgentWorktreeTarget = {
     mode: "branch-off",
     newBranch: "agent-lifecycle-dispatch-test",
@@ -181,6 +183,7 @@ test("create_agent_request creates a worktree and auto-archives both after the f
 
 test("create_agent_request auto-archives a nested workspace from an existing Paseo worktree", async () => {
   const repoDir = createGitRepoWithNestedDirectory();
+  allowCleanRemoval(repoDir);
   const source = await createAgentInBranchOffWorktree({ branchName: "nested-source", repoDir });
   await ctx.client.waitForFinish(source.agentId, 10000);
   const nestedCwd = path.join(source.worktreePath, "packages", "app");
@@ -231,6 +234,7 @@ test("create_agent_request auto-archives a nested workspace from an existing Pas
 
 test("failed nested worktree creation cleans up the created workspace and backing directory", async () => {
   const repoDir = createGitRepoWithNestedDirectory();
+  allowCleanRemoval(repoDir);
   const source = await createAgentInBranchOffWorktree({
     branchName: "nested-failure-source",
     repoDir,
@@ -348,6 +352,7 @@ test("create_agent_request with worktree but no autoArchive leaves agent and wor
 
 test("archiving a created worktree removes the directory on last reference", async () => {
   const created = await createAgentInBranchOffWorktree();
+  allowCleanRemoval(created.repoDir);
 
   await ctx.client.waitForFinish(created.agentId, 10000);
   await ctx.client.archivePaseoWorktree({ worktreePath: created.worktreePath });

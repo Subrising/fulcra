@@ -53,6 +53,7 @@ export class WorkspaceAutoName {
   private readonly emitWorkspaceUpdateForWorkspaceId: (workspaceId: string) => Promise<void>;
   private readonly logger: pino.Logger;
   private readonly generateWorkspaceName: WorkspaceNameGenerator;
+  private readonly pending = new Map<Promise<void>, string>();
 
   constructor(options: WorkspaceAutoNameOptions) {
     this.agentManager = options.agentManager;
@@ -83,6 +84,7 @@ export class WorkspaceAutoName {
           currentSelection: context.currentSelection ?? null,
         }),
       {
+        workspaceId: input.workspace.workspaceId,
         cwd: input.workspace.cwd,
         message: "Failed to auto-name worktree branch",
       },
@@ -103,7 +105,11 @@ export class WorkspaceAutoName {
           ...input,
           currentSelection: context.currentSelection ?? null,
         }),
-      { cwd: input.cwd, message: "Failed to auto-name directory workspace title" },
+      {
+        workspaceId: input.workspaceId,
+        cwd: input.cwd,
+        message: "Failed to auto-name directory workspace title",
+      },
     );
   }
 
@@ -216,11 +222,32 @@ export class WorkspaceAutoName {
     });
   }
 
-  private schedule(run: () => Promise<void>, context: { cwd: string; message: string }): void {
-    setTimeout(() => {
-      void run().catch((error) => {
-        this.logger.warn({ err: error, cwd: context.cwd }, context.message);
-      });
-    }, 0);
+  waitForNaming(workspaceIds: readonly string[], signal: AbortSignal): Promise<void> | undefined {
+    const jobs = Array.from(this.pending)
+      .filter(([, id]) => workspaceIds.includes(id))
+      .map(([job]) => job);
+    if (!jobs.length || signal.aborted) return;
+    let stop!: () => void;
+    const interrupted = new Promise<void>((resolve) => {
+      stop = resolve;
+    });
+    const timer = setTimeout(stop, 5 * 60_000);
+    signal.addEventListener("abort", stop, { once: true });
+    return Promise.race([Promise.allSettled(jobs), interrupted]).then(() => {
+      clearTimeout(timer);
+      return signal.removeEventListener("abort", stop);
+    });
+  }
+
+  private schedule(
+    run: () => Promise<void>,
+    context: { workspaceId: string; cwd: string; message: string },
+  ): void {
+    // Track the delay and the entire generation, including fallback providers.
+    const job = new Promise<void>((resolve) => setTimeout(resolve, 0)).then(run).catch((error) => {
+      this.logger.warn({ err: error, cwd: context.cwd }, context.message);
+    });
+    this.pending.set(job, context.workspaceId);
+    void job.then(() => this.pending.delete(job));
   }
 }

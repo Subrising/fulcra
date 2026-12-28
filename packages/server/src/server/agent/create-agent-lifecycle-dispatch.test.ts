@@ -197,7 +197,7 @@ test("failed create cleanup skips teardown commands for an unapproved cross-repo
     createdWorktree.workspace.workspaceId,
   );
   expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(true);
-  expect(existsSync(createdWorktree.worktree.worktreePath)).toBe(false);
+  expect(existsSync(createdWorktree.worktree.worktreePath)).toBe(true);
   expect(existsSync(marker)).toBe(false);
 });
 
@@ -218,7 +218,7 @@ test("first-turn auto-archive skips teardown commands for an unapproved cross-re
     createdWorktree.workspace.workspaceId,
   );
   expect(archived.has(createdWorktree.workspace.workspaceId)).toBe(true);
-  expect(existsSync(createdWorktree.worktree.worktreePath)).toBe(false);
+  expect(existsSync(createdWorktree.worktree.worktreePath)).toBe(true);
   expect(existsSync(marker)).toBe(false);
 });
 

@@ -814,7 +814,10 @@ describe("Hub relationship", () => {
 
     expect(relationship.activeOwnedAgentIds()).toEqual([]);
     expect(await relationship.durableOwnedAgentIds()).toEqual([]);
-    expect(await relationship.listedWorktrees()).toHaveLength(1);
+    expect(await relationship.retainedWorktrees()).toEqual([
+      { exists: true, listed: true },
+      { exists: true, listed: true },
+    ]);
   });
 
   test("re-enrollment gives the same daemon fresh execution authority", async () => {
