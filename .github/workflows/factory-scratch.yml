@@ -1,0 +1,68 @@
+name: Factory scratch
+on:
+  push:
+    branches: ["factory-scratch/**"]
+permissions:
+  contents: read
+  actions: read
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+jobs:
+  proof:
+    name: ${{ matrix.part }} ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: server, os: ubuntu-24.04 }
+          - { part: server, os: windows-2025 }
+          - { part: web, os: ubuntu-24.04 }
+          - { part: control, os: ubuntu-24.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      E2E_WEB_DIST_DIR: packages/app/dist
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: node scripts/npm-retry.mjs ci
+      - if: matrix.part == 'control'
+        run: |
+          B=ca337dac1668c42a2208b13b2833c732c38d8091
+          git diff --name-only --diff-filter=A $B HEAD | grep -v -E "archive-guard.(spec|e2e.test).ts|factory-scratch" | xargs rm -f
+          git diff --name-only --diff-filter=M $B HEAD | xargs git checkout $B --
+      - run: npm run build:app-deps
+      - run: npm run build --workspace=@getpaseo/server && npm run build --workspace=@getpaseo/cli
+      - if: matrix.part != 'server'
+        run: cd packages/app && npx expo export --platform web
+      - if: matrix.part != 'server'
+        run: npx playwright install --with-deps chromium webkit
+      - name: Run
+        run: |
+          set +e
+          clean(){ sed -E 's/\x1b\[[0-9;]*m//g' o.log; }
+          if [ ${{ matrix.part }} != web ]; then
+            (cd packages/server; npx vitest run src/server/archive-guard.e2e.test.ts --no-color > ../../o.log 2>&1); clean | grep -E "Tests |✓|×|FAIL |^ *(Error|AssertionError|TypeError):|^ *(❯|Expected|Received)" | cut -c1-300 | head -60 | sed "s/^/RESULT SERVER ${{ matrix.part }} ${{ matrix.os }} /"
+          fi
+          [ ${{ matrix.part }} = server ] && exit 0
+          [ -e packages/server/dist/server/web-ui ] || cp -R packages/app/dist packages/server/dist/server/web-ui
+          export FULCRA_LEDGER_DIR=$(mktemp -d)
+          for b in chromium webkit; do export ROWS_ENGINE=$b
+            (cd packages/app; npm run test:e2e -- e2e/browser/archive-guard.spec.ts --workers=1 --retries=0 --output=/tmp/pw-$b > ../../o.log 2>&1); clean | grep -E "^ +[0-9]+ (failed|passed|flaky|skipped)|^ +(Error|TimeoutError):|^ +> +[0-9]+ |Locator:|Expected|Received" | cut -c1-330 | head -40 | sed "s/^/RESULT WEB ${{ matrix.part }} $b /"; done
+          exit 0
+      - if: always() && matrix.part != 'server'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.part == 'web' && 'look' || 'control-look' }}
+          path: |
+            packages/app/test-results/look/
+            /tmp/pw-*/**/*.png
+          retention-days: 3
