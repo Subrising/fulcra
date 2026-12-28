@@ -155,6 +155,25 @@ describe("AgentStorage", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  test("keeps the previous session record when the temporary file cannot sync", async () => {
+    const agent = createManagedAgent({ cwd: tmpDir });
+    await storage.applySnapshot(agent, { title: "previous" });
+    const file = findRecordFile(storagePath, agent.id);
+    const handle = await fs.open(file, "r");
+    const prototype: typeof handle = Object.getPrototypeOf(handle);
+    await handle.close();
+    const error = new Error("session file sync failed");
+    const sync = vi.spyOn(prototype, "sync").mockRejectedValueOnce(error);
+    try {
+      await expect(storage.applySnapshot(agent, { title: "next" })).rejects.toBe(error);
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(await fs.readFile(file, "utf8")).title).toBe("previous");
+      expect(await fs.readdir(path.dirname(file))).toEqual([path.basename(file)]);
+    } finally {
+      sync.mockRestore();
+    }
+  });
+
   test("preserves records after saving and reloading a directory with different capitalization", async () => {
     const cwd = path.join(tmpDir, "Work");
     const alternateCwd = path.join(tmpDir, "work");
