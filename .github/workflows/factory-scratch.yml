@@ -1,0 +1,42 @@
+name: Factory scratch
+on:
+  push:
+    branches: ["factory-scratch/**"]
+permissions:
+  contents: read
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+jobs:
+  hold:
+    name: ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [alone, load1, load2, load3, late-new, late-old]
+    runs-on: windows-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: node scripts/npm-retry.mjs ci
+      - run: npm run build:server
+      - name: Run
+        shell: bash
+        working-directory: packages/server
+        run: |
+          set +e
+          H=src/server/connected-hosts/hosts.e2e.test.ts
+          case ${{ matrix.part }} in late-*) node -e 'const f="src/server/agent/agent-messages/delivery.ts",fs=require("fs");let s=fs.readFileSync(f,"utf8");const a="async waitForDispatch(recipientId, signal) {";if(!s.includes(a))process.exit(3);fs.writeFileSync(f,s.replace(a,a+"await new Promise(r=>setTimeout(r,150)); if(signal.aborted) throw new DOMException(\"Wait aborted\",\"AbortError\");"))' || echo "RESULT late patch failed";; esac
+          [ ${{ matrix.part }} = late-old ] && git checkout ca337dac1668c42a2208b13b2833c732c38d8091 -- $H
+          show(){ sed -E 's/\x1b\[[0-9;]*m//g' o.log | grep -E "FAIL |AssertionError|^ *Error:|^ +Tests " | cut -c1-400 | sed "s/^/RESULT ${{ matrix.part }} $1 /"; }
+          case ${{ matrix.part }} in
+          alone) for i in $(seq 1 20); do npx vitest run $H -t "physical link drop once initial turn has settled" --retry=0 --no-color --disableConsoleIntercept > o.log 2>&1; show $i; done ;;
+          late*) for i in 1 2 3; do npx vitest run $H -t "physical link drop once initial turn has settled .timeout" --retry=0 --no-color --disableConsoleIntercept > o.log 2>&1; show $i; done ;;
+          load*) for i in $(seq 1 7); do npx vitest run --fileParallelism $H src/server/daemon-e2e/daemon-shutdown.e2e.test.ts src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts src/server/creation/creation.e2e.test.ts src/server/plugins/lifecycle.e2e.test.ts src/server/plugins/plugin-subscriptions.e2e.test.ts src/server/owned-subscriptions.e2e.test.ts src/server/daemon-e2e/models.e2e.test.ts --retry=0 --no-color --disableConsoleIntercept > o.log 2>&1; show $i; done ;;
+          esac
+          exit 0
