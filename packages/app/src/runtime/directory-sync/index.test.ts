@@ -886,28 +886,32 @@ describe("DirectorySync session readiness", () => {
     directory.dispose();
   });
 
-  it("reconciles agent changes on top of the accepted cached baseline", async () => {
+  function cachedDirectory(saved = true) {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
     const cachedAgent = createAgent(serverId, "cached-agent");
-    const releaseNetwork = client.holdAgentFetch();
+    const archived = { ...createAgent(serverId, "archived"), archivedAt: new Date() };
+    const error = vi.fn();
     const directory = new DirectorySync(
       serverId,
       {
         onAgentStoppedRunning: () => undefined,
         markAgentLoading: () => undefined,
         markAgentReady: () => undefined,
-        markAgentError: () => undefined,
+        markAgentError: error,
       },
       {
         readAgent: async () => undefined,
         readWorkspace: async () => undefined,
         readDirectory: async () => ({
-          agents: new Map([[cachedAgent.id, cachedAgent]]),
+          agents: new Map([
+            [cachedAgent.id, cachedAgent],
+            [archived.id, archived],
+          ]),
           workspaces: new Map(),
           projects: new Map(),
-          checkpoint: { agents: { generation: "g", afterSeq: 7 } },
+          checkpoint: saved ? { agents: { generation: "g", afterSeq: 7 } } : {},
         }),
         commitDirectoryMutations: () => undefined,
       },
@@ -926,6 +930,13 @@ describe("DirectorySync session readiness", () => {
       features: { workspaceMultiplicity: true, directorySync: true },
     });
 
+    const fetch = vi.spyOn(client, "fetchAgents");
+    return { client, directory, serverId, cachedAgent, archived, fetch, error };
+  }
+
+  it("reconciles agent changes on top of the accepted cached baseline", async () => {
+    const { client, directory, serverId, cachedAgent, fetch } = cachedDirectory();
+    const releaseNetwork = client.holdAgentFetch();
     const refresh = directory.refreshAgents();
     await expect.poll(() => client.fetchAgentsCalls).toBe(1);
     releaseNetwork({
@@ -936,108 +947,22 @@ describe("DirectorySync session readiness", () => {
     });
     await refresh;
 
-    expect(client.lastAgentOptions).toHaveProperty("sync", {});
+    expect(fetch.mock.calls[0]?.[0]).toMatchObject({
+      sync: { generation: "g", afterSeq: 7 },
+    });
     expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(true);
     directory.dispose();
   });
 
-  it("restores an open question after restart before resuming agent changes", () =>
-    checkRestart(false));
+  const emptyPage: AgentFetchResult = {
+    requestId: "agents",
+    entries: [],
+    pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+  };
 
-  it("keeps a newer timeline answer when the first directory response arrives late", () =>
-    checkRestart(true));
-
-  it("keeps a timeline answer with the same timestamp as the held question", () =>
-    checkRestart("equal"));
-
-  it("keeps a new timeline chat with its draft and queue unless a buffered update removes it", async () => {
-    const { serverId, client, directory, cachedAgent, releaseNetwork, refresh, resumed } =
-      await startRestart();
-    Object.assign(client, {
-      fetchAgentTimeline: async (id: string) => ({
-        agent: projectAgentSnapshot(createAgent(serverId, id)),
-      }),
-    });
-    await directory.fetchTimeline("added", {});
-    await directory.fetchTimeline("removed", {});
-    const draftKey = buildDraftStoreKey({ serverId, agentId: "added" });
-    useDraftStore.getState().editDraftText({ draftKey, text: "draft" });
-    const queue = [{ id: "queued", text: "next", attachments: [] }];
-    useSessionStore.getState().setQueuedMessages(serverId, new Map([["added", queue]]));
-    client.emit({ type: "agent_update", payload: { kind: "remove", agentId: "removed" } });
-    releaseNetwork({
-      requestId: "agents",
-      entries: [],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      sync: {
-        generation: "g",
-        headSeq: 8,
-        mode: resumed ? "changes" : "snapshot",
-        removals: resumed ? [{ id: cachedAgent.id, seq: 8 }] : [],
-      },
-    });
-    await refresh;
-    const session = useSessionStore.getState().sessions[serverId]!;
-    expect.soft([...session.agents.keys()]).toEqual(["added"]);
-    expect.soft(session.queuedMessages.get("added")).toEqual(queue);
-    expect.soft(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("draft");
-    useDraftStore.getState().clearDraftInput({ draftKey });
-    directory.dispose();
-  });
-
-  async function startRestart() {
-    const serverId = "cached-agent-changes";
-    serverIds.add(serverId);
-    const client = new FakeDirectoryClient();
-    const cachedAgent = createAgent(serverId, "cached-agent");
-    const releaseNetwork = client.holdAgentFetch();
-    const directory = new DirectorySync(
-      serverId,
-      {
-        onAgentStoppedRunning: () => undefined,
-        markAgentLoading: () => undefined,
-        markAgentReady: () => undefined,
-        markAgentError: () => undefined,
-      },
-      {
-        readAgent: async () => undefined,
-        readWorkspace: async () => undefined,
-        readDirectory: async () => ({
-          agents: new Map([[cachedAgent.id, cachedAgent]]),
-          workspaces: new Map(),
-          projects: new Map(),
-          checkpoint: { agents: { generation: "g", afterSeq: 7 } },
-        }),
-        commitDirectoryMutations: () => undefined,
-      },
-    );
-    directory.connectionChanged({
-      client: client as unknown as DaemonClient,
-      status: "online",
-      source: { clientGeneration: 1, connectionEpoch: 1 },
-    });
-    const store = useSessionStore.getState();
-    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
-    store.updateSessionServerInfo(serverId, {
-      serverId,
-      hostname: null,
-      version: "test",
-      features: { workspaceMultiplicity: true, directorySync: true },
-    });
-
-    const refresh = directory.refreshAgents({ subscribe: {} });
-    await expect.poll(() => client.fetchAgentsCalls).toBe(1);
-    const resumed = expect
-      .objectContaining({
-        sync: { generation: "g", afterSeq: 7 },
-      })
-      .asymmetricMatch(client.lastAgentOptions);
-    return { serverId, client, directory, cachedAgent, releaseNetwork, refresh, resumed };
-  }
-
-  async function checkRestart(answered: boolean | "equal") {
-    const { serverId, client, directory, cachedAgent, releaseNetwork, refresh, resumed } =
-      await startRestart();
+  async function restart() {
+    const fixture = cachedDirectory();
+    const { fetch, directory, cachedAgent, serverId } = fixture;
     const question = {
       id: "question",
       provider: "codex" as const,
@@ -1045,60 +970,141 @@ describe("DirectorySync session readiness", () => {
       kind: "tool" as const,
       input: {},
     };
-    if (answered) {
-      const snapshot = projectAgentSnapshot(cachedAgent);
-      Object.assign(client, {
-        fetchAgentTimeline: async () => ({
-          agent: {
-            ...snapshot,
-            updatedAt: answered === "equal" ? snapshot.updatedAt : "2026-08-26T00:01:00.000Z",
-            pendingPermissions: [],
-          },
-        }),
-      });
-      await directory.fetchTimeline(cachedAgent.id, {});
-    }
-    // The directory response was captured at sequence 7, before any timeline answer.
-    releaseNetwork({
-      requestId: "agents",
-      entries: resumed
-        ? []
-        : [
-            {
-              agent: { ...projectAgentSnapshot(cachedAgent), pendingPermissions: [question] },
-              project: deriveProjectPlacementFromCwd(cachedAgent.cwd),
-            },
-          ],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      sync: { generation: "g", headSeq: 7, mode: resumed ? "changes" : "snapshot", removals: [] },
+    const entry = {
+      agent: {
+        ...projectAgentSnapshot(cachedAgent),
+        title: "Ignored",
+        pendingPermissions: [question],
+      },
+      project: deriveProjectPlacementFromCwd(cachedAgent.cwd),
+    };
+    let release!: (result: AgentFetchResult) => void;
+    let fail!: (error: Error) => void;
+    const last = new Promise<AgentFetchResult>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
     });
-    await refresh;
+    fetch
+      .mockResolvedValueOnce({
+        ...emptyPage,
+        sync: { generation: "g", headSeq: 8, mode: "changes", removals: [] },
+      })
+      .mockResolvedValueOnce({
+        ...emptyPage,
+        entries: [entry],
+        pageInfo: { hasMore: true, nextCursor: "next", prevCursor: null },
+      })
+      .mockReturnValueOnce(last);
+    await directory.refreshAgents({ subscribe: {} });
+    const session = () => useSessionStore.getState().sessions[serverId]!;
+    const finish = async (failure = false) => {
+      if (failure) fail(new Error("unavailable"));
+      else release(emptyPage);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { ...fixture, session, finish, question };
+  }
 
-    const pending = () =>
-      useSessionStore.getState().sessions[serverId]?.agents.get(cachedAgent.id)?.pendingPermissions;
-    expect(pending()).toEqual(answered ? [] : [question]);
+  it("restores an open question after restart without replacing chat data or advancing the mark", async () => {
+    const { directory, fetch, session, question, finish, cachedAgent } = await restart();
+    const before = session().agents.get(cachedAgent.id);
+    await finish();
+    expect(session().agents.get(cachedAgent.id)).toEqual({
+      ...before,
+      pendingPermissions: [question],
+    });
+    expect([...session().pendingPermissions.values()]).toMatchObject([
+      { agentId: cachedAgent.id, request: question },
+    ]);
+    expect(fetch.mock.calls.slice(1)).toEqual([
+      [expect.objectContaining({ scope: "active", page: { limit: 200 } })],
+      [expect.objectContaining({ scope: "active", page: { limit: 200, cursor: "next" } })],
+    ]);
+    for (const [options] of fetch.mock.calls.slice(1)) {
+      expect(options).not.toHaveProperty("sync");
+      expect(options).not.toHaveProperty("subscribe");
+    }
+    fetch.mockResolvedValueOnce({
+      ...emptyPage,
+      sync: { generation: "g", headSeq: 8, mode: "changes", removals: [] },
+    });
+    await directory.refreshAgents();
+    expect(fetch).toHaveBeenCalledTimes(4);
+    expect(fetch.mock.calls[3]?.[0]).toMatchObject({ sync: { generation: "g", afterSeq: 8 } });
+    directory.dispose();
+  });
 
-    expect(useSessionStore.getState().sessions[serverId]?.pendingPermissions.size).toBe(
-      answered ? 0 : 1,
-    );
-
-    const releaseChanges = client.holdAgentFetch();
-    const nextRefresh = directory.refreshAgents();
-    await expect.poll(() => client.fetchAgentsCalls).toBe(2);
-    releaseChanges({
-      requestId: "agents",
-      entries: [],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+  it("keeps a cached archived draft and a new timeline chat with its draft and queue", async () => {
+    const { directory, client, serverId, archived, fetch } = cachedDirectory();
+    const key = (agentId: string) => buildDraftStoreKey({ serverId, agentId });
+    const drafts = useDraftStore.getState();
+    drafts.editDraftText({ draftKey: key(archived.id), text: "old" });
+    fetch.mockResolvedValueOnce({
+      ...emptyPage,
       sync: { generation: "g", headSeq: 7, mode: "changes", removals: [] },
     });
-    await nextRefresh;
-
-    expect(client.lastAgentOptions).toMatchObject({
-      sync: { generation: "g", afterSeq: 7 },
+    const release = client.holdAgentFetch();
+    await directory.refreshAgents();
+    Object.assign(client, {
+      fetchAgentTimeline: async () => ({
+        agent: projectAgentSnapshot(createAgent(serverId, "added")),
+      }),
     });
-    expect(pending()).toEqual(answered ? [] : [question]);
+    await directory.fetchTimeline("added", {});
+    drafts.editDraftText({ draftKey: key("added"), text: "new" });
+    const queue = [{ id: "queued", text: "next", attachments: [] }];
+    useSessionStore.getState().setQueuedMessages(serverId, new Map([["added", queue]]));
+    release(emptyPage);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(session.agents.has(archived.id)).toBe(true);
+    expect(session.agents.has("added")).toBe(true);
+    expect(session.queuedMessages.get("added")).toEqual(queue);
+    expect(drafts.getDraftInput(key(archived.id))?.text).toBe("old");
+    expect(drafts.getDraftInput(key("added"))?.text).toBe("new");
+    for (const id of [archived.id, "added"]) drafts.clearDraftInput({ draftKey: key(id) });
     directory.dispose();
-  }
+  });
+
+  it.each(["answer", "disconnect", "failure"] as const)(
+    "ignores a late permission read after %s",
+    async (reason) => {
+      const { directory, client, session, cachedAgent, error, finish, fetch } = await restart();
+      expect(fetch).toHaveBeenCalledTimes(3);
+      if (reason === "answer") {
+        Object.assign(client, {
+          fetchAgentTimeline: async () => ({ agent: projectAgentSnapshot(cachedAgent) }),
+        });
+        await directory.fetchTimeline(cachedAgent.id, {});
+      }
+      if (reason === "disconnect")
+        directory.connectionChanged({
+          client: client as unknown as DaemonClient,
+          status: "online",
+          source: { clientGeneration: 1, connectionEpoch: 2 },
+        });
+      const before = session().agents;
+      await finish(reason === "failure");
+      expect(session().agents).toBe(before);
+      expect(session().pendingPermissions.size).toBe(0);
+      expect(error).not.toHaveBeenCalled();
+      directory.dispose();
+    },
+  );
+
+  it.each([true, false])(
+    "skips permission reads after a full snapshot (saved mark: %s)",
+    async (saved) => {
+      const { directory, fetch } = cachedDirectory(saved);
+      fetch.mockResolvedValueOnce({
+        ...emptyPage,
+        sync: { generation: "g", headSeq: 8, mode: "snapshot", removals: [] },
+      });
+      await directory.refreshAgents();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      directory.dispose();
+    },
+  );
 
   it("releases buffered workspace deltas when reading the cache fails", async () => {
     const serverId = "failed-directory-cache";
@@ -1379,13 +1385,6 @@ describe("DirectorySync session readiness", () => {
       features: { directorySync: true, workspaceMultiplicity: true },
     });
 
-    const releaseSnapshot = client.holdAgentFetch();
-    releaseSnapshot({
-      requestId: "agents",
-      entries: [],
-      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
-      sync: { generation: "generation", headSeq: 13, mode: "snapshot", removals: [] },
-    });
     await directory.refreshAgents({
       subscribe: {},
       page: { limit: 200 },
@@ -1396,13 +1395,7 @@ describe("DirectorySync session readiness", () => {
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
       page: { limit: 200 },
-      sync: {},
-    });
-
-    await directory.refreshAgents({ subscribe: {}, page: { limit: 200 } });
-    expect(client.lastAgentOptions).toHaveProperty("sync", {
-      generation: "generation",
-      afterSeq: 13,
+      sync: { generation: "generation", afterSeq: 12 },
     });
     directory.dispose();
   });
