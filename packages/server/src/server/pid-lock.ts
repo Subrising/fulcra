@@ -404,7 +404,8 @@ export async function updatePidLock(
     // Pad in place so readers never see an empty lock or bytes from the previous record.
     const record = JSON.stringify(updatedLock);
     const padding = Math.max(0, (await fd.stat()).size - Buffer.byteLength(record));
-    await fd.write(record + " ".repeat(padding), 0);
+    // The positional read above leaves this newly opened handle at byte zero.
+    await fd.writeFile(record + " ".repeat(padding));
   } finally {
     await fd.close();
   }
