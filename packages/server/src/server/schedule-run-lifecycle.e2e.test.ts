@@ -1,3 +1,4 @@
+import { allowCleanRemoval } from "../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { sep } from "node:path";
@@ -487,6 +488,7 @@ test("a local schedule run in an existing Paseo worktree stays in its project", 
 
 test("worktree isolation creates a run worktree and archiveOnFinish removes it", async () => {
   const repoDir = createGitRepo();
+  allowCleanRemoval(repoDir);
   const expectedRoot = await getPaseoWorktreesRoot(
     repoDir,
     realpathSync(ctx.daemon.paseoHome),

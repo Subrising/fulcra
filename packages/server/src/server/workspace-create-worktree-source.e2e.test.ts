@@ -1,3 +1,4 @@
+import { cannotInspectFiles, localMain } from "../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -273,6 +274,47 @@ if (process.argv[2] === "serve") {
   180000,
 );
 
+test.runIf(cannotInspectFiles)(
+  "archive keeps a clean worktree when open files cannot be checked",
+  async () => {
+    const daemon = await createTestPaseoDaemon();
+    const { repoDir, tempRoot } = createGitRepoWithBranch();
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+    onTestFinished(async () => {
+      await client.close();
+      await daemon.close();
+      await rm(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    });
+    localMain(repoDir);
+    await client.connect();
+    const created = await client.createWorkspace({
+      source: {
+        kind: "worktree",
+        cwd: repoDir,
+        action: "branch-off",
+        baseBranch: "main",
+        branchName: "clean",
+      },
+    });
+    expect(created.error).toBeNull();
+    const workspace = created.workspace!;
+    const archived = await client.archiveWorkspace(workspace.id, undefined, { force: true });
+    expect(archived).toMatchObject({
+      error: null,
+      archivedAt: expect.any(String),
+      removedDirectory: false,
+      directoryLeftBehind: {
+        path: workspace.workspaceDirectory,
+        reason:
+          process.platform === "win32"
+            ? "The open-file check is not available on Windows."
+            : "On Linux the open-file check needs a daemon that runs as root.",
+      },
+    });
+    expect(existsSync(path.join(workspace.workspaceDirectory, ".git"))).toBe(true);
+  },
+);
+
 test("existing branch changes remain visible after archive and restore", async () => {
   const daemon = await createTestPaseoDaemon();
   const { repoDir, tempRoot } = createGitRepoWithBranch();
@@ -319,7 +361,8 @@ test("existing branch changes remain visible after archive and restore", async (
   const gitStatus = { cwd, isGit: true, baseRef: "main" };
   await client.checkoutRefresh(cwd);
   expect(updates).toContainEqual(expect.objectContaining(gitStatus));
-  expect((await client.archiveWorkspace(workspace.id)).error).toBeNull();
+  localMain(repoDir);
+  await archiveUnmerged(client, workspace.id, cwd, repoDir);
   expect(existsSync(cwd)).toBe(false);
   await client.checkoutRefresh(cwd);
   expect((await client.getCheckoutStatus(cwd)).isGit).toBe(false);
@@ -613,8 +656,25 @@ function createDivergentBases(repoDir: string, tempRoot: string): void {
   runGit(repoDir, "switch", "main");
 }
 
-async function archiveAndRestoreWorkspace({ client, workspace, cwd }: RestorableWorkspace) {
-  expect((await client.archiveWorkspace(workspace.id)).error).toBeNull();
+async function archiveUnmerged(client: DaemonClient, id: string, cwd: string, repoDir: string) {
+  const archived = await client.archiveWorkspace(id);
+  expect(archived).toMatchObject({
+    error: null,
+    removedDirectory: false,
+    directoryLeftBehind: { reason: expect.stringContaining("HEAD is not merged into origin/main") },
+  });
+  expect(readFileSync(path.join(cwd, "feature.txt"), "utf8")).toBe("feature change\n");
+  // Simulate an external removal so recovery still has to recreate the checkout.
+  runGit(repoDir, "worktree", "remove", cwd);
+}
+
+async function archiveAndRestoreWorkspace({
+  client,
+  workspace,
+  cwd,
+  repoDir,
+}: RestorableWorkspace) {
+  await archiveUnmerged(client, workspace.id, cwd, repoDir);
   expect(existsSync(cwd)).toBe(false);
   expect(await client.inspectWorkspaceRecovery(workspace.id)).toMatchObject({ action: "restore" });
   await client.restoreWorkspace(workspace.id);

@@ -1,3 +1,4 @@
+import { allowCleanRemoval } from "../../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -762,7 +763,10 @@ export default function contribute(server) {
       })
       .toContain(`script:script:${workspaceId}:terminal`);
 
-    await client.archiveWorkspace(workspaceId);
+    // The setup marker has been checked. Leave a clean checkout for teardown.
+    await rm(path.join(worktree, "setup.txt"));
+    allowCleanRemoval(repository);
+    expect((await client.archiveWorkspace(workspaceId)).error).toBeNull();
     await expect
       .poll(() => readFile(path.join(root, "teardown.txt"), "utf8").catch(() => ""), {
         timeout: 30_000,
@@ -1332,6 +1336,20 @@ export default function contribute(server) {
   }
 }, 60_000);
 
+async function expectRetainedRegistration(repo: string, before: string, branch: string) {
+  const list = execFileSync("git", ["worktree", "list", "--porcelain"], {
+    cwd: repo,
+    encoding: "utf8",
+  });
+  const entries = (value: string) => value.trim().split("\n\n");
+  const added = entries(list).filter((entry) => !entries(before).includes(entry));
+  expect(entries(list)).toEqual(expect.arrayContaining(entries(before)));
+  expect(added).toHaveLength(1);
+  expect(added[0]).toContain("branch refs/heads/" + branch);
+  const folder = added[0]!.split("\n")[0]!.slice("worktree ".length);
+  expect((await stat(folder)).isDirectory()).toBe(true);
+}
+
 test.each([false, true])(
   "worktree creation waits for plugins before its first agent and rolls back failures (firstAgentContext: %s)",
   async (withFirstAgentContext) => {
@@ -1505,7 +1523,15 @@ test.each([false, true])(
       const archived = await client.archiveWorkspace(created.workspace!.id, undefined, {
         force: true,
       });
-      expect(archived.removedDirectory).toBe(true);
+      expect(archived).toMatchObject({
+        error: null,
+        removedDirectory: false,
+        directoryLeftBehind: { reason: expect.stringContaining("plugin-ready.txt") },
+      });
+      expect(await readFile(path.join(cwd, "plugin-ready.txt"), "utf8")).toBe("ready");
+      // Simulate external removal after verifying the hook output survived force.
+      await rm(path.join(cwd, "plugin-ready.txt"));
+      execFileSync("git", ["worktree", "remove", cwd], { cwd: repository, stdio: "pipe" });
       await expect(stat(cwd)).rejects.toMatchObject({ code: "ENOENT" });
       const hookRecordsBeforeRestore = await readFile(orderFile, "utf8");
       await client.close();
@@ -1545,16 +1571,12 @@ test.each([false, true])(
         .split("\n")
         .map((line) => JSON.parse(line));
       const failedPath = failedRecords.at(-1).worktree.path;
-      await expect(stat(failedPath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(rejected.error).toContain("No agent proof was given.");
+      expect((await stat(failedPath)).isDirectory()).toBe(true);
       expect((await client.fetchWorkspaces()).entries.map(({ id }) => id).sort()).toEqual(
         beforeFailure.entries.map(({ id }) => id).sort(),
       );
-      expect(
-        execFileSync("git", ["worktree", "list", "--porcelain"], {
-          cwd: repository,
-          encoding: "utf8",
-        }),
-      ).toBe(worktreesBeforeFailure);
+      await expectRetainedRegistration(repository, worktreesBeforeFailure, "reject-hook");
     } finally {
       await client.close();
       await daemon.close();
@@ -1719,7 +1741,8 @@ test("the placement example creates a sibling worktree, opens its first agent th
       .filter((entry) => entry.message.startsWith('{"hook":"provider.open"'))
       .map((entry) => JSON.parse(entry.message));
     expect(opened.map((entry) => entry.config.cwd)).toContain(cwd);
-    await client.archiveWorkspace(created.workspace!.id);
+    allowCleanRemoval(repository);
+    expect((await client.archiveWorkspace(created.workspace!.id)).error).toBeNull();
     await expect(stat(cwd)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await client.close();
@@ -1907,7 +1930,8 @@ test("worktree includes reach the first agent without copying tracked or unignor
     expect((await client.fetchWorkspaces()).entries.map(({ id }) => id).sort()).toEqual(
       beforeFailure.entries.map(({ id }) => id).sort(),
     );
-    expect(git("worktree", "list", "--porcelain").toString()).toBe(worktreesBeforeFailure);
+    expect(failed.error).toContain("No agent proof was given.");
+    await expectRetainedRegistration(repository, worktreesBeforeFailure, "copy-failure");
   } finally {
     await client.close();
     await daemon.close();
