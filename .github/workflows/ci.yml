@@ -6,7 +6,7 @@ on:
   schedule:
     - cron: "17 16 * * *"
   pull_request:
-    branches: [main]
+    branches: [main, release/0.2.49]
   merge_group:
   workflow_dispatch:
 
@@ -1319,6 +1319,7 @@ jobs:
       - cli-tests-2
       - cli-tests-3
       - cli-source-tests
+      - windows-watch
     runs-on: ubuntu-24.04
     steps:
       - name: Every job passed or was skipped
@@ -1336,3 +1337,40 @@ jobs:
             echo "A CI job failed or was cancelled."
             exit 1
           fi
+
+  windows-watch:
+    if: github.event_name == 'pull_request' && github.base_ref == 'release/0.2.49'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - run: npm run build:server-deps
+      - name: Run Windows file watch tests
+        working-directory: packages/server
+        env:
+          PASEO_SKIP_PROTOCOL_BUILD: "1"
+        run: |
+          $files = @(
+            'src/server/file-explorer/observer.test.ts'
+            'src/server/workspace-reconciliation-service.test.ts'
+            'src/server/file-observer/internal/native-recursive.test.ts'
+            'src/server/file-observer/native-recursive.test.ts'
+          )
+          foreach ($file in $files) {
+            if (!(Test-Path $file)) { throw "Missing $file" }
+          }
+          $repair = 'src/server/file-explorer/windows-watch.test.ts'
+          if (Test-Path $repair) { $files += $repair }
+          npm exec --offline -- vitest run @files --reporter=json --outputFile=watch.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Content -Raw watch.json | ConvertFrom-Json).numPassedTests -lt 1) {
+            throw 'No watch test passed'
+          }
