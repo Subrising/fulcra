@@ -29,7 +29,10 @@ export function addArchiveOptions(cmd: Command): Command {
   return cmd
     .description("Archive an agent (soft-delete)")
     .argument("<id>", "Agent ID, prefix, or name")
-    .option("--force", "Ledger hand-over requires the lead's own MCP session.");
+    .option(
+      "--force",
+      "Stop a running worker and archive it only if all archive checks pass, without transferring ledger items.",
+    );
 }
 
 export interface AgentArchiveOptions extends CommandOptions {
@@ -69,15 +72,6 @@ export async function archiveAgent(
     throw error;
   }
 
-  if (options.force) {
-    const error: CommandError = {
-      code: "ARCHIVE_FAILED",
-      message: "Archive transfer requires this worker's current lead.",
-      details:
-        "Use archive_agent with transferLedgerOwnership in the lead's own MCP session, or transfer the rows with ledger set before archiving.",
-    };
-    throw error;
-  }
   const client = await connect({ target: options.daemonTarget });
 
   try {
@@ -102,16 +96,16 @@ export async function archiveAgent(
       throw error;
     }
 
-    if (agent.status === "running") {
+    if (agent.status === "running" && !options.force) {
       const error: CommandError = {
         code: "AGENT_RUNNING",
         message: `Agent ${agentId.slice(0, 7)} is currently running`,
-        details: "Stop the agent with paseo agent stop before archiving.",
+        details: "Use --force to stop and archive the agent if all archive checks pass.",
       };
       throw error;
     }
 
-    // Archive the agent
+    // The daemon checks protection before interrupting a running agent.
     const result = await client.archiveAgent(agentId);
 
     await client.close();
@@ -128,6 +122,17 @@ export async function archiveAgent(
   } catch (err) {
     await client.close().catch(() => {});
 
+    if (err instanceof Error && err.message.includes("owns open ledger item")) {
+      const reason =
+        "userMessage" in err && typeof err.userMessage === "string" ? err.userMessage : err.message;
+      const refusal: CommandError = {
+        code: "ARCHIVE_FAILED",
+        message:
+          reason +
+          " Use archive_agent with transferLedgerOwnership in the lead's own MCP session, or transfer the rows with ledger set before archiving.",
+      };
+      throw refusal;
+    }
     // Re-throw CommandError as-is
     if (err && typeof err === "object" && "code" in err) {
       throw err;

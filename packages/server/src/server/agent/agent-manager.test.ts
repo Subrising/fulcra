@@ -22173,3 +22173,50 @@ test("archive repair shares client cascade failures only for matching options", 
     removeTempDirSync(cwd);
   }
 });
+
+test.each(["worker", "lead", "ledger"])(
+  "client archive checks before stopping a running %s",
+  async (kind) => {
+    const cwd = createTempDirSync("force-running-");
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const client = new TestAgentClient();
+    const session = new SteeringTestSession({ provider: "codex", cwd });
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+      labels: { "fulcra.role": kind === "lead" ? "lead" : "implementation" },
+    });
+    const run = manager.runAgent(id, "continue working").catch(() => undefined);
+    try {
+      await manager.waitForAgentRunStart(id);
+      if (kind === "ledger") {
+        mkdirSync(join(cwd, "demo"));
+        writeFileSync(
+          join(cwd, "demo", "OPEN-ITEMS.md"),
+          `| FU-8 | task | BUILD | ${id} | OPEN | - | - |\n`,
+        );
+      }
+      if (kind === "worker") {
+        await manager.archiveAgentForClient(id);
+        expect(session.interruptCount).toBe(1);
+        expect((await storage.get(id))?.archivedAt).toBeTruthy();
+      } else {
+        await expect(manager.archiveAgentForClient(id)).rejects.toThrow(
+          kind === "lead" ? "lead or owner" : "FU-8",
+        );
+        expect(session.interruptCount).toBe(0);
+        expect(manager.hasInFlightRun(id)).toBe(true);
+        expect((await storage.get(id))?.archivedAt).toBeFalsy();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      if (manager.hasInFlightRun(id)) await manager.cancelAgentRun(id);
+      await run;
+      await manager.closeAgent(id).catch(() => undefined);
+      await manager.flush();
+      removeTempDirSync(cwd);
+    }
+  },
+);
