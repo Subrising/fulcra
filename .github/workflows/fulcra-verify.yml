@@ -1,0 +1,174 @@
+name: Verify Fulcra packages
+on:
+  workflow_dispatch:
+    inputs:
+      run_number:
+        description: Fulcra unsigned packages run number
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: mac-arm64 }
+          - { os: windows-2025, target: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - name: Resolve a successful manual package run in this repository
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.run_number }}
+        run: |
+          [[ "$NUMBER" =~ ^[1-9][0-9]*$ ]]
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/fulcra-package.yml/runs?per_page=100" \
+            --jq ".workflow_runs[] | select(.run_number == $NUMBER)" > run.json
+          test -s run.json
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .event == "workflow_dispatch" and .conclusion == "success" and
+            .head_repository.full_name == $repo and
+            (.head_branch == "release/0.2.49" or (.head_branch | startswith("m0249/")))
+          ' run.json
+          jq -r '"id=\(.id)","sha=\(.head_sha)"' run.json >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+          path: source
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24.19.0"
+      - name: Install the locked archive reader and reference Electron runtime
+        working-directory: source
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm exec --offline -- install-electron
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: fulcra-${{ matrix.target }}
+          run-id: ${{ steps.source.outputs.id }}
+          github-token: ${{ github.token }}
+          path: artifact
+      - name: Inspect the archive and native modules
+        shell: bash
+        run: |
+          mkdir app
+          tar -xf artifact/package.tar -C app
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { execFileSync } = require('node:child_process');
+          const asar = require('./source/node_modules/@electron/asar');
+          const run = require('./run.json');
+          const mac = process.platform === 'darwin';
+          const root = mac ? 'app/Fulcra.app/Contents' : 'app';
+          const res = root + (mac ? '/Resources' : '/resources');
+          const archive = path.resolve(res, 'app.asar');
+          const id = 'dev.orca.workspace.desktop';
+          assert.deepEqual(require('./artifact/identity.json'), {
+            id, productName: 'Fulcra', ref: 'refs/heads/' + run.head_branch
+          });
+          const meta = JSON.parse(fs.readFileSync(res + '/fulcra-release.json'));
+          assert.equal(meta.schema, 1);
+          assert.equal(meta.product, 'Fulcra');
+          assert.equal(meta.productReleaseVersion, '0.2.49');
+          assert.equal(meta.compatibilityCoreVersion, '0.15.0');
+          for (const key of ['applicationCodeSource','verificationSource','fixCommit','originalCandidate'])
+            assert.equal(meta[key], run.head_sha);
+          assert.equal(meta.applicationAsarSha256,
+            require('node:crypto').createHash('sha256').update(fs.readFileSync(archive)).digest('hex'));
+          assert.equal(JSON.parse(asar.extractFile(archive, 'package.json')).version, '0.15.0');
+          if (mac) {
+            const field = key => execFileSync('plutil', ['-extract',key,'raw',root + '/Info.plist'], {encoding:'utf8'}).trim();
+            assert.equal(field('CFBundleIdentifier'), id);
+            for (const key of ['CFBundleVersion','CFBundleShortVersionString']) assert.equal(field(key), '0.2.49');
+            assert.match(field('CFBundleURLTypes.1.CFBundleURLSchemes.0'), /^fulcra$/);
+          } else {
+            const version = execFileSync('pwsh', ['-NoProfile','-Command',
+              '(Get-Item app/Fulcra.exe).VersionInfo.ProductVersion'], {encoding:'utf8'}).trim();
+            assert.match(version, /^0\.15\.0(?:\.0)?$/);
+          }
+          const modules = new Set();
+          function inspect(name, bytes) {
+            if (mac) {
+              assert.equal(bytes.readUInt32LE(0), 0xfeedfacf, name);
+              assert.equal(bytes.readUInt32LE(4), 0x0100000c, name);
+            } else {
+              const pe = bytes.readUInt32LE(60);
+              assert.equal(bytes.readUInt32LE(pe), 0x4550, name);
+              assert.equal(bytes.readUInt16LE(pe + 4), 0x8664, name);
+            }
+            console.log(name);
+            modules.add(path.basename(name));
+          }
+          for (const name of fs.readdirSync(root, {recursive:true})) {
+            assert(!/^(app|dev-app)-update\.ya?ml$/i.test(path.basename(name)), name);
+            if (name.endsWith('.node')) inspect(name, fs.readFileSync(path.join(root,name)));
+          }
+          for (const member of asar.listPackage(archive)) {
+            const name = member.slice(1);
+            assert(!/^(app|dev-app)-update\.ya?ml$/i.test(path.basename(name)), name);
+            if (name.endsWith('.node') && !asar.statFile(archive,name).unpacked)
+              inspect(name, asar.extractFile(archive,name));
+          }
+          const required = mac
+            ? ['pty.node', 'node.napi.glibc.node']
+            : ['conpty.node', 'conpty_console_list.node', 'node.napi.node', 'node.abi115.node'];
+          for (const file of ['sherpa-onnx.node', ...required]) assert(modules.has(file), file);
+          JS
+      - name: Apply a temporary ad hoc signature only to the extracted test copy
+        if: runner.os == 'macOS'
+        run: codesign --force --deep --sign - app/Fulcra.app
+      - name: Compare runtimes and start and stop the packaged service
+        shell: bash
+        run: |
+          node <<'JS'
+          const assert = require('node:assert/strict');
+          const { execFileSync } = require('node:child_process');
+          const path = require('node:path');
+          const fs = require('node:fs');
+          const mac = process.platform === 'darwin';
+          const app = mac ? 'app/Fulcra.app/Contents' : 'app';
+          const runtime = file => JSON.parse(execFileSync(file, ['-p',
+            'JSON.stringify([process.versions.electron,process.versions.node,process.arch])'],
+            {env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}, timeout:30000}));
+          const reference = runtime(require('./source/node_modules/electron'));
+          assert.equal(reference[0], require('./source/package-lock.json').packages['node_modules/electron'].version);
+          assert.equal(reference[2], mac ? 'arm64' : 'x64');
+          assert.deepEqual(runtime(path.resolve(app, mac ? 'MacOS/Fulcra' : 'Fulcra.exe')), reference);
+          console.log('Electron, Node, architecture', reference);
+          const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'fulcra-test-'));
+          const listen = '127.0.0.1:0';
+          fs.writeFileSync(path.join(home,'config.json'), JSON.stringify({
+            version:1, daemon:{listen, relay:{enabled:false}, mcp:{enabled:false,injectIntoAgents:false}}
+          }));
+          const cli = mac ? app + '/Resources/bin/paseo' : 'app\\resources\\bin\\paseo.cmd';
+          const call = (...args) => execFileSync(mac ? cli : 'cmd.exe',
+            mac ? args : ['/d','/c',cli,...args], {
+              timeout:90000, encoding:'utf8',
+              env:{...process.env,PASEO_HOME:home,PASEO_HOST:'',PASEO_PASSWORD:'',PASEO_LISTEN:listen}
+            }).trim();
+          assert.equal(call('--version'), '0.15.0');
+          const status = () => JSON.parse(call('daemon','status','--json'));
+          assert.equal(status().localDaemon, 'stopped');
+          try {
+            call('daemon','start','--timeout','60','--json');
+            const live = status();
+            assert.equal(live.localDaemon, 'running');
+            assert.equal(live.daemonVersion, '0.15.0');
+            assert.match(live.listen, /^127\.0\.0\.1:[1-9]\d*$/);
+          } finally {
+            call('daemon','stop','--json');
+            assert.equal(status().localDaemon, 'stopped');
+          }
+          JS
