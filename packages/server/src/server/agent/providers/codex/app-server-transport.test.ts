@@ -11,6 +11,40 @@ import {
 import { CodexAppServerClient } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test("ends a child that keeps running after stdin fails during initialization", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.once("message", () => {
+          require("node:fs").closeSync(0);
+          console.error("Startup stalled");
+          setInterval(() => {}, 60_000);
+        });`,
+      ],
+      { stdio: ["pipe", "pipe", "pipe", "ipc"] },
+    );
+    const client = new CodexAppServerClient(child, createTestLogger());
+    let failedAt = 0;
+    let disposal: Promise<void> | undefined;
+    child.stdin.once(errorMonitor, () => {
+      failedAt = performance.now();
+    });
+    client.setUnexpectedTerminationHandler(() => {
+      disposal = client.dispose();
+    });
+    try {
+      const request = client.request("initialize", { data: "x".repeat(8 * 1024 * 1024) }, 6_000);
+      child.send("close");
+      await expect(request).rejects.toThrow("Startup stalled");
+      expect(performance.now() - failedAt).toBeGreaterThanOrEqual(1_950);
+      await disposal;
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+  }, 15_000);
+
   test("handles a real stdin failure during initialization", async () => {
     const child = spawn(
       process.execPath,

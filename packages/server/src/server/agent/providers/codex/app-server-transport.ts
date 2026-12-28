@@ -16,6 +16,7 @@ import { ProviderLineReader, ProviderStreamLimitError } from "../jsonl-frame-dec
 export const CODEX_PROVIDER_LINE_BYTES = 128 * 1024 * 1024;
 
 const DEFAULT_TIMEOUT_MS = 14 * 24 * 60 * 60 * 1000;
+const INITIALIZE_STDIN_EXIT_GRACE_MS = 2_000;
 const APP_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const APP_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 const STDERR_BUFFER_LIMIT = 8192;
@@ -201,6 +202,7 @@ export class CodexAppServerClient {
   private unexpectedTerminationHandler: UnexpectedTerminationHandler | null = null;
   private nextId = 1;
   private disposed = false;
+  private stdinExitTimer?: NodeJS.Timeout;
   private stderrBuffer = "";
 
   constructor(
@@ -235,9 +237,15 @@ export class CodexAppServerClient {
     });
 
     child.stdin.on("error", (err) => {
-      // Let exit report startup stderr or let initialize time out.
+      // Give exit a short time to report the startup failure with stderr.
       for (const request of this.pending.values()) {
-        if (request.method === "initialize") return;
+        if (request.method !== "initialize") continue;
+        this.stdinExitTimer ??= setTimeout(() => {
+          this.handleUnexpectedTermination(
+            new Error(`${err.message}\n${this.stderrBuffer}`.trim(), { cause: err }),
+          );
+        }, INITIALIZE_STDIN_EXIT_GRACE_MS).unref();
+        return;
       }
       this.handleUnexpectedTermination(err);
     });
@@ -399,6 +407,7 @@ export class CodexAppServerClient {
       retainDescendants: true,
       beforeSignal: () => {
         // Failed identity discovery leaves the transport available for a close retry.
+        clearTimeout(this.stdinExitTimer);
         this.disposed = true;
         this.unexpectedTerminationHandler = null;
         this.stdoutLineReader.close();
@@ -446,6 +455,7 @@ export class CodexAppServerClient {
   }
 
   private handleUnexpectedTermination(error: Error): void {
+    clearTimeout(this.stdinExitTimer);
     if (this.disposed) {
       return;
     }
