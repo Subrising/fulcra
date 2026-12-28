@@ -1,7 +1,8 @@
+import * as files from "./worktree-open-files.js";
 import { gateWorktreeRemoval } from "./worktree-removal-gate.js";
 import { vi } from "vitest";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
-import { removalProof } from "../test-utils/worktree-removal.js";
+import { cannotInspectFiles, removalProof } from "../test-utils/worktree-removal.js";
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
@@ -213,6 +214,27 @@ describe("paseo worktree manager", () => {
     expect(calls[0]).toContain("check-ignore -v -z --stdin");
   });
 
+  it.runIf(cannotInspectFiles)(
+    "keeps a clean worktree when the system cannot inspect open files",
+    async () => {
+      const check = await ignoredFixture();
+      vi.mocked(files.checkOpenFiles).mockRestore();
+      await expect(
+        deletePaseoWorktree({
+          cwd: repoDir,
+          worktreePath: check.path,
+          paseoHome,
+          chats: check.chats,
+        }),
+      ).rejects.toThrow(
+        process.platform === "win32"
+          ? "The open-file check is not available on Windows."
+          : "On Linux the open-file check needs a daemon that runs as root.",
+      );
+      expect(existsSync(join(check.path, ".git"))).toBe(true);
+    },
+  );
+
   it("shares the removal deadline with a stalled chat scan", async () => {
     const check = await ignoredFixture();
     const entered = Promise.withResolvers<void>();
@@ -225,7 +247,12 @@ describe("paseo worktree manager", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const outcome = gateWorktreeRemoval(check, remove).catch((error) => error);
-      await entered.promise;
+      await Promise.race([
+        entered.promise,
+        outcome.then((error) => {
+          throw error;
+        }),
+      ]);
       await vi.advanceTimersByTimeAsync(30000);
       const result = await Promise.race([outcome, Promise.resolve("still waiting")]);
       expect(result).toBeInstanceOf(Error);

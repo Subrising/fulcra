@@ -1,9 +1,15 @@
+import { checkOpenFiles } from "./worktree-open-files.js";
 import { execFile } from "node:child_process";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import type { ArchiveDependencies } from "../server/workspace-archive-service.js";
-import { isRealpathInsideRoot, getRelativePathInsideRoot } from "./path.js";
+import {
+  areEquivalentPaths,
+  createRealpathAwarePathMatcher,
+  isRealpathInsideRoot,
+  getRelativePathInsideRoot,
+} from "./path.js";
 import { hasPaseoWorktreeMetadata } from "./worktree-metadata.js";
 
 const execute = promisify(execFile);
@@ -149,27 +155,6 @@ async function merged(git: Git) {
   return head + "\n" + main + "\n";
 }
 
-async function idle(path: string, signal: AbortSignal) {
-  if (process.platform === "win32")
-    throw new Error("The open-file check is not available on Windows.");
-  if (process.platform === "linux" && process.getuid?.() !== 0)
-    throw new Error("On Linux the open-file check needs a daemon that runs as root.");
-  const { stdout, stderr } = await execute("lsof", ["-n", "-P", "-F", "pn0"], {
-    signal,
-    maxBuffer: 256 * 1024 * 1024,
-  }).catch(() => {
-    throw new Error("The open-file check (lsof) failed.");
-  });
-  if (stderr || !stdout.includes("\0")) throw new Error("The open-file check (lsof) failed.");
-  let pid = "";
-  for (const field of stdout.split("\0")) {
-    const line = field.replace(/^\n/, "");
-    if (line.startsWith("p")) pid = line.slice(1);
-    if (line === "n" + path || line.startsWith("n" + path + sep))
-      throw new Error(`Process ${pid} has a file or folder open in the worktree.`);
-  }
-}
-
 export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Promise<boolean>) {
   const { path, cwd, root } = check;
   if (!cwd || !isAbsolute(path) || path.split(sep).includes(".."))
@@ -213,17 +198,28 @@ export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Pr
     if (!(await lstat(join(path, ".git"))).isFile())
       throw new Error("The path is a main checkout, not a linked worktree.");
     const args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    const matches =
+      process.platform === "win32"
+        ? createRealpathAwarePathMatcher(real)
+        : (candidate: string) => candidate === real;
     const registration = (await run(cwd!, ["worktree", "list", "--porcelain", "-z"]))
       .split("\0\0")
-      .find((entry) => entry.startsWith("worktree " + real + "\0"));
+      .find(
+        (entry) => entry.startsWith("worktree ") && matches(entry.slice(9, entry.indexOf("\0"))),
+      );
     if (registration?.includes("\0locked")) throw new Error("The worktree is locked.");
-    const common = (await git(...args)).trim();
+    const common = await realpath((await git(...args)).trim());
     if (
-      (await realpath(common)) !== (await realpath((await run(cwd!, args)).trim())) ||
+      !areEquivalentPaths(common, await realpath((await run(cwd!, args)).trim())) ||
       !registration ||
-      (await git("rev-parse", "--show-toplevel")).trim() !== real ||
-      (await realpath((await git("rev-parse", "--absolute-git-dir")).trim())) ===
-        (await realpath(common))
+      !areEquivalentPaths(
+        await realpath((await git("rev-parse", "--show-toplevel")).trim()),
+        real,
+      ) ||
+      areEquivalentPaths(
+        await realpath((await git("rev-parse", "--absolute-git-dir")).trim()),
+        common,
+      )
     )
       throw new Error("Refusing to delete non-Paseo worktree");
     await clean(git, path, (input) => run(path, ["check-ignore", "-v", "-z", "--stdin"], input));
@@ -234,7 +230,7 @@ export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Pr
   try {
     const real = await within(verify());
     const head = await within(merged(git));
-    await within(idle(real, signal));
+    await within(checkOpenFiles(real, signal));
     if (!remove) return false;
     if (
       [...starting].some((s) => overlaps(real, s.cwd)) ||
@@ -258,7 +254,7 @@ export async function gateWorktreeRemoval(check: RemovalCheck, remove?: () => Pr
       )
     )
       throw new Error("An active workspace uses the worktree.");
-    await within(idle(real, signal));
+    await within(checkOpenFiles(real, signal));
     // Once removal starts, hold the lock until the operation actually settles.
     clearTimeout(timer);
     return await remove();

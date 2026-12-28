@@ -304,7 +304,7 @@ test("retains a new worktree when its ref does not contain the selected project 
   const deps = createDeps();
   const paseoHome = path.join(tempDir, ".paseo");
   const worktreePath = path.join(
-    await getPaseoWorktreesRoot(repoDir, paseoHome),
+    await getPaseoWorktreesRoot(createWorkspaceGitSnapshot(repoDir).git.repoRoot!, paseoHome),
     "missing-subproject",
   );
 
@@ -336,7 +336,7 @@ test("retains a new worktree when workspace persistence fails", async () => {
   cleanupPaths.push(tempDir);
   const paseoHome = path.join(tempDir, ".paseo");
   const worktreePath = path.join(
-    await getPaseoWorktreesRoot(repoDir, paseoHome),
+    await getPaseoWorktreesRoot(createWorkspaceGitSnapshot(repoDir).git.repoRoot!, paseoHome),
     "persistence-failure",
   );
 

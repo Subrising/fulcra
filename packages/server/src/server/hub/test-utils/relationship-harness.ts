@@ -1160,6 +1160,12 @@ export class HubRelationshipHarness {
     };
   }
 
+  // The fixture has no origin/main. Failed creates must keep both the folder and registration.
+  async retainedWorktrees() {
+    const paths = await this.listedWorktrees();
+    return Promise.all(paths.map((dir) => this.worktreeState(dir)));
+  }
+
   async listedWorktrees(): Promise<string[]> {
     const { stdout } = await execFileAsync("git", [
       "-C",
