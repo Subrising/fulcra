@@ -1,3 +1,4 @@
+import { guardTerminal } from "../utils/worktree-removal-gate.js";
 import {
   replayTerminal,
   type TerminalReplaySink,
@@ -345,7 +346,7 @@ export function createTerminalManager(
       return sessions;
     },
 
-    async createTerminal(options: {
+    createTerminal: guardTerminal(async function startTerminal(options: {
       id?: string;
       cwd: string;
       workspaceId: string;
@@ -411,7 +412,7 @@ export function createTerminalManager(
       emitTerminalsChanged({ cwd: options.cwd });
 
       return session;
-    },
+    }),
 
     registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void {
       assertAbsolutePath(options.cwd);

@@ -45,8 +45,7 @@ import {
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
 import { createGitFixture } from "../../../test-utils/git-fixture.js";
-import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
-import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
+import { createWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
 
@@ -1900,12 +1899,8 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
     writeFileSync(join(created.worktreePath, "feature.txt"), "feature\n");
     git(created.worktreePath, "add", ".");
     git(created.worktreePath, "commit", "-m", "feature");
-    await deletePaseoWorktree({
-      cwd: repo,
-      paseoHome,
-      worktreePath: created.worktreePath,
-      projectConfigStore: createTestProjectConfigStore(),
-    });
+    // Simulate a checkout removed outside the daemon.
+    execFileSync("git", ["worktree", "remove", created.worktreePath], { cwd: repo, stdio: "pipe" });
     const restored = await createWorktree({
       cwd: repo,
       paseoHome,

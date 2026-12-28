@@ -5140,8 +5140,7 @@ test("project.remove.request keeps the project when disposal leaves a directory 
       createdAt: "2026-03-01T12:00:00.000Z",
       updatedAt: "2026-03-01T12:00:00.000Z",
     });
-    // A Paseo-owned worktree whose teardown script fails naturally triggers prepareDisposal
-    // failure and returns directoryLeftBehind through WorkspaceArchive.archiveSet.
+    // The gate must reject this main checkout before its teardown runs.
     const wsStuck = createPersistedWorkspaceRecord({
       workspaceId: "ws-stuck-disposal",
       projectId: project.projectId,
@@ -5209,7 +5208,7 @@ test("project.remove.request keeps the project when disposal leaves a directory 
       removedWorkspaceIds: [wsStuck.workspaceId],
       error: expect.stringContaining(leftBehindPath),
     });
-    expect(response?.error).toContain("td-stuck");
+    expect(response?.error).toContain("outside");
     expect(response?.error).toContain("The project was kept.");
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
@@ -7368,7 +7367,7 @@ test("archive_workspace_request hides non-destructive workspace records", async 
   expect(response?.payload.error).toBeNull();
 });
 
-test("archive_workspace_request archives a worktree-kind workspace and removes the directory on last reference", async () => {
+test("archive_workspace_request archives a worktree-kind workspace and retains the unverified directory", async () => {
   const tempDir = mkdtempSync(path.join(tmpdir(), "session-worktree-kind-archive-"));
   const repoDir = path.join(tempDir, "repo");
   mkdirSync(repoDir, { recursive: true });
@@ -7468,7 +7467,7 @@ test("archive_workspace_request archives a worktree-kind workspace and removes t
     });
 
     expect(workspace.archivedAt).toBeTruthy();
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
     const response = emitted.find((message) => message.type === "archive_workspace_response") as
       | { payload: Record<string, unknown> }
       | undefined;

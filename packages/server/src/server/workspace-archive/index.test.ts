@@ -1,3 +1,4 @@
+import { localMain } from "../../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -51,6 +52,7 @@ function createGitRepo(): { tempDir: string; repoDir: string; paseoHome: string 
     cwd: repoDir,
     stdio: "pipe",
   });
+  localMain(repoDir);
   return { tempDir, repoDir, paseoHome };
 }
 
@@ -105,6 +107,7 @@ function createDeps(input: {
       archiveSnapshot: vi.fn(async () => undefined),
     },
     agentStorage: {
+      listAll: async () => [],
       listByWorkspace: vi.fn(async () => []),
     },
     findWorkspaceIdForCwd: vi.fn(async () => null),
@@ -234,9 +237,9 @@ describe("WorkspaceArchive safety engine", () => {
     expect(result).toMatchObject({
       status: "archived",
       archivedWorkspaceIds: ["wks_unpushed"],
-      removedDirectory: true,
+      removedDirectory: false,
     });
-    expect(existsSync(worktree.worktreePath)).toBe(false);
+    expect(existsSync(worktree.worktreePath)).toBe(true);
   });
 
   test("inspecting a truly archived workspace returns an error", async () => {
@@ -628,7 +631,7 @@ describe("WorkspaceArchive safety engine", () => {
       removedDirectory: false,
       directoryLeftBehind: {
         path: worktree.worktreePath,
-        reason: "The worktree has uncommitted changes.",
+        reason: expect.stringContaining("dirty.txt"),
       },
     });
     expect(existsSync(worktree.worktreePath)).toBe(true);
@@ -648,6 +651,7 @@ describe("WorkspaceArchive safety engine", () => {
       stdio: "pipe",
     });
 
+    localMain(repoDir);
     const worktree = await createWorktree({
       cwd: repoDir,
       worktreeSlug: "teardown-fail",
@@ -752,7 +756,7 @@ describe("WorkspaceArchive safety engine", () => {
       };
     }
 
-    test("archives an empty managed directory silently and removes it", async () => {
+    test("archives an empty managed directory and retains it", async () => {
       const { paseoHome, managedDir, workspace } = createManagedWorkspace();
       const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
       const archive = createWorkspaceArchive(deps);
@@ -768,10 +772,10 @@ describe("WorkspaceArchive safety engine", () => {
       expect(result).toMatchObject({
         status: "archived",
         archivedWorkspaceIds: [workspace.workspaceId],
-        removedDirectory: true,
+        removedDirectory: false,
       });
-      expect(result).not.toHaveProperty("directoryLeftBehind");
-      expect(existsSync(managedDir)).toBe(false);
+      expect(result).toHaveProperty("directoryLeftBehind");
+      expect(existsSync(managedDir)).toBe(true);
       expect(existsSync(path.join(paseoHome, "workspaces"))).toBe(true);
     });
 
@@ -864,7 +868,7 @@ describe("WorkspaceArchive safety engine", () => {
       ]);
     });
 
-    test("force deletes a non-empty managed directory including .git", async () => {
+    test("force keeps a non-empty managed directory including .git", async () => {
       const { paseoHome, managedDir, workspace } = createManagedWorkspace();
       execFileSync("git", ["init", "-b", "main"], { cwd: managedDir, stdio: "pipe" });
       writeFileSync(path.join(managedDir, "work.txt"), "x");
@@ -876,8 +880,8 @@ describe("WorkspaceArchive safety engine", () => {
         requestId: "req-force",
       });
 
-      expect(result).toMatchObject({ status: "archived", removedDirectory: true });
-      expect(existsSync(managedDir)).toBe(false);
+      expect(result).toMatchObject({ status: "archived", removedDirectory: false });
+      expect(existsSync(managedDir)).toBe(true);
     });
 
     test("a file written between the check and a non-forced disposal survives", async () => {
@@ -1151,8 +1155,8 @@ describe("WorkspaceArchive safety engine", () => {
 
     const [childResult, parentResult] = await Promise.all([childArchive, parentArchive]);
     expect(childResult).toMatchObject({ status: "archived", removedDirectory: false });
-    expect(parentResult).toMatchObject({ status: "archived", removedDirectory: true });
-    expect(existsSync(managedDir)).toBe(false);
+    expect(parentResult).toMatchObject({ status: "archived", removedDirectory: false });
+    expect(existsSync(managedDir)).toBe(true);
   });
 
   test("PaseoWorktreeBacking invalidates worktrees and schedules main-repo refresh only after disposal removes the directory", async () => {

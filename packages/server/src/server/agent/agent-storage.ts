@@ -275,6 +275,7 @@ export class AgentStorage {
   private readonly activeIds = new Set<string>();
   private readonly promptTimeByAgent = new Map<string, string>();
   private readonly promptTimes = new Map<string, string>();
+  private incompleteScan = false;
   private loaded = false;
   private remoteChildren: Set<string> | null = null;
   private remoteChildrenWrite: Promise<void> = Promise.resolve();
@@ -366,8 +367,10 @@ export class AgentStorage {
     return this.cache.get(id) ?? null;
   }
 
-  async listAll(): Promise<StoredAgentRecord[]> {
+  async listAll(options?: { requireComplete?: boolean }): Promise<StoredAgentRecord[]> {
     await this.load();
+    if (options?.requireComplete && this.incompleteScan)
+      throw new Error("The agent records could not be read.");
     return Array.from(this.cache.values());
   }
 
@@ -838,6 +841,7 @@ export class AgentStorage {
         this.loaded = true;
         return;
       }
+      this.incompleteScan = true;
       this.logger.error({ err: error }, "Failed to load agents");
       this.loaded = true;
     }
@@ -870,6 +874,7 @@ export class AgentStorage {
             .filter((file) => file.isFile() && file.name.endsWith(".json"))
             .map((file) => path.join(projectDir, file.name));
         } catch {
+          this.incompleteScan = true;
           return [];
         }
       }),
@@ -884,7 +889,11 @@ export class AgentStorage {
     );
 
     for (const item of loaded) {
-      if (!item) continue;
+      if (!item) {
+        this.incompleteScan = true;
+        continue;
+      }
+      if (this.cache.has(item.record.id)) this.incompleteScan = true;
       const { record, filePath } = item;
       this.cache.set(record.id, record);
       this.indexOwner(record);

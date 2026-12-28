@@ -2,7 +2,7 @@ import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-ser
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
@@ -511,7 +511,10 @@ export function createWorkspaceProvisioningService(deps: {
       return workspace;
     } catch (error) {
       if (!alreadyExists) {
-        await rm(cwd, { recursive: true, force: true }).catch(() => undefined);
+        throw new Error(
+          `Workspace creation failed. Kept ${cwd} because it is not a linked worktree. ${String(error)}`,
+          { cause: error },
+        );
       }
       throw error;
     }

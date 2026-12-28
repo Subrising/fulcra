@@ -49,7 +49,6 @@ import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { isPlatform } from "../test-utils/platform.js";
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
-import { deletePaseoWorktree } from "../utils/worktree.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
   WorkspaceAutomationBlockedError,
@@ -665,12 +664,10 @@ describe("create-agent worktree setup boundary", () => {
       expect(existsSync(setupMarker)).toBe(false);
 
       // Remove PR worktree, retaining contributor/fork-pr local branch.
-      await deletePaseoWorktree({
+      // Simulate a checkout removed outside the daemon.
+      execFileSync("git", ["worktree", "remove", prCheckout.worktree.worktreePath], {
         cwd: repoDir,
-        worktreePath: prCheckout.worktree.worktreePath,
-        paseoHome,
-        untrusted: true,
-        projectConfigStore: createTestProjectConfigStore(),
+        stdio: "pipe",
       });
 
       const rechecked = await runWorkflow({
@@ -1938,7 +1935,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
     }
   });
 
-  test("archives every active workspace on the directory and removes it", async () => {
+  test("archives every active workspace and retains the unverified directory", async () => {
     const { tempDir, repoDir } = createGitRepo();
     cleanupPaths.push(tempDir);
 
@@ -2006,7 +2003,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
 
     expect(archivedWorkspaceRecords).toContain(workspaceA);
     expect(archivedWorkspaceRecords).toContain(workspaceB);
-    expect(existsSync(sharedCwd)).toBe(false);
+    expect(existsSync(sharedCwd)).toBe(true);
     expect(
       emitted.find((message) => message.type === "paseo_worktree_archive_response"),
     ).toMatchObject({
@@ -2017,7 +2014,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
     });
   });
 
-  test("default scope archives a single workspace record and removes the directory on last reference", async () => {
+  test("default scope archives a single workspace record and retains the unverified directory", async () => {
     const { tempDir, repoDir } = createGitRepo();
     cleanupPaths.push(tempDir);
 
@@ -2083,7 +2080,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
     );
 
     expect(archivedWorkspaceRecords).toEqual([workspaceId]);
-    expect(existsSync(created.worktreePath)).toBe(false);
+    expect(existsSync(created.worktreePath)).toBe(true);
     expect(
       emitted.find((message) => message.type === "paseo_worktree_archive_response"),
     ).toMatchObject({
@@ -2263,7 +2260,7 @@ describe("handlePaseoWorktreeArchiveRequest worktree scope", () => {
     });
 
     expect(archivedWorkspaceRecords).toEqual([workspaceB]);
-    expect(existsSync(sharedCwd)).toBe(false);
+    expect(existsSync(sharedCwd)).toBe(true);
     expect(
       emitted.filter((message) => message.type === "paseo_worktree_archive_response"),
     ).toHaveLength(2);

@@ -1,3 +1,4 @@
+import { removalProof } from "../test-utils/worktree-removal.js";
 // POSIX-only: git worktree and teardown shell fixtures
 /* eslint-disable max-nested-callbacks */
 import { validateWorktreePath } from "./worktree-path.js";
@@ -52,7 +53,6 @@ import {
   lstatSync,
   readlinkSync,
   symlinkSync,
-  watch,
 } from "fs";
 import { delimiter, dirname, join } from "path";
 import { tmpdir } from "os";
@@ -99,6 +99,7 @@ function deletePaseoWorktree(
   },
 ) {
   return deletePaseoWorktreePrimitive({
+    chats: options.chats ?? removalProof(options.cwd),
     ...options,
     projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
   });
@@ -1602,7 +1603,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       rmSync(tempDir, { recursive: true, force: true });
     });
 
-    it("keeps an otherwise unreachable detached commit after deleting the worktree", async () => {
+    it("keeps an otherwise unreachable detached commit by keeping the worktree", async () => {
       const result = await createWorktreePrimitive({
         cwd: repoDir,
         worktreeSlug: "keep-commit",
@@ -1620,7 +1621,10 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         encoding: "utf8",
       }).trim();
 
-      await deletePaseoWorktree({ cwd: repoDir, worktreePath: result.worktreePath, paseoHome });
+      await expect(
+        deletePaseoWorktree({ cwd: repoDir, worktreePath: result.worktreePath, paseoHome }),
+      ).rejects.toThrow("detached");
+      expect(existsSync(result.worktreePath)).toBe(true);
       execFileSync("git", ["reflog", "expire", "--expire=now", "--all"], { cwd: repoDir });
       execFileSync("git", ["gc", "--prune=now"], { cwd: repoDir });
       expect(
@@ -1694,7 +1698,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
     });
 
     it.skipIf(process.getuid?.() === 0)(
-      "finishes removing a clean worktree when Git leaves its empty directory behind",
+      "does not retry a refused removal when Git leaves its empty directory behind",
       async () => {
         const slug = "partial-remove";
         const { worktreePath } = await createLegacyWorktreeForTest({
@@ -1709,22 +1713,20 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
         const registration = join(registrations, slug);
 
         // Git removes the checkout contents and the registration even when it cannot
-        // remove the checkout directory. Release the restriction after that attempt.
+        // remove the checkout directory. Keep it until the test cleans up.
         chmodSync(parent, 0o555);
-        const watcher = watch(registrations, () => {
-          if (!existsSync(registration)) chmodSync(parent, 0o755);
-        });
         try {
-          await deletePaseoWorktree({
-            cwd: repoDir,
-            worktreePath,
-            paseoHome,
-            force: false,
-          });
+          await expect(
+            deletePaseoWorktree({
+              cwd: repoDir,
+              worktreePath,
+              paseoHome,
+              force: false,
+            }),
+          ).rejects.toThrow();
           expect(existsSync(registration)).toBe(false);
-          expect(existsSync(worktreePath)).toBe(false);
+          expect(existsSync(worktreePath)).toBe(true);
         } finally {
-          watcher.close();
           chmodSync(parent, 0o755);
         }
       },
@@ -1977,7 +1979,7 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       ).toEqual([paseoWorktree.worktreePath]);
     });
 
-    it("deletes a paseo worktree even when given a subdirectory path", async () => {
+    it("refuses deletion when given a subdirectory path", async () => {
       const created = await createLegacyWorktreeForTest({
         branchName: "main",
         cwd: repoDir,
@@ -1989,11 +1991,13 @@ describe.skipIf(isPlatform("win32"))("worktree POSIX-only", () => {
       const nestedDir = join(created.worktreePath, "nested", "dir");
       mkdirSync(nestedDir, { recursive: true });
 
-      await deletePaseoWorktree({ cwd: repoDir, worktreePath: nestedDir, paseoHome });
-      expect(existsSync(created.worktreePath)).toBe(false);
+      await expect(
+        deletePaseoWorktree({ cwd: repoDir, worktreePath: nestedDir, paseoHome }),
+      ).rejects.toThrow();
+      expect(existsSync(created.worktreePath)).toBe(true);
 
       const remaining = await listPaseoWorktrees({ cwd: repoDir, paseoHome });
-      expect(remaining.some((worktree) => worktree.path === created.worktreePath)).toBe(false);
+      expect(remaining.some((worktree) => worktree.path === created.worktreePath)).toBe(true);
     });
 
     it("runs teardown commands from paseo.json before deleting a worktree", async () => {

@@ -1,3 +1,5 @@
+import { createTerminalManager } from "../terminal/terminal-manager.js";
+import { removalProof } from "../test-utils/worktree-removal.js";
 import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import {
   createWorktree as createWorktreePrimitive,
@@ -17,7 +19,7 @@ import {
 } from "./worktree";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { execFileSync } from "child_process";
-import { rm } from "node:fs/promises";
+import { open, rm } from "node:fs/promises";
 import {
   cpSync,
   mkdtempSync,
@@ -58,6 +60,7 @@ function deletePaseoWorktree(
   },
 ) {
   return deletePaseoWorktreePrimitive({
+    chats: options.chats ?? removalProof(options.cwd),
     ...options,
     projectConfigStore: options.projectConfigStore ?? createTestProjectConfigStore(),
   });
@@ -156,6 +159,173 @@ describe("paseo worktree manager", () => {
 
   afterEach(async () => {
     await rm(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  it.skipIf(
+    process.platform === "win32" || (process.platform === "linux" && process.getuid?.() !== 0),
+  )("checks open files and blocks terminal starts inside plugin removal", async () => {
+    const { worktreePath } = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "lock",
+      worktreeSlug: "lock",
+      baseBranch: "main",
+      paseoHome,
+    });
+    const cwd = join(worktreePath, "child");
+    mkdirSync(cwd);
+    const options = { cwd: repoDir, worktreePath, paseoHome };
+    const file = await open(join(worktreePath, "file.txt"));
+    try {
+      await expect(deletePaseoWorktree(options)).rejects.toThrow("open in the worktree");
+    } finally {
+      await file.close();
+    }
+    const terminal = createTerminalManager();
+    let called = false;
+    await expect(
+      deletePaseoWorktree({
+        ...options,
+        worktreeManagerPluginId: "manager",
+        worktreeManagers: {
+          async removeWorktree() {
+            called = true;
+            await expect(terminal.createTerminal({ cwd, workspaceId: "other" })).rejects.toThrow(
+              "removal is in progress",
+            );
+            writeFileSync(join(cwd, "late.txt"), "keep");
+            return null;
+          },
+        },
+      }),
+    ).rejects.toThrow("late.txt");
+    expect(called).toBe(true);
+    expect(readFileSync(join(cwd, "late.txt"), "utf8")).toBe("keep");
+  });
+  it.skipIf(
+    process.platform === "win32" || (process.platform === "linux" && process.getuid?.() !== 0),
+  )(
+    "removes a squash merge with rebuildable output and keeps unrelated registrations",
+    async () => {
+      const { worktreePath } = await createLegacyWorktreeForTest({
+        cwd: repoDir,
+        branchName: "merged",
+        worktreeSlug: "merged",
+        baseBranch: "main",
+        paseoHome,
+      });
+      const git = (cwd: string, ...args: string[]) =>
+        execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8" });
+      const missing = join(tempDir, "offline");
+      git(repoDir, "worktree", "add", "-b", "offline", missing);
+      rmSync(missing, { recursive: true });
+      for (const cwd of [worktreePath, repoDir]) {
+        writeFileSync(join(cwd, ".gitignore"), "dist/\n");
+        git(cwd, "add", ".gitignore");
+        git(cwd, "commit", "-m", cwd === repoDir ? "squash" : "feature");
+      }
+      mkdirSync(join(worktreePath, "dist"));
+      writeFileSync(join(worktreePath, "dist", "output"), "build");
+      git(repoDir, "remote", "add", "origin", repoDir);
+      git(repoDir, "update-ref", "refs/remotes/origin/main", "main");
+      const options = {
+        cwd: repoDir,
+        paseoHome,
+        worktreePath,
+        chats: {
+          agentStorage: { listAll: async () => [], listByWorkspace: async () => [] },
+          agentManager: { listAgents: () => [] },
+        },
+      };
+      await deletePaseoWorktree(options as Parameters<typeof deletePaseoWorktree>[0]);
+      expect(existsSync(worktreePath)).toBe(false);
+      expect(git(repoDir, "worktree", "list", "--porcelain")).toContain(missing);
+    },
+  );
+  it.each([
+    "ignored",
+    "dirty",
+    "untracked",
+    "locked",
+    "missing remote",
+    "unmerged",
+    "held",
+    "active",
+    "live",
+    "unreadable",
+    "rollback",
+    "foreign",
+    "plugin",
+    "link",
+  ])("retains %s worktrees even with force", async (kind) => {
+    const { worktreePath } = await createLegacyWorktreeForTest({
+      cwd: repoDir,
+      branchName: "protected",
+      worktreeSlug: "protected",
+      baseBranch: "main",
+      paseoHome,
+    });
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: worktreePath, stdio: "pipe" });
+    git("remote", "add", "origin", repoDir);
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const record = {
+      cwd: join(worktreePath, "child"),
+      id: "other",
+      workspaceId: "other",
+      archivedAt: kind === "held" ? "then" : null,
+      labels: kind === "held" ? { "fulcra.hold": "yes" } : {},
+    };
+    mkdirSync(record.cwd);
+    const chats = {
+      agentStorage: {
+        listAll: async () => {
+          if (kind === "unreadable") throw new Error("read failed");
+          return ["held", "active"].includes(kind) ? [record] : [];
+        },
+      },
+      agentManager: { listAgents: () => (kind === "live" ? [record] : []) },
+    };
+    if (kind === "ignored") {
+      writeFileSync(join(repoDir, ".git/info/exclude"), ".env\n");
+      writeFileSync(join(worktreePath, ".env"), "only copy");
+    }
+    if (kind === "dirty") writeFileSync(join(worktreePath, "file.txt"), "changed");
+    if (["untracked", "rollback", "plugin"].includes(kind))
+      writeFileSync(join(worktreePath, "draft"), "draft");
+    if (kind === "locked") git("worktree", "lock", worktreePath);
+    if (kind === "missing remote") git("remote", "set-url", "origin", join(tempDir, "missing"));
+    if (kind === "unmerged" || kind === "link") {
+      writeFileSync(join(worktreePath, "new"), "new");
+      git("add", "new");
+      git("-c", "commit.gpgsign=false", "commit", "-m", "new");
+    }
+    if (kind === "foreign") rmSync(join(worktreePath, ".git"));
+    const alias = join(tempDir, "alias");
+    if (kind === "link") symlinkSync(worktreePath, alias, "junction");
+    let called = false;
+    const options = {
+      cwd: repoDir,
+      paseoHome,
+      worktreePath: kind === "link" ? alias : worktreePath,
+      force: true,
+      registryProven: true,
+      chats,
+      removeReason: kind === "rollback" ? ("rollback" as const) : ("archive" as const),
+      worktreeManagerPluginId: kind === "plugin" ? "manager" : null,
+      worktreeManagers: {
+        removeWorktree: async () => {
+          called = true;
+          return null;
+        },
+      },
+    };
+    const error = await deletePaseoWorktree(
+      options as Parameters<typeof deletePaseoWorktree>[0],
+    ).catch((e) => e);
+    expect(existsSync(worktreePath)).toBe(true);
+    expect(called).toBe(false);
+    expect(error).toBeInstanceOf(Error);
+    if (kind === "ignored")
+      expect(readFileSync(join(worktreePath, ".env"), "utf8")).toBe("only copy");
   });
 
   function cloneBareRepository(): string {
@@ -521,7 +691,7 @@ process.exitCode = 1;`,
   });
 
   it.each([false, true])(
-    "archives a worktree with an initialized submodule (dirty: %s)",
+    "retains a worktree with an initialized submodule (dirty: %s)",
     async (dirty) => {
       const submoduleRepo = join(tempDir, "submodule-source");
       execFileSync("git", ["clone", "--local", repoDir, submoduleRepo], {
@@ -561,16 +731,16 @@ process.exitCode = 1;`,
       if (dirty) {
         const untracked = join(worktreePath, "submodule", "keep.txt");
         writeFileSync(untracked, "keep");
-        await expect(remove()).rejects.toThrow("The worktree has uncommitted changes.");
+        await expect(remove()).rejects.toThrow("changed or untracked");
         expect(readFileSync(untracked, "utf8")).toBe("keep");
       } else {
-        await remove();
-        expect(existsSync(worktreePath)).toBe(false);
+        await expect(remove()).rejects.toThrow();
+        expect(existsSync(worktreePath)).toBe(true);
       }
     },
   );
 
-  it("deletes a worktree whose .git admin dir has already been removed", async () => {
+  it("retains a worktree whose .git admin dir has already been removed", async () => {
     const created = await createLegacyWorktreeForTest({
       branchName: "orphan-delete-branch",
       cwd: repoDir,
@@ -585,13 +755,15 @@ process.exitCode = 1;`,
     });
     expect(existsSync(created.worktreePath)).toBe(true);
 
-    await deletePaseoWorktree({
-      cwd: repoDir,
-      worktreePath: created.worktreePath,
-      paseoHome,
-    });
+    await expect(
+      deletePaseoWorktree({
+        cwd: repoDir,
+        worktreePath: created.worktreePath,
+        paseoHome,
+      }),
+    ).rejects.toThrow();
 
-    expect(existsSync(created.worktreePath)).toBe(false);
+    expect(existsSync(created.worktreePath)).toBe(true);
   });
 
   it("does not read a parent repository's HEAD when the worktree has no .git", async () => {
@@ -655,7 +827,7 @@ process.exitCode = 1;`,
     ).resolves.toBeUndefined();
   });
 
-  it("deletes a worktree when the parent repo root is not available", async () => {
+  it("retains a worktree when the parent repo root is not available", async () => {
     const created = await createLegacyWorktreeForTest({
       branchName: "no-cwd-branch",
       cwd: repoDir,
@@ -670,14 +842,16 @@ process.exitCode = 1;`,
 
     // Simulate the handler path when git has forgotten about the worktree:
     // caller forwards the path-derived worktreesRoot from the ownership check.
-    await deletePaseoWorktree({
-      cwd: null,
-      worktreePath: created.worktreePath,
-      worktreesRoot: ownership.worktreeRoot,
-      paseoHome,
-    });
+    await expect(
+      deletePaseoWorktree({
+        cwd: null,
+        worktreePath: created.worktreePath,
+        worktreesRoot: ownership.worktreeRoot,
+        paseoHome,
+      }),
+    ).rejects.toThrow();
 
-    expect(existsSync(created.worktreePath)).toBe(false);
+    expect(existsSync(created.worktreePath)).toBe(true);
   });
 
   describe("branch-off from a remote-tracking base", () => {
