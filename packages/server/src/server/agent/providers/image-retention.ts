@@ -1,3 +1,4 @@
+import { evictUnretainedImage } from "../deleted-history.js";
 import type { Stats } from "node:fs";
 import { lstat, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -114,7 +115,8 @@ async function evictOldest(
     const now = await statIfPresent(file);
     if (now && now.isFile() && now.nlink === 1) {
       if (now.size !== size) throw new Error("Image changed");
-      await unlink(file);
+      if (path.basename(dir) === "paseo-attachments") await evictUnretainedImage(file);
+      else await unlink(file);
     }
     forget(index, file);
   }

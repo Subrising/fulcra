@@ -1,3 +1,4 @@
+import { type deletedHistory } from "../../deleted-history.js";
 import type {
   AgentMetric,
   AgentPersistenceHandle,
@@ -153,6 +154,7 @@ export type MaybePromise<T> = T | Promise<T>;
  * see a backend.
  */
 export interface AgentTimelineBackend {
+  readonly retention?: ReturnType<typeof deletedHistory>;
   create(scope: TimelineScope, seed: TimelineSeed): MaybePromise<TimelineHead>;
   /** Deleting a root scope deletes every child scope of the agent too, retired ones included. */
   delete(scope: TimelineScope): MaybePromise<void>;

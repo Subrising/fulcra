@@ -36,3 +36,66 @@ test.each([
     }
   },
 );
+
+test("retained child images survive eviction, including split text", async () => {
+  const { openTestTimelineDatabase } = await import("../timeline/testing.js");
+  const { createStoredAgentTimeline } = await import("../timeline/index.js");
+  const home = createTempDirSync("retained-images-");
+  const dir = path.join(home, "paseo-attachments");
+  await mkdir(dir, { mode: 0o700 });
+  const files = ["a", "b", "c"].map((letter) => path.join(dir, letter.repeat(64) + ".png"));
+  for (const [i, file] of files.entries()) {
+    await writeFile(file, "data");
+    await utimes(file, 100 + i, 100 + i);
+  }
+  const db = openTestTimelineDatabase(path.join(home, "paseo.db"));
+  try {
+    const timeline = createStoredAgentTimeline(db);
+    const id = "chat";
+    await timeline.create({ agentId: id });
+    const createdAt = new Date().toISOString();
+    const child = { agentId: id, subagentId: "child" };
+    await timeline.recordChild(child, () => ({
+      id: "child",
+      parentAgentId: id,
+      parentSubagentId: null,
+      provider: "claude",
+      title: null,
+      description: null,
+      status: "running",
+      createdAt,
+      updatedAt: createdAt,
+      toolCallId: null,
+      cwd: null,
+      subtitle: null,
+    }));
+    await timeline.recordChildEntries(
+      child,
+      [files[0]!.slice(0, -20), files[0]!.slice(-20)].map((text) => ({
+        item: { type: "assistant_message" as const, text },
+        timestamp: createdAt,
+        turnId: "turn",
+      })),
+    );
+    await timeline.retainDeleted({
+      id,
+      createdAt,
+      provider: "claude",
+      providerSessionId: null,
+      title: null,
+      labels: {},
+      cwd: home,
+      workspaceId: null,
+      projectId: null,
+      parentId: null,
+    });
+    await trimProviderImages(dir, files[2]!, { files: 1, bytes: 100 });
+    expect((await readdir(dir)).sort()).toEqual([
+      path.basename(files[0]!),
+      path.basename(files[2]!),
+    ]);
+  } finally {
+    db.close();
+    removeTempDirSync(home);
+  }
+});

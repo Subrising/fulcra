@@ -1,3 +1,4 @@
+import { deletedHistory, installRetention } from "../../deleted-history.js";
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import {
@@ -147,6 +148,7 @@ export const timelineSchema: SchemaModule = {
   migrations: [
     { up: (sql) => sql.exec(SCHEMA_V1) },
     { breaking: true, up: (sql) => sql.exec(SCHEMA_V2) },
+    { up: installRetention },
   ],
 };
 
@@ -204,7 +206,10 @@ function isTextItemType(type: string): type is TextItemType {
 
 /** Durable backend: history lives in the daemon database and survives restarts. */
 export class SqliteTimelineBackend implements AgentTimelineBackend {
-  constructor(private readonly database: DaemonDatabase) {}
+  readonly retention;
+  constructor(private readonly database: DaemonDatabase) {
+    this.retention = deletedHistory(database);
+  }
 
   create(scope: TimelineScope, seed: TimelineSeed): TimelineHead {
     return this.database.write((sql) => describe(createScope(sql, scope, seed)));

@@ -2082,3 +2082,65 @@ test("importProviderSession seeds the new workspace title when re-importing an a
     "Paseo Renamed Title",
   );
 });
+
+test.each([false, true])(
+  "deleted chat placement and id reservation with archived=%s",
+  async (archived) => {
+    const env = await createRealReimportEnvironment();
+    const { manager, storage, workdir, logger, timeline } = env;
+    const workspaces = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      logger,
+    );
+    await workspaces.initialize();
+    const createdAt = new Date().toISOString();
+    const workspaceId = "workspace";
+    await workspaces.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId,
+        projectId: "project",
+        cwd: workdir,
+        kind: "directory",
+        displayName: "folder",
+        createdAt,
+        updatedAt: createdAt,
+      }),
+    );
+    const config = { provider: "codex" as const, cwd: workdir, title: "saved" };
+    const labels = { [PARENT_AGENT_ID_LABEL]: "parent" };
+    const agent = await manager.createAgent(config, undefined, { workspaceId, labels });
+    for await (const _event of manager.streamAgent(agent.id, "question")) {
+    }
+    const before = await timeline.readRows({ agentId: agent.id });
+    expect(before.length).toBeGreaterThan(0);
+    if (archived) await manager.archiveAgent(agent.id);
+    const record = archived ? (await storage.get(agent.id))! : agent;
+    const { deletedPlacement } = await import("./deleted-history.js");
+    const placement = await deletedPlacement(record, workspaces);
+    expect(placement).toMatchObject({
+      id: agent.id,
+      title: "saved",
+      provider: "codex",
+      providerSessionId: env.sessionId,
+      workspaceId,
+      projectId: "project",
+      cwd: workdir,
+      labels,
+      parentId: "parent",
+    });
+    storage.beginDelete(agent.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    await manager.retainDeletedAgent(placement);
+    await storage.remove(agent.id);
+    expect(await new AgentStorage(path.join(workdir, "agents"), logger).get(agent.id)).toBeNull();
+    await expect(manager.createAgent(config, agent.id, { workspaceId })).rejects.toThrow(
+      /retained/,
+    );
+    expect(await manager.hasStoredHistory(agent.id)).toBe(false);
+    expect(await manager.getLastAssistantMessage(agent.id)).toBeNull();
+    await expect(manager.fetchTimeline(agent.id)).rejects.toThrow();
+    await expect(manager.listProviderSubagents(agent.id)).rejects.toThrow();
+    expect(await timeline.readRows({ agentId: agent.id })).toEqual(before);
+  },
+);

@@ -1597,18 +1597,20 @@ test("archive and delete replies retain their historical names and reach only th
   }
 });
 
-test("a delete that cannot remove the agent's history fails and leaves the agent usable", async () => {
+test("a delete that cannot save the agent's history fails and leaves the agent usable", async () => {
   const daemon = await createTestPaseoDaemon({ mcpEnabled: false });
   const admin = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  // A second connection to the daemon's database makes the history delete fail.
+  // A second connection to the daemon's database makes the retention write fail.
   const database = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"));
   try {
     await admin.connect();
     const agent = await admin.createAgent({ provider: "codex", cwd: daemon.workDir });
-    database.exec(`CREATE TRIGGER refuse_history_delete BEFORE DELETE ON timeline_scopes
+    database.exec(`CREATE TRIGGER refuse_history_save BEFORE INSERT ON retained_agents
       BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`);
 
-    await expect(admin.deleteAgent(agent.id)).rejects.toThrow("disk I/O error");
+    await expect(admin.deleteAgent(agent.id)).rejects.toThrow(
+      "The agent was not deleted because its history could not be saved. Try again.",
+    );
     const afterFailure = await admin.fetchAgents();
     expect(afterFailure.entries.map((entry) => entry.agent.id)).toEqual([agent.id]);
 
@@ -1620,12 +1622,19 @@ test("a delete that cannot remove the agent's history fails and leaves the agent
     ).get(agent.id);
     expect(stored?.title).toBe("After the failed delete");
 
-    database.exec("DROP TRIGGER refuse_history_delete");
+    database.exec("DROP TRIGGER refuse_history_save");
     await admin.deleteAgent(agent.id);
     expect((await admin.fetchAgents()).entries).toEqual([]);
     expect(
       database.prepare("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?").all(agent.id),
-    ).toEqual([]);
+    ).toEqual([{ agent_id: agent.id }]);
+    const saved = database
+      .prepare("SELECT placement FROM retained_agents WHERE agent_id=?")
+      .get(agent.id);
+    expect(JSON.parse(String(saved?.placement))).toMatchObject({
+      id: agent.id,
+      title: "After the failed delete",
+    });
   } finally {
     database.close();
     await admin.close();
@@ -2377,3 +2386,37 @@ test.each([
     }
   },
 );
+
+test("deleting a running chat twice keeps its prompt and a single retention record", async () => {
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    isDev: true,
+    agentClients: { mock: new MockLoadTestAgentClient() },
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const db = new DatabaseSync(path.join(daemon.paseoHome, "paseo.db"), { readOnly: true });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({ provider: "mock", cwd: daemon.workDir });
+    const text = "Hold a running shell tool call for 30000ms";
+    await client.sendMessage(agent.id, text);
+    await expect
+      .poll(async () => (await client.fetchAgent(agent.id))?.agent.status)
+      .toBe("running");
+    const prompts = db.prepare(
+      "SELECT row FROM timeline_rows JOIN timeline_scopes ON scope_id=id WHERE agent_id=? AND item_type='user_message'",
+    );
+    await expect.poll(() => JSON.stringify(prompts.all(agent.id))).toContain(text);
+    await client.deleteAgent(agent.id);
+    await client.deleteAgent(agent.id);
+    expect((await client.fetchAgents()).entries).toEqual([]);
+    expect(JSON.stringify(prompts.all(agent.id))).toContain(text);
+    expect(
+      db.prepare("SELECT deleted_at FROM retained_agents WHERE agent_id=?").all(agent.id),
+    ).toHaveLength(1);
+  } finally {
+    db.close();
+    await client.close();
+    await daemon.close();
+  }
+});
