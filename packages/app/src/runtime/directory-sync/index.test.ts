@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import {
   createSqliteReplicaRowStore,
@@ -945,7 +947,45 @@ describe("DirectorySync session readiness", () => {
   it("keeps a newer timeline answer when the first directory response arrives late", () =>
     checkRestart(true));
 
-  async function checkRestart(answered: boolean) {
+  it("keeps a timeline answer with the same timestamp as the held question", () =>
+    checkRestart("equal"));
+
+  it("keeps a new timeline chat with its draft and queue unless a buffered update removes it", async () => {
+    const { serverId, client, directory, cachedAgent, releaseNetwork, refresh, resumed } =
+      await startRestart();
+    Object.assign(client, {
+      fetchAgentTimeline: async (id: string) => ({
+        agent: projectAgentSnapshot(createAgent(serverId, id)),
+      }),
+    });
+    await directory.fetchTimeline("added", {});
+    await directory.fetchTimeline("removed", {});
+    const draftKey = buildDraftStoreKey({ serverId, agentId: "added" });
+    useDraftStore.getState().editDraftText({ draftKey, text: "draft" });
+    const queue = [{ id: "queued", text: "next", attachments: [] }];
+    useSessionStore.getState().setQueuedMessages(serverId, new Map([["added", queue]]));
+    client.emit({ type: "agent_update", payload: { kind: "remove", agentId: "removed" } });
+    releaseNetwork({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: {
+        generation: "g",
+        headSeq: 8,
+        mode: resumed ? "changes" : "snapshot",
+        removals: resumed ? [{ id: cachedAgent.id, seq: 8 }] : [],
+      },
+    });
+    await refresh;
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect.soft([...session.agents.keys()]).toEqual(["added"]);
+    expect.soft(session.queuedMessages.get("added")).toEqual(queue);
+    expect.soft(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("draft");
+    useDraftStore.getState().clearDraftInput({ draftKey });
+    directory.dispose();
+  });
+
+  async function startRestart() {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
@@ -985,6 +1025,19 @@ describe("DirectorySync session readiness", () => {
       features: { workspaceMultiplicity: true, directorySync: true },
     });
 
+    const refresh = directory.refreshAgents({ subscribe: {} });
+    await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+    const resumed = expect
+      .objectContaining({
+        sync: { generation: "g", afterSeq: 7 },
+      })
+      .asymmetricMatch(client.lastAgentOptions);
+    return { serverId, client, directory, cachedAgent, releaseNetwork, refresh, resumed };
+  }
+
+  async function checkRestart(answered: boolean | "equal") {
+    const { serverId, client, directory, cachedAgent, releaseNetwork, refresh, resumed } =
+      await startRestart();
     const question = {
       id: "question",
       provider: "codex" as const,
@@ -992,23 +1045,20 @@ describe("DirectorySync session readiness", () => {
       kind: "tool" as const,
       input: {},
     };
-    const refresh = directory.refreshAgents({ subscribe: {} });
-    await expect.poll(() => client.fetchAgentsCalls).toBe(1);
     if (answered) {
       const snapshot = projectAgentSnapshot(cachedAgent);
       Object.assign(client, {
         fetchAgentTimeline: async () => ({
-          agent: { ...snapshot, updatedAt: "2026-08-26T00:01:00.000Z", pendingPermissions: [] },
+          agent: {
+            ...snapshot,
+            updatedAt: answered === "equal" ? snapshot.updatedAt : "2026-08-26T00:01:00.000Z",
+            pendingPermissions: [],
+          },
         }),
       });
       await directory.fetchTimeline(cachedAgent.id, {});
     }
     // The directory response was captured at sequence 7, before any timeline answer.
-    const resumed = expect
-      .objectContaining({
-        sync: { generation: "g", afterSeq: 7 },
-      })
-      .asymmetricMatch(client.lastAgentOptions);
     releaseNetwork({
       requestId: "agents",
       entries: resumed

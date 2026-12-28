@@ -5,6 +5,7 @@ import type {
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
 import { projectAgentSnapshot } from "@/utils/agent-snapshots";
+import { resolveProjectPlacement } from "@/utils/project-placement";
 import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
@@ -547,10 +548,21 @@ export class DirectorySync {
           const agent = current.get(entry.agent.id);
           return agent &&
             agent !== before.get(agent.id) &&
-            agent.updatedAt.getTime() > Date.parse(entry.agent.updatedAt)
+            agent.updatedAt.getTime() >= Date.parse(entry.agent.updatedAt)
             ? { ...entry, agent: projectAgentSnapshot(agent) }
             : entry;
         });
+        const listed = new Set(completion.snapshot.entries.map((entry) => entry.agent.id));
+        for (const [id, agent] of current) {
+          if (before.has(id) || listed.has(id)) continue;
+          completion.snapshot.entries.push({
+            agent: projectAgentSnapshot(agent),
+            project: resolveProjectPlacement({
+              projectPlacement: agent.projectPlacement,
+              cwd: agent.cwd,
+            }),
+          });
+        }
       }
       const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas);
       this.persistAgentCursors(completion.snapshot, completion.deltas);
