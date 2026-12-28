@@ -1,4 +1,4 @@
-import { watch, type FSWatcher } from "node:fs";
+import { watchDirectory } from "../../utils/watch-directory.js";
 import path from "node:path";
 import type { FileVersion } from "@getpaseo/protocol/messages";
 import { getExplorerFileVersion, resolveExplorerFilePath } from "./service.js";
@@ -35,7 +35,7 @@ interface ObservedFile {
 
 const nodeDependencies: FileObserverDependencies = {
   watchDirectory(directory, onChange, onError) {
-    const watcher: FSWatcher = watch(directory, (_event, filename) => {
+    const watcher = watchDirectory(directory, { recursive: false }, (_event, filename) => {
       onChange(filename === null ? null : filename.toString());
     });
     watcher.on("error", onError);

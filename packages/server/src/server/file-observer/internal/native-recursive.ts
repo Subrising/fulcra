@@ -1,4 +1,5 @@
-import { type Dirent, watch } from "node:fs";
+import type { Dirent } from "node:fs";
+import { watchDirectory as watchNativeDirectory } from "../../../utils/watch-directory.js";
 import { readdir, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { BackendDiagnostics, ObservationBackend, ObservationHost } from "./contracts.js";
@@ -40,7 +41,7 @@ type WatchDirectory = (
 };
 
 const watchDirectory: WatchDirectory = (root, listener) =>
-  watch(root, { recursive: true }, listener);
+  watchNativeDirectory(root, { recursive: true }, listener);
 
 export function createNativeRecursiveBackend(
   host: ObservationHost,
