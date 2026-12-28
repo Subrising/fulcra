@@ -1,5 +1,5 @@
 import pino from "pino";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
@@ -65,4 +65,48 @@ test("auto-name preserves workspace archival that lands during its metadata writ
     title: "generated",
     archivedAt,
   });
+});
+
+test("archive waits at most five minutes including the naming start delay", async () => {
+  vi.useFakeTimers();
+  const finish = deferred();
+  try {
+    const autoName = new WorkspaceAutoName({
+      agentManager: {} as AgentManager,
+      workspaceRegistry: { update: vi.fn() },
+      workspaceGitService: {} as WorkspaceGitService,
+      projectConfigStore: createTestProjectConfigStore(),
+      providerSnapshotManager: {} as ProviderSnapshotManager,
+      readDaemonConfig: () => ({}),
+      gitMutation: { notifyGitMutation: vi.fn() },
+      emitWorkspaceUpdateForCwd: vi.fn(),
+      emitWorkspaceUpdateForWorkspaceId: vi.fn(),
+      logger: pino({ level: "silent" }),
+      generateWorkspaceName: async () => {
+        await finish.promise;
+        return null;
+      },
+    });
+    autoName.scheduleForDirectory({
+      workspaceId: "pending",
+      cwd: process.cwd(),
+      firstAgentContext: { prompt: "Name it" },
+    });
+    const signal = new AbortController();
+    expect(autoName.waitForNaming(["other"], signal.signal)).toBeUndefined();
+    const finished = vi.fn();
+    const wait = autoName.waitForNaming(["pending"], signal.signal)!.then(finished);
+    const undo = new AbortController();
+    const canceled = autoName.waitForNaming(["pending"], undo.signal)!;
+    undo.abort();
+    await canceled;
+    await vi.advanceTimersByTimeAsync(299999);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await wait;
+    expect(finished).toHaveBeenCalledOnce();
+  } finally {
+    finish.resolve();
+    vi.useRealTimers();
+  }
 });

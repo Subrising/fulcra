@@ -1,3 +1,8 @@
+import { WorkspaceAutoName } from "../workspace-auto-name.js";
+import { AgentManager } from "../agent/agent-manager.js";
+import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 import { localMain } from "../../test-utils/worktree-removal.js";
 import { execFileSync } from "node:child_process";
 import {
@@ -1263,4 +1268,91 @@ describe("WorkspaceArchive safety engine", () => {
     expect(spies.invalidateWorktrees).not.toHaveBeenCalled();
     expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
   });
+});
+
+test("archive keeps the folder during slow branch naming and removes it when naming finishes", async () => {
+  const { repoDir, paseoHome } = createGitRepo();
+  const { worktreePath: cwd } = await createWorktree({
+    cwd: repoDir,
+    paseoHome,
+    worktreeSlug: "naming",
+    source: { kind: "branch-off", branchName: "naming", baseBranch: "main" },
+  });
+  const workspaceId = "naming";
+  const now = new Date().toISOString();
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId,
+    projectId: null,
+    cwd,
+    kind: "worktree",
+    worktreeRoot: cwd,
+    isPaseoOwnedWorktree: true,
+    mainRepoRoot: repoDir,
+    displayName: "naming",
+    createdAt: now,
+    updatedAt: now,
+  });
+  const { deps } = createDeps({ paseoHome, activeWorkspaces: [workspace] });
+  const logger = createTestLogger();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const hidden = Promise.withResolvers<void>();
+  const agentManager = new AgentManager({
+    logger,
+    clients: createTestAgentClients({
+      beforeTurnComplete: async () => {
+        started.resolve();
+        await finish.promise;
+      },
+    }),
+  });
+  deps.agentManager = agentManager;
+  deps.emitWorkspaceUpdatesForWorkspaceIds = async () => {
+    if (!(await deps.listActiveWorkspaces()).length) hidden.resolve();
+  };
+  const autoName = new WorkspaceAutoName({
+    agentManager,
+    logger,
+    workspaceRegistry: { update: vi.fn() },
+    workspaceGitService:
+      deps.workspaceGitService as import("../workspace-git-service.js").WorkspaceGitService,
+    projectConfigStore: deps.projectConfigStore,
+    providerSnapshotManager:
+      {} as import("../agent/provider-snapshot-manager.js").ProviderSnapshotManager,
+    readDaemonConfig: () => ({}),
+    gitMutation: { notifyGitMutation: vi.fn() },
+    emitWorkspaceUpdateForCwd: vi.fn(),
+    emitWorkspaceUpdateForWorkspaceId: vi.fn(),
+    generateWorkspaceName: async () => {
+      const agent = await agentManager.createAgent(
+        { provider: "codex", cwd, internal: true, title: "Branch name generator" },
+        undefined,
+        { persistSession: false, workspaceId: undefined },
+      );
+      try {
+        await agentManager.runAgent(agent.id, "Name the branch");
+      } finally {
+        await agentManager.closeAgent(agent.id);
+        await agentManager.deleteAgentState(agent.id);
+      }
+      return null;
+    },
+  });
+  autoName.scheduleForWorktree({ workspace, firstAgentContext: { prompt: "Name the branch" } });
+  await started.promise;
+  const archive = createWorkspaceArchive(deps, { autoName }).archive({
+    scope: { kind: "workspace", workspaceId },
+    requestId: "archive-naming",
+  });
+  try {
+    await hidden.promise;
+    await deps.workspaceArchiveOperations!.withCheckout(cwd, async () =>
+      expect(existsSync(cwd)).toBe(true),
+    );
+  } finally {
+    finish.resolve();
+  }
+  const result = await archive;
+  expect(result).toMatchObject({ status: "archived", removedDirectory: true });
+  expect(existsSync(cwd)).toBe(false);
 });
