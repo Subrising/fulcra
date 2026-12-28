@@ -29,13 +29,21 @@ jobs:
             refs/heads/release/0.2.49|refs/heads/m0249/?*) ;;
             *) echo "Unsupported ref"; exit 1 ;;
           esac
+      # As in the installed 0.2.48: plain line ends, no links, no install scripts on Windows.
+      - if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.symlinks false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "24.19.0"
-      - run: npm ci --no-audit --no-fund
+      - if: runner.os == 'macOS'
+        run: npm ci --no-audit --no-fund
+      - if: runner.os == 'Windows'
+        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/postinstall-patches.mjs
       - run: npm run build:server:clean
       - run: node scripts/build-command-centre.mjs control
       - run: npm --prefix packages/desktop run build:app-dist
