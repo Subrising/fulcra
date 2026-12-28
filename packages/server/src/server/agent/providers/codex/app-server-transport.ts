@@ -234,6 +234,14 @@ export class CodexAppServerClient {
       }
     });
 
+    child.stdin.on("error", (err) => {
+      // Let exit report startup stderr or let initialize time out.
+      for (const request of this.pending.values()) {
+        if (request.method === "initialize") return;
+      }
+      this.handleUnexpectedTermination(err);
+    });
+
     child.on("error", (err) => {
       this.logger.error({ err }, "Codex app-server child process error");
       this.handleUnexpectedTermination(err);

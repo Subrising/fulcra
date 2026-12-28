@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { errorMonitor } from "node:events";
 import { createFinalInputCheck } from "../../final-input-check.js";
 import { describe, expect, test, vi } from "vitest";
 
@@ -9,6 +11,54 @@ import {
 import { CodexAppServerClient } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test("handles a real stdin failure during initialization", async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        "-e",
+        `process.once("message", () => {
+          process.once("message", () => process.exit(86));
+          require("node:fs").closeSync(0);
+        });`,
+      ],
+      { stdio: ["pipe", "pipe", "pipe", "ipc"] },
+    );
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const unhandled = vi.fn();
+    child.stdin.once(errorMonitor, () => {
+      // Catch a missing listener only after observing the real failure.
+      if (child.stdin.listenerCount("error") === 0) child.stdin.once("error", unhandled);
+      child.send("exit");
+    });
+    try {
+      // Keep the write pending until the child closes its unread pipe.
+      const request = client.request("initialize", { data: "x".repeat(8 * 1024 * 1024) }, 10_000);
+      child.send("close");
+      await expect(request).rejects.toThrow("exited with code 86");
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  });
+
+  test("handles a broken input pipe during initialization and preserves stderr", async () => {
+    const child = createCodexAppServerChildProcess();
+    const client = new CodexAppServerClient(child, createTestLogger());
+    const terminated = vi.fn();
+    client.setUnexpectedTerminationHandler(terminated);
+    const request = client.request("initialize", {});
+    const failure = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+
+    try {
+      expect(() => child.stdin.emit("error", failure)).not.toThrow();
+    } finally {
+      child.stderr.write("Invalid startup configuration\n");
+      child.emit("exit", 1, null);
+      await expect(request).rejects.toThrow("Invalid startup configuration");
+    }
+    expect(terminated).toHaveBeenCalledTimes(1);
+  });
+
   test("ignores non-JSON stdout lines without dropping pending requests", async () => {
     const child = createCodexAppServerChildProcess();
     const client = new CodexAppServerClient(child, createTestLogger());
