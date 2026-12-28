@@ -1,0 +1,29 @@
+name: Factory scratch
+on:
+  push:
+    branches: ["factory-scratch/**"]
+permissions:
+  contents: read
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+jobs:
+  t:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run build:server-deps
+      - shell: bash
+        working-directory: packages/server
+        run: |
+          set +e
+          t(){ for i in 1 2 3; do npx vitest run src/server/file-explorer/windows-watch.test.ts --retry=0 --no-color > o.log 2>&1; sed -E 's/\x1b\[[0-9;]*m//g' o.log | grep -E "Tests |✓|×|AssertionError|Error:" | cut -c1-200 | awk '!s[$0]++' | head -14 | sed "s/^/RESULT $1 $i /"; done; }
+          t new
+          git fetch -q --depth 1 origin 332cb9a7a4e9197e52f21e13fb5fdb0f39e38a82
+          git checkout FETCH_HEAD -- src/server/file-explorer/observer.ts src/server/workspace-reconciliation-service.ts src/server/file-observer/internal/native-recursive.ts
+          t old
+          exit 0
