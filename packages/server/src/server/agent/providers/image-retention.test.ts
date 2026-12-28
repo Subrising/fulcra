@@ -99,3 +99,62 @@ test("retained child images survive eviction, including split text", async () =>
     removeTempDirSync(home);
   }
 });
+
+test("retention yields on large histories and pins only existing images", async () => {
+  const { openTestTimelineDatabase } = await import("../timeline/testing.js");
+  const { createStoredAgentTimeline } = await import("../timeline/index.js");
+  const home = createTempDirSync("retention-scan-");
+  const dir = path.join(home, "paseo-attachments");
+  const name = "b".repeat(64) + ".png";
+  const missing = "c".repeat(64) + ".png";
+  const db = openTestTimelineDatabase(path.join(home, "paseo.db"));
+  try {
+    await mkdir(dir, { mode: 0o700 });
+    await writeFile(path.join(dir, name), "image");
+    const timeline = createStoredAgentTimeline(db);
+    const id = "chat";
+    await timeline.create({ agentId: id });
+    db.write((sql) =>
+      sql.run(
+        `WITH RECURSIVE entries(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM entries WHERE n<200000)
+   INSERT INTO timeline_rows(scope_id,seq_start,seq_end,span_start,identity_live,turn_trigger,item_type,row)
+   SELECT s.id,n,n,1,0,1,'user_message',json_object('seq',n,'item',json_object('type','user_message','text',CASE n WHEN 200000 THEN ? ELSE ? END))
+   FROM entries JOIN timeline_scopes s ON s.agent_id=?`,
+        name,
+        missing,
+        id,
+      ),
+    );
+    let last = performance.now(),
+      longest = 0;
+    function tick() {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+    }
+    const timer = setInterval(tick, 1);
+    try {
+      await timeline.retainDeleted({
+        id,
+        title: null,
+        provider: "codex",
+        providerSessionId: null,
+        cwd: home,
+        createdAt: new Date().toISOString(),
+        labels: {},
+        workspaceId: null,
+        projectId: null,
+        parentId: null,
+      });
+      tick();
+    } finally {
+      clearInterval(timer);
+    }
+    console.log("200000 rows, longest event loop gap (ms)", longest);
+    expect(longest).toBeLessThan(50);
+    expect(db.read((sql) => sql.all("SELECT name FROM retained_images"))).toEqual([{ name }]);
+  } finally {
+    db.close();
+    removeTempDirSync(home);
+  }
+}, 30000);

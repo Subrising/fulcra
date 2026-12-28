@@ -225,7 +225,7 @@ export class AgentTimeline {
     return this.run(scope, () => {
       const retention = this.backendFor(scope).retention;
       if (!retention) throw new Error("Durable history is unavailable");
-      retention.save(placement);
+      return retention.save(placement);
     });
   }
 

@@ -5,6 +5,7 @@ import { FulcraFields } from "./fulcra-state.js";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
+import type { AgentTimeline } from "./timeline/index.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 import {
   AgentFeatureSchema,
@@ -292,8 +293,16 @@ export class AgentStorage {
     this.writeRecordToDisk = options?.writeRecord ?? writeJsonFileAtomic;
   }
 
-  async initialize(): Promise<void> {
+  async initialize(timeline?: AgentTimeline): Promise<void> {
     await this.load();
+    // The SQLite commit precedes file removal. Finish interrupted deletes before
+    // startup can import a journal or resume a provider from a stale record.
+    if (!timeline) return;
+    for (const id of this.cache.keys()) {
+      if (!timeline.isRetained(id)) continue;
+      await this.remove(id);
+      this.logger.info({ agentId: id }, "Completed interrupted agent deletion");
+    }
   }
 
   /**
