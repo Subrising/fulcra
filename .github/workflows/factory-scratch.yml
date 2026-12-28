@@ -1,0 +1,24 @@
+name: Factory scratch
+on:
+  push:
+    branches: ["factory-scratch/**"]
+permissions:
+  contents: read
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+jobs:
+  t:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - run: npm ci
+      - run: npm run build:server-deps
+      - shell: bash
+        working-directory: packages/server
+        run: |
+          for f in src/server/file-explorer/observer-removal.test.ts; do npx vitest run $f --no-color > o.log 2>&1; grep -E "Tests |✓|×|AssertionError|Error:" o.log | cut -c1-240 | head -25 | sed "s/^/RESULT /"; done
+          exit 0
