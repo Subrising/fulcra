@@ -1,4 +1,8 @@
-import { askArchive, tryProtectedAction } from "@/utils/confirm-protected-archive";
+import {
+  askArchiveBatch,
+  archivePrompt,
+  tryProtectedAction,
+} from "@/utils/confirm-protected-archive";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { Agent } from "@/stores/session-store";
 import {
@@ -269,15 +273,15 @@ export function createAgentArchiveReconciler(
       directory?.commitObservedAgentArchived(result.agentId, result.archivedAt);
     }
 
-    const explicitFailures = new Map<string, string>();
+    const explicitFailures = new Map<string, Error>();
     for (const failed of response?.failedAgents ?? []) {
-      explicitFailures.set(failed.agentId, failed.error);
+      explicitFailures.set(failed.agentId, Object.assign(new Error(failed.error), failed));
     }
 
     for (const item of chunk) {
       const explicitError = explicitFailures.get(item.agentId);
       if (explicitError !== undefined) {
-        failedKeys.set(item.key, new Error(explicitError));
+        failedKeys.set(item.key, explicitError);
       } else if (!confirmedIds.has(item.agentId)) {
         failedKeys.set(item.key, new Error("Failed to archive agent"));
       }
@@ -285,29 +289,33 @@ export function createAgentArchiveReconciler(
   }
 
   async function handleRefusals(
-    serverId: string,
-    chunk: ReadonlyArray<{ key: string; agentId: string; meta?: AgentArchiveMeta }>,
-    response: Awaited<ReturnType<DaemonClient["closeItems"]>> | undefined,
+    entries: ReadonlyArray<{ key: string; meta?: AgentArchiveMeta }>,
     failedKeys: Map<string, unknown>,
-    client: Pick<DaemonClient, "archiveAgent">,
   ) {
-    for (const failure of response?.failedAgents ?? []) {
-      const entry = chunk.find((item) => item.agentId === failure.agentId);
-      if (!entry || entry.meta?.tabClose) continue;
-      const name = chatName(serverId, entry.agentId, entry.meta);
-      if (await askArchive(name, Object.assign(new Error(failure.error), failure))) {
-        try {
-          const result = await client.archiveAgent(entry.agentId, { confirmed: true });
-          ports
-            .getDirectory(serverId)
-            ?.commitObservedAgentArchived(entry.agentId, result.archivedAt);
-          failedKeys.delete(entry.key);
-        } catch (error) {
-          failedKeys.set(entry.key, error);
-          await askArchive(name, error);
-        }
+    const refused = entries.flatMap((entry) => {
+      if (entry.meta?.tabClose) return [];
+      const error = failedKeys.get(entry.key);
+      const { serverId, agentId } = parseServerAndAgent(entry.key, entry.meta);
+      const name = chatName(serverId, agentId, entry.meta);
+      return archivePrompt(name, error) ? [{ key: entry.key, serverId, agentId, name, error }] : [];
+    });
+    if (!(await askArchiveBatch(refused))) return;
+    const changed = [];
+    for (const item of refused) {
+      const client = ports.getClient(item.serverId);
+      if (!client) continue;
+      try {
+        const result = await client.archiveAgent(item.agentId, { confirmed: true });
+        ports
+          .getDirectory(item.serverId)
+          ?.commitObservedAgentArchived(item.agentId, result.archivedAt);
+        failedKeys.delete(item.key);
+      } catch (error) {
+        failedKeys.set(item.key, error);
+        changed.push({ name: item.name, error });
       }
     }
+    await askArchiveBatch(changed);
   }
   async function archiveServerBatch(
     serverId: string,
@@ -338,7 +346,6 @@ export function createAgentArchiveReconciler(
           terminalIds: [],
         });
         recordCloseChunkOutcome(serverId, chunk, response, failedKeys);
-        await handleRefusals(serverId, chunk, response, failedKeys, client);
       } catch (error) {
         for (const item of chunk) {
           failedKeys.set(item.key, error);
@@ -384,6 +391,7 @@ export function createAgentArchiveReconciler(
       await archiveServerBatch(serverId, serverEntries, failedKeys);
     }
 
+    await handleRefusals(Array.from(archivedByServer.values()).flat(), failedKeys);
     return failedKeys;
   }
 

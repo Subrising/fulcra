@@ -4,12 +4,13 @@ import { mkdir, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "../support/fixtures";
 import { openAgentRoute } from "../support/helpers/mock-agent";
-import { connectSeedClient } from "../support/helpers/seed-client";
-import { createTempGitRepo } from "../support/helpers/workspace";
+import { seedWorkspace } from "../support/helpers/seed-client";
+
 import {
   openWorkspaceWithAgents,
   fetchAgentArchivedAt,
   expectWorkspaceTabVisible,
+  expectWorkspaceTabHidden,
 } from "../support/helpers/archive-tab";
 
 const engine = process.env.ROWS_ENGINE ?? "chromium";
@@ -29,28 +30,25 @@ for (const viewport of [
         throw new Error(
           "Set FULCRA_LEDGER_DIR to an isolated temporary directory before Playwright starts",
         );
-      const project = join(root, "demo-" + randomUUID());
+      const project = join(root, "g" + randomUUID().slice(0, 8));
       await mkdir(project, { recursive: true });
-      const repo = await createTempGitRepo("archive-guard-");
-      const client = await connectSeedClient();
+      const fixture = await seedWorkspace({ repoPrefix: "archive-guard-" });
+      const { client, workspaceId, repoPath } = fixture;
+      const protectedIds: string[] = [];
       try {
-        const result = await client.createWorkspace({
-          source: { kind: "directory", path: repo.path },
-        });
-        if (!result.workspace) throw new Error(result.error ?? "No workspace");
-        const workspaceId = result.workspace.id;
         async function seed(title: string, labels: Record<string, string>) {
           const { id } = await client.createAgent({
             provider: "mock",
             model: "e2e-fast-stream",
             modeId: "load-test",
-            cwd: repo.path,
+            cwd: repoPath,
             workspaceId,
             title,
             labels,
           });
+          if (title !== "Finished") protectedIds.push(id);
           await client.waitForAgentUpsert(id, (item) => item.status === "idle", 30000);
-          return { title, id, workspaceId, cwd: repo.path };
+          return { title, id, workspaceId, cwd: repoPath };
         }
         const lead = await seed("Demo lead", { "fulcra.role": "lead" });
         const owner = await seed("Demo owner", { "fulcra.role": "owner" });
@@ -65,6 +63,7 @@ for (const viewport of [
           [owner, "lead or owner"],
           [worker, "FU-1"],
         ] as const) {
+          if (chat === owner) await page.emulateMedia({ colorScheme: "dark" });
           if (viewport.width === 375) {
             await openAgentRoute(page, { workspaceId, agentId: chat.id });
             await page.getByTestId("workspace-tab-switcher-trigger").click();
@@ -89,7 +88,7 @@ for (const viewport of [
             expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(48);
           }
           await page.screenshot({
-            path: `test-results/look/${engine}-${viewport.width}-${chat.title}.png`,
+            path: `test-results/look/${engine}-${viewport.width}-${chat.title}${chat === owner ? "-dark" : ""}.png`,
           });
           await dialog.getByRole("button").first().click();
           if (viewport.width === 375)
@@ -105,6 +104,13 @@ for (const viewport of [
           await page.getByTestId(`workspace-tab-menu-agent_${done.id}-trigger`).click();
           await page.getByTestId(`workspace-tab-menu-agent_${done.id}-archive-agent`).click();
         } else {
+          await page.keyboard.press("Alt+Shift+w");
+          await expectWorkspaceTabHidden(page, worker.id);
+          await expect(page.getByTestId("agent-archived-toast-undo")).toBeHidden();
+          await expect(page.getByRole("dialog", { name: "Protected session" })).toHaveCount(0);
+          const retained = await client.fetchAgent({ agentId: worker.id });
+          expect(retained?.agent.id).toBe(worker.id);
+          expect(retained?.agent.archivedAt).toBeFalsy();
           await openWorkspaceWithAgents(page, [done]);
           await page.keyboard.press("Alt+Shift+w");
         }
@@ -113,9 +119,16 @@ for (const viewport of [
           path: `test-results/look/${engine}-${viewport.width}-finished.png`,
         });
       } finally {
-        await client.close();
-        await rm(project, { recursive: true, force: true });
-        await repo.cleanup();
+        try {
+          // Release the test protections before the fixture requests project removal.
+          await rm(project, { recursive: true, force: true });
+          for (const id of protectedIds)
+            await client.updateAgent(id, {
+              labels: { "fulcra.role": "implementation", "fulcra.reports-to": "" },
+            });
+        } finally {
+          await fixture.cleanup();
+        }
       }
     });
   });

@@ -114,6 +114,17 @@ async function protectedRows(
     );
   return owned;
 }
+// Cancellation and storage writes can outlive the ownership snapshot used for admission.
+export async function assertFreshArchiveOwnership(
+  record: RecordData,
+  warn: (message: string) => void,
+  rollback = false,
+) {
+  if (rollback || record.archivedAt) return;
+  const reasons: string[] = [];
+  await reads.exit(() => protectedRows(record, isArchiveLead(record), reasons, warn));
+  if (reasons.length) throw new ArchiveRefusal(reasons);
+}
 async function checkArchive(
   record: RecordData,
   records: RecordData[],

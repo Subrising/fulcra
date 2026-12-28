@@ -1,4 +1,4 @@
-import { ArchiveRefusal } from "../agent/archive-guard.js";
+import { ArchiveRefusal, readArchiveLedger } from "../agent/archive-guard.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 
@@ -109,6 +109,7 @@ export async function archiveIfSafe(input: {
       return;
     }
 
+    await readArchiveLedger((message) => log.warn(message), true);
     const archiveRecordForMerge = (workspaceIdToArchive: string, archivedAt: string) =>
       options.archiveWorkspaceRecord(
         workspaceIdToArchive,

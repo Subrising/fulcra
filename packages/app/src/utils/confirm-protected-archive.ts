@@ -15,7 +15,7 @@ export function archivePrompt(name: string, error: unknown) {
     reasons.push(error.message);
   if (!reasons.length) return null;
   return {
-    message: [name, ...reasons].join("\n\n"),
+    message: [name, ...reasons].filter(Boolean).join("\n\n"),
     canConfirm: "confirmationRequired" in error && error.confirmationRequired === true,
   };
 }
@@ -59,4 +59,18 @@ export function showArchiveRefusal(name: string, error: unknown) {
   if (!archivePrompt(name, error)) return false;
   void askArchive(name, error);
   return true;
+}
+
+export async function askArchiveBatch(items: readonly { name: string; error: unknown }[]) {
+  const prompts = items.flatMap(({ name, error }) => {
+    const prompt = archivePrompt(name, error);
+    if (!prompt) return [];
+    if (error && typeof error === "object") shown.add(error);
+    return [prompt];
+  });
+  if (!prompts.length) return false;
+  return askArchive("", {
+    reasons: prompts.map((p) => p.message),
+    confirmationRequired: prompts.every((p) => p.canConfirm),
+  });
 }

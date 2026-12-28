@@ -21992,7 +21992,7 @@ test("archive guard transfers only for current lead and guards delete, restore a
     vi.unstubAllEnvs();
   }
 });
-test("archive guard checks internal children before the parent and reads once per request", async () => {
+test("archive guard shares admission reads and rechecks each parent and internal child before writing", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "guard-"));
   const storage = new AgentStorage(join(cwd, "agents"), logger);
   const manager = new AgentManager({
@@ -22022,7 +22022,7 @@ test("archive guard checks internal children before the parent and reads once pe
     const read = vi.spyOn(await import("../ledger-items.js"), "readOpenLedgerRows");
     try {
       await manager.archiveAgentForClient(parent.id);
-      expect(read).toHaveBeenCalledTimes(1);
+      expect(read).toHaveBeenCalledTimes(3); // One shared admission and two independent final checks.
     } finally {
       read.mockRestore();
     }
@@ -22075,5 +22075,43 @@ test.each(["return", "throw", "lane"])("archive scope expires on %s", async (mod
     vi.unstubAllEnvs();
     await storage.flush();
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("repair guard sees a row assigned while cancelling and leaves the session usable", async () => {
+  const cwd = createTempDirSync("cancel-ledger-");
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    mkdirSync(join(cwd, "demo"));
+    const cancel = manager.cancelAgentRun.bind(manager);
+    vi.spyOn(manager, "hasInFlightRun").mockReturnValue(true);
+    vi.spyOn(manager, "cancelAgentRun").mockImplementation(async (id) => {
+      vi.restoreAllMocks();
+      const result = await cancel(id);
+      writeFileSync(
+        join(cwd, "demo", "OPEN-ITEMS.md"),
+        `| FU-8 | work | BUILD | ${id} | OPEN | - | - |\n`,
+      );
+      return result;
+    });
+    await expect(manager.archiveAgentForClient(agent.id)).rejects.toThrow("FU-8");
+    expect((await storage.get(agent.id))?.archivedAt).toBeFalsy();
+    expect(manager.getAgent(agent.id)).toBeTruthy();
+    await manager.setTitle(agent.id, "Still here");
+    expect((await storage.get(agent.id))?.title).toBe("Still here");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await manager.flush();
+    removeTempDirSync(cwd);
   }
 });

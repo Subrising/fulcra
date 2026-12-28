@@ -309,7 +309,7 @@ function createRealOutcomeHarness(input: {
       }),
     } as unknown as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {
-      list: async (): Promise<StoredAgentRecord[]> => [],
+      listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
     } as unknown as AutoArchiveArchiveOptions["agentStorage"],
     terminalManager: {
       listDirectories: () => [],
@@ -350,7 +350,9 @@ function createRealOutcomeHarness(input: {
   };
 }
 
+beforeEach(() => vi.stubEnv("FULCRA_LEDGER_DIR", process.cwd()));
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const target of cleanupPaths.splice(0)) {
     rmSync(target, { recursive: true, force: true });
   }
@@ -738,4 +740,23 @@ test("archive guard skips after merge quietly", async () => {
   await runArchiveIfSafe(h);
   expect(h.deps.archiveByScope).toHaveBeenCalled();
   expect(warnings).not.toHaveBeenCalled();
+});
+
+test("repair guard stops merge on missing and unreadable ledgers and logs changed faults once", async () => {
+  const h = createHarness();
+  const warn = vi.spyOn(h.log, "warn");
+  try {
+    for (const root of [
+      path.join(process.cwd(), "missing-merge-ledger"),
+      path.join(process.cwd(), "package.json"),
+    ]) {
+      vi.stubEnv("FULCRA_LEDGER_DIR", root);
+      await runArchiveIfSafe(h);
+      await runArchiveIfSafe(h);
+    }
+    expect(h.deps.archiveByScope).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

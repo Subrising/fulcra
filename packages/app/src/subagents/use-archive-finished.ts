@@ -1,3 +1,4 @@
+import { archiveNoticeShown } from "@/utils/confirm-protected-archive";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useToast } from "@/contexts/toast-context";
@@ -64,7 +65,7 @@ export function useArchiveFinishedSubagents({
             parentSubagentId,
           }),
         reportError: (error) => {
-          toast.error(toErrorMessage(error));
+          if (!archiveNoticeShown(error)) toast.error(toErrorMessage(error));
         },
       }),
     [parentAgentId, parentSubagentId, runtime, serverId, toast],

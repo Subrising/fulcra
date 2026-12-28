@@ -1,5 +1,6 @@
 import {
   archiveChild,
+  assertFreshArchiveOwnership,
   preflightArchive,
   withArchiveRead,
   type ArchiveOptions,
@@ -4440,6 +4441,10 @@ export class AgentManager {
         toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: true }),
         { archivedAt, updatedAt: archivedAt },
       );
+      if (!options?.rollback)
+        await assertFreshArchiveOwnership({ ...record, archivedAt: null }, (message) =>
+          this.logger.warn(message),
+        );
       await this.closeAgentRuntime(agentId);
       await this.deleteAgentState(agentId);
       this.retireInternalAgent({ record, lastMessage });
@@ -4459,6 +4464,7 @@ export class AgentManager {
     }
 
     const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt, {
+      rollback: options?.rollback,
       actorAgentId: options?.actorAgentId,
       preClosure,
     });
@@ -4537,6 +4543,7 @@ export class AgentManager {
     record: StoredAgentRecord,
     archivedAt = new Date().toISOString(),
     options?: {
+      rollback?: boolean;
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
@@ -4545,10 +4552,14 @@ export class AgentManager {
     },
   ): Promise<ArchivedStoredAgentRecord> {
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(record.id);
-    const archivedRecord = await this.persistArchivedRecord(record, {
-      archivedAt: record.archivedAt ?? archivedAt,
-      updatedAt: archivedAt,
-    });
+    const archivedRecord = await this.persistArchivedRecord(
+      record,
+      {
+        archivedAt: record.archivedAt ?? archivedAt,
+        updatedAt: archivedAt,
+      },
+      options?.rollback,
+    );
 
     if (this.agents.has(record.id)) {
       this.notifyAgentState(record.id);
@@ -4569,6 +4580,7 @@ export class AgentManager {
   private async persistArchivedRecord(
     record: StoredAgentRecord,
     options: { archivedAt: string; updatedAt: string },
+    rollback?: boolean,
   ): Promise<ArchivedStoredAgentRecord> {
     const pendingIds = this.archivedQueueBoundary?.pendingIds(record.id);
     const closing = (await this.workAcceptance?.assertCanClose(record.id)) ?? [];
@@ -4584,6 +4596,7 @@ export class AgentManager {
     ) {
       throw new Error("Worker state changed before archive.");
     }
+    await assertFreshArchiveOwnership(record, (message) => this.logger.warn(message), rollback);
     for (const assignment of closing) await this.workAcceptance!.beginClose(assignment.item);
     const archivedRecord = buildArchivedAgentRecord(record, {
       ...options,
@@ -5233,10 +5246,11 @@ export class AgentManager {
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
 
     // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
-    const nextRecord = await this.persistArchivedRecord(record, {
-      archivedAt,
-      updatedAt: archivedAt,
-    });
+    const nextRecord = await this.persistArchivedRecord(
+      record,
+      { archivedAt, updatedAt: archivedAt },
+      options?.rollback,
+    );
 
     await this.syncNativeArchiveState(record, "archive");
 

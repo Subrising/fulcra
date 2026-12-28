@@ -54,12 +54,7 @@ export interface WorkspaceTabClosePorts {
   confirm: (input: ConfirmDialogInput) => Promise<boolean>;
   reportError: (message: string) => void;
   reportWarning?: (message: string) => void;
-  getClient: (
-    serverId: string,
-  ) =>
-    | (Pick<DaemonClient, "killTerminal" | "closeItems"> &
-        Partial<Pick<DaemonClient, "fetchAgent">>)
-    | null;
+  getClient: (serverId: string) => Pick<DaemonClient, "killTerminal" | "closeItems"> | null;
   setAgentArchiveDesired: (
     serverId: string,
     agentId: string,
@@ -600,17 +595,6 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     return true;
   }
 
-  async function protectedOnClose(serverId: string, agentId: string) {
-    const client = ports.getClient(serverId);
-    if (!client?.fetchAgent) return false;
-    try {
-      const result = await client.fetchAgent({ agentId, checkArchive: true });
-      return Boolean(result?.agent.archiveSafety?.reasons?.length);
-    } catch {
-      // Closing the tab must not interrupt a chat when its protection cannot be checked.
-      return true;
-    }
-  }
   async function closeAgentTab(input: {
     workspaceKey: string;
     serverId: string;
@@ -618,12 +602,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     agentId: string;
   }): Promise<boolean> {
     const { workspaceKey, serverId, tabId, agentId } = input;
-    const { agent, policy } = getAgentClosePolicy(serverId, agentId);
-    const closePolicy =
-      policy.kind === "archive-on-close" && (await protectedOnClose(serverId, agentId))
-        ? { kind: "layout-only" }
-        : policy;
-
+    const { agent, policy: closePolicy } = getAgentClosePolicy(serverId, agentId);
     if (agent?.status === "running" && closePolicy.kind === "archive-on-close") {
       const confirmed = await ports.confirm({
         title: i18n.t("workspace.tabs.confirmations.archiveRunningAgentTitle"),
@@ -879,12 +858,12 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
             tabClose: true,
             agentSnapshot: snapshotByAgentId.get(agentId),
             onError: (error) => {
-              console.warn(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
-                error,
-                agentId,
-              });
               const entryId = entryIdByAgentId.get(agentId);
               if (entryId && !keepLayoutClose(workspaceKey, entryId, error)) {
+                console.warn(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
+                  error,
+                  agentId,
+                });
                 restoreRefusedTab(workspaceKey, serverId, entryId);
               }
               failedBatchAgents += 1;
