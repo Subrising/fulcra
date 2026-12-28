@@ -123,14 +123,29 @@ function mayBePartialLock(content: string | undefined, error: unknown): boolean 
   return content === "" || (content?.startsWith("{") === true && error instanceof SyntaxError);
 }
 
-async function readPidLock(pidPath: string, waitForOwner = true): Promise<PidLockInfo | null> {
+function abandonedUpdate(content: string | undefined, mtimeMs: number): boolean {
+  if (!content || Date.now() - mtimeMs < PID_LOCK_REWRITE_WINDOW_MS) return false;
+  if (precedesThisBoot(new Date(mtimeMs).toISOString())) return true;
+  const pid = Number(/^\{"pid":([1-9]\d{0,9}),/.exec(content)?.[1]);
+  if (!Number.isInteger(pid) || pid > 2_147_483_647) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return isErrnoException(error) && error.code === "ESRCH";
+  }
+}
+
+async function readPidLock(pidPath: string, waitForOwner = true, broken: { bytes?: Buffer } = {}) {
   let lastError: unknown;
   let empty = false;
   const deadline = performance.now() + PID_LOCK_REWRITE_WINDOW_MS;
   for (let attempt = 0; ; attempt++) {
+    let bytes: Buffer | undefined;
     let content: string | undefined;
     try {
-      content = await readFile(pidPath, "utf-8");
+      bytes = await readFile(pidPath);
+      content = bytes.toString("utf-8");
       empty = content === "";
       if (!empty) {
         const lock = parsePidLockInfo(JSON.parse(content));
@@ -144,14 +159,19 @@ async function readPidLock(pidPath: string, waitForOwner = true): Promise<PidLoc
     }
     let remaining = deadline - performance.now();
     // Older supervisors truncate the lock before publishing their new endpoint.
-    if (waitForOwner && mayBePartialLock(content, lastError)) {
+    if (mayBePartialLock(content, lastError)) {
       try {
         const { mtimeMs } = await stat(pidPath);
+        if (abandonedUpdate(content, mtimeMs)) {
+          broken.bytes = bytes;
+          return null;
+        }
         remaining = Math.min(remaining, PID_LOCK_REWRITE_WINDOW_MS - (Date.now() - mtimeMs));
       } catch (error) {
         if (isErrnoException(error) && error.code === "ENOENT") return null;
         break;
       }
+      if (!waitForOwner && attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) break;
     } else if (attempt + 1 >= PID_LOCK_READ_RETRY_ATTEMPTS) {
       break;
     }
@@ -215,9 +235,9 @@ async function clearExistingPidLock(
   return "cleared";
 }
 
-async function removeEmptyPidLock(pidPath: string): Promise<void> {
+async function removeAbandonedPidLock(pidPath: string, bytes?: Buffer): Promise<void> {
   try {
-    if ((await stat(pidPath)).size === 0) await unlink(pidPath);
+    if ((await readFile(pidPath)).equals(bytes ?? Buffer.alloc(0))) await unlink(pidPath);
   } catch (error) {
     if (!isErrnoException(error) || error.code !== "ENOENT") throw error;
   }
@@ -256,7 +276,8 @@ export async function acquirePidLock(
   ensurePrivateDirectory(paseoHome);
 
   // Try to read existing lock
-  const existingLock = await readPidLock(pidPath);
+  const broken: { bytes?: Buffer } = {};
+  const existingLock = await readPidLock(pidPath, true, broken);
 
   // Check if existing lock is stale
   const lockOwnerPid = resolveOwnerPid(options?.ownerPid);
@@ -266,7 +287,7 @@ export async function acquirePidLock(
       return;
     }
   } else {
-    await removeEmptyPidLock(pidPath);
+    await removeAbandonedPidLock(pidPath, broken.bytes);
   }
 
   // Create new lock with exclusive flag
