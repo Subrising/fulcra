@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { watch, type FSWatcher } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { join, relative, win32 } from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createFileObserver } from "../file-observer/index.js";
@@ -30,7 +30,7 @@ function withPlatform<T>(platform: NodeJS.Platform, run: () => T): T {
   }
 }
 
-const sites = ["explorer", "project", "recursive"] as const;
+const sites = ["explorer", "project", "relative project", "recursive"] as const;
 type Site = (typeof sites)[number];
 
 async function start(site: Site, root: string, directory: string) {
@@ -54,7 +54,7 @@ async function start(site: Site, root: string, directory: string) {
   await projects.upsert(
     createPersistedProjectRecord({
       projectId: "project",
-      rootPath: directory,
+      rootPath: site === "relative project" ? relative(process.cwd(), directory) : directory,
       kind: "non_git",
       projectKey: "local:" + directory,
       displayName: "project",
@@ -73,7 +73,9 @@ async function start(site: Site, root: string, directory: string) {
 }
 
 async function checkRemoval(site: Site, simulate: boolean) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "observer-removal-")));
+  // A Windows temp directory can be on another drive.
+  const parent = site === "relative project" ? process.cwd() : tmpdir();
+  const root = await realpath(await mkdtemp(join(parent, "observer-removal-")));
   const directory = join(root, "watched");
   let stop: (() => void | Promise<void>) | undefined;
   try {

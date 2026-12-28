@@ -1,5 +1,5 @@
 import { watch } from "node:fs";
-import { win32 } from "node:path";
+import { resolve, win32 } from "node:path";
 import { areEquivalentPaths } from "./path.js";
 
 export function watchDirectory(
@@ -7,6 +7,7 @@ export function watchDirectory(
   options: { recursive: boolean },
   listener: (eventType: string, filename: string | null) => void,
 ) {
+  const absoluteDirectory = resolve(directory);
   let removed = false;
   const watcher = watch(directory, options, (eventType, filename) => {
     if (removed) return;
@@ -16,7 +17,7 @@ export function watchDirectory(
       eventType === "rename" &&
       filename !== null &&
       win32.isAbsolute(filename) &&
-      areEquivalentPaths(directory, filename)
+      areEquivalentPaths(absoluteDirectory, filename)
     ) {
       removed = true;
       watcher.close();
