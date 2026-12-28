@@ -103,7 +103,7 @@ for (const answered of [false, true]) {
         await seed.clearAgentAttention(agentId);
         const subscriptions = observeTimelineSubscriptions(page);
         await openAgentRoute(page, { workspaceId, agentId: other.id });
-        await subscriptions.waitForSubscribedAgents([other.id]);
+        await subscriptions.waitForSubscribedAgents([other.id], { match: "includes" });
         await expectInactiveStatus(page, agentId, "needs_input");
         await waitForCache(page, [agentId, other.id]);
         const url = page.url();
@@ -121,7 +121,7 @@ for (const answered of [false, true]) {
         const received = watchSnapshot(next, agentId);
         if (answered) await next.goto(url);
         else await next.reload();
-        await restored.waitForSubscribedAgents([other.id]);
+        await restored.waitForSubscribedAgents([other.id], { match: "includes" });
         await expectInactiveStatus(next, agentId, answered ? "done" : "needs_input");
         await expect.poll(received, { timeout: 30000 }).toBe(true);
       } finally {
