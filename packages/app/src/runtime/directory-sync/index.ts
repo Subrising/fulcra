@@ -4,6 +4,7 @@ import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
+import { projectAgentSnapshot } from "@/utils/agent-snapshots";
 import { fetchAgentTimelineOnce } from "@/timeline/fetch-agent-timeline-once";
 import {
   normalizeProjectDescriptor,
@@ -529,6 +530,7 @@ export class DirectorySync {
     this.callbacks.markAgentLoading();
     try {
       await this.waitForSession(client, source);
+      const before = this.cursors.agents ? null : this.agents.snapshot();
       await this.fetchAgents(client, source, transaction, input);
       if (!this.isCurrent(client, source) || !this.hasMatchingSession(client, source)) {
         throw new DirectoryRefreshSupersededError("agent completion no longer current");
@@ -538,6 +540,18 @@ export class DirectorySync {
         throw new DirectoryRefreshSupersededError("agent completion was superseded");
       }
       this.revision += 1;
+      // Timeline replies update the store directly while directory deltas are buffered.
+      const current = this.agents.snapshot();
+      if (before && before !== current && completion.snapshot.syncMode === "snapshot") {
+        completion.snapshot.entries = completion.snapshot.entries.map((entry) => {
+          const agent = current.get(entry.agent.id);
+          return agent &&
+            agent !== before.get(agent.id) &&
+            agent.updatedAt.getTime() > Date.parse(entry.agent.updatedAt)
+            ? { ...entry, agent: projectAgentSnapshot(agent) }
+            : entry;
+        });
+      }
       const agents = this.commitAgentSnapshot(completion.snapshot, completion.deltas);
       this.persistAgentCursors(completion.snapshot, completion.deltas);
       this.persistCheckpoint();

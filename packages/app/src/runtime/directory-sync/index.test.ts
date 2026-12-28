@@ -939,7 +939,13 @@ describe("DirectorySync session readiness", () => {
     directory.dispose();
   });
 
-  it("restores an open question after restart before resuming agent changes", async () => {
+  it("restores an open question after restart before resuming agent changes", () =>
+    checkRestart(false));
+
+  it("keeps a newer timeline answer when the first directory response arrives late", () =>
+    checkRestart(true));
+
+  async function checkRestart(answered: boolean) {
     const serverId = "cached-agent-changes";
     serverIds.add(serverId);
     const client = new FakeDirectoryClient();
@@ -988,7 +994,16 @@ describe("DirectorySync session readiness", () => {
     };
     const refresh = directory.refreshAgents({ subscribe: {} });
     await expect.poll(() => client.fetchAgentsCalls).toBe(1);
-    // The host still has the question at sequence 7. Nothing changed while offline.
+    if (answered) {
+      const snapshot = projectAgentSnapshot(cachedAgent);
+      Object.assign(client, {
+        fetchAgentTimeline: async () => ({
+          agent: { ...snapshot, updatedAt: "2026-08-26T00:01:00.000Z", pendingPermissions: [] },
+        }),
+      });
+      await directory.fetchTimeline(cachedAgent.id, {});
+    }
+    // The directory response was captured at sequence 7, before any timeline answer.
     const resumed = expect
       .objectContaining({
         sync: { generation: "g", afterSeq: 7 },
@@ -1011,7 +1026,11 @@ describe("DirectorySync session readiness", () => {
 
     const pending = () =>
       useSessionStore.getState().sessions[serverId]?.agents.get(cachedAgent.id)?.pendingPermissions;
-    expect(pending()).toEqual([question]);
+    expect(pending()).toEqual(answered ? [] : [question]);
+
+    expect(useSessionStore.getState().sessions[serverId]?.pendingPermissions.size).toBe(
+      answered ? 0 : 1,
+    );
 
     const releaseChanges = client.holdAgentFetch();
     const nextRefresh = directory.refreshAgents();
@@ -1027,9 +1046,9 @@ describe("DirectorySync session readiness", () => {
     expect(client.lastAgentOptions).toMatchObject({
       sync: { generation: "g", afterSeq: 7 },
     });
-    expect(pending()).toEqual([question]);
+    expect(pending()).toEqual(answered ? [] : [question]);
     directory.dispose();
-  });
+  }
 
   it("releases buffered workspace deltas when reading the cache fails", async () => {
     const serverId = "failed-directory-cache";
