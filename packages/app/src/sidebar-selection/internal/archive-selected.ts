@@ -1,3 +1,4 @@
+import { showArchiveRefusal } from "@/utils/confirm-protected-archive";
 import type { ToastApi } from "@/components/toast-host";
 import type { CheckoutStatusClient } from "@/git/checkout-status-cache";
 import {
@@ -315,6 +316,13 @@ function reportArchiveFailures(input: {
 }): void {
   if (input.failures.length === 0) return;
   const errorMessage = formatArchiveFailureMessage(input.failures);
+  if (
+    showArchiveRefusal(
+      input.failures.map((f) => f.item.entry.name).join(", "),
+      new Error(errorMessage),
+    )
+  )
+    return;
   if (input.showPartialFailure(errorMessage)) return;
   // If a newer batch now owns the sidebar Undo toast, surface this older failure on the
   // app-level toast instead of displacing the active Undo window and purging its layouts.
@@ -348,6 +356,7 @@ export async function archiveSelectedWorkspaces(input: {
   try {
     planned = await planBulkArchive(resolved, deps);
   } catch (error) {
+    if (showArchiveRefusal(workspaces.map((entry) => entry.name).join(", "), error)) return false;
     toast.error(
       error instanceof Error ? error.message : i18n.t("sidebar.workspace.toasts.archiveFailed"),
     );

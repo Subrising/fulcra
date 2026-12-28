@@ -3,6 +3,7 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
+  archiveGuard: en.archiveGuard,
   schedules: {
     title: "スケジュール",
     active: "有効",

@@ -1227,6 +1227,7 @@ describe("closed-tab recovery and archive undo toast", () => {
       e.target.kind === "agent" ? e.target.agentId : e.target.kind,
     );
     expect(remainingIds).toEqual(["bulk-ok"]);
+    expect(openTabIds()).toContain(tFail);
   });
 
   it("caps utility-only bulk closes to the 10-entry stack without tagging Undo batches", async () => {
@@ -1263,4 +1264,64 @@ describe("closed-tab recovery and archive undo toast", () => {
     });
     expect(mainTabIds()).toEqual([keepTab, agentTab]);
   });
+});
+
+it("protected tab closes without archive or a prompt for running leads", async () => {
+  const { closeTab, daemon, dialog, closedTabs, toasts } = setup();
+  seedAgent("lead", { status: "running", labels: { "fulcra.role": "lead" } });
+  const id = open({ kind: "agent", agentId: "lead" });
+  await closeTab(WORKSPACE_KEY, id);
+  expect(dialog.prompts).toEqual([]);
+  expect(daemon.requests).toEqual([]);
+  expect(openTabIds()).not.toContain(id);
+  expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only");
+  expect(toasts).toEqual([]);
+});
+it("protected tab refused by host stays closed without an error toast", async () => {
+  const { closeTab, daemon, errors, closedTabs } = setup();
+  seedAgent("worker");
+  const id = open({ kind: "agent", agentId: "worker" });
+  daemon.archivePromiseFactory = async () => {
+    throw new Error("Archive refused: FU-1");
+  };
+  await closeTab(WORKSPACE_KEY, id);
+  await vi.waitFor(() =>
+    expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only"),
+  );
+  expect(errors).toEqual([]);
+  expect(openTabIds()).not.toContain(id);
+  expect(
+    useSessionStore.getState().sessions[SERVER_ID]?.agents.get("worker")?.archivedAt,
+  ).toBeNull();
+});
+it("protected tab with running ledger work skips the interruption prompt", async () => {
+  const { closeTab, daemon, dialog, closedTabs } = setup();
+  Object.assign(daemon, {
+    fetchAgent: async () => ({ agent: { archiveSafety: { reasons: ["FU-1"] } } }),
+  });
+  seedAgent("worker", { status: "running" });
+  const id = open({ kind: "agent", agentId: "worker" });
+  await closeTab(WORKSPACE_KEY, id);
+  expect(dialog.prompts).toEqual([]);
+  expect(daemon.requests).toEqual([]);
+  expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only");
+});
+it("protected tab undo shows a refusal only once", async () => {
+  const { closeTab, reopenClosedTab, daemon, errors } = setup();
+  const show = vi
+    .spyOn(await import("@/utils/confirm-dialog"), "confirmDialog")
+    .mockResolvedValue(false);
+  try {
+    daemon.supportsUnarchiveAgent = true;
+    seedAgent("worker");
+    const id = open({ kind: "agent", agentId: "worker" });
+    await closeTab(WORKSPACE_KEY, id);
+    seedAgent("worker", { archivedAt: new Date() });
+    daemon.refreshErrors.set("worker", "Restore refused: FU-1");
+    reopenClosedTab(WORKSPACE_KEY);
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+    expect(errors).toEqual([]);
+  } finally {
+    show.mockRestore();
+  }
 });

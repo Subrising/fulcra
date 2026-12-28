@@ -1,3 +1,4 @@
+import { ArchiveRefusal } from "../agent/archive-guard.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import type { Logger } from "pino";
 
@@ -180,6 +181,7 @@ export async function archiveIfSafe(input: {
       "Auto-archived worktree after PR merge",
     );
   } catch (error) {
+    if (error instanceof ArchiveRefusal) return;
     log.warn({ err: error, cwd }, "Auto-archive after merge failed");
   }
 }

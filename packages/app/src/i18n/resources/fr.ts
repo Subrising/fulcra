@@ -3,6 +3,7 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  archiveGuard: en.archiveGuard,
   schedules: {
     title: "Planifications",
     active: "Actives",

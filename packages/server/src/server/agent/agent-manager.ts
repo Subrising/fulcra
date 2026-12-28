@@ -1,3 +1,9 @@
+import {
+  archiveChild,
+  preflightArchive,
+  withArchiveRead,
+  type ArchiveOptions,
+} from "./archive-guard.js";
 import { isDeepStrictEqual } from "node:util";
 import { setImmediate } from "node:timers/promises";
 import type {
@@ -4285,20 +4291,45 @@ export class AgentManager {
 
   private readonly idleArchiveChecks = new Map<string, () => Promise<boolean>>();
 
-  async preflightArchiveDescendants(id: string): Promise<void> {
-    if (!this.workAcceptance) return;
-    const records = (await this.registry?.listActive()) ?? [];
-    const pending = [id];
-    const visited = new Set<string>();
-    for (const current of pending) {
-      if (visited.has(current)) continue;
-      visited.add(current);
-      await this.assertWorkCloseAllowed(current);
-      for (const child of records) {
-        if (!child.archivedAt && child.labels[PARENT_AGENT_ID_LABEL] === current)
-          pending.push(child.id);
-      }
-    }
+  private async archiveRecord(id: string) {
+    const stored = await this.registry?.get(id);
+    if (stored) return stored;
+    // Internal helpers have no stored record. Inspect their live labels and ownership.
+    const agent = this.agents.get(id);
+    return agent
+      ? toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: agent.internal })
+      : undefined;
+  }
+
+  async preflightArchiveDescendants(id: string, options: ArchiveOptions = {}, restore = false) {
+    return preflightArchive({
+      id,
+      options,
+      restore,
+      getRecord: (key) => this.archiveRecord(key),
+      list: async () => {
+        const records = (await this.registry?.listActive()) ?? [];
+        for (const agent of this.agents.values()) {
+          if (agent.internal)
+            records.push(
+              toStoredAgentRecord(agent, { title: agent.config.title ?? null, internal: true }),
+            );
+        }
+        return records;
+      },
+      detach: shouldDetachFromArchivedParent,
+      pendingMessages: (key) =>
+        Math.max(
+          this.archivedQueueBoundary?.pendingIds(key).length ?? 0,
+          this.archivedQueueBoundary?.pendingSources?.(key).length ?? 0,
+        ),
+      runningChildren: async (key) =>
+        (await this.listProviderSubagentActivity()).some(
+          (child) => child.parentAgentId === key && child.status === "running",
+        ),
+      assertAccepted: (key) => this.assertWorkCloseAllowed(key),
+      warn: (message) => this.logger.warn(message),
+    });
   }
 
   async archiveAgent(
@@ -4307,30 +4338,34 @@ export class AgentManager {
     options?: { actorAgentId?: string },
   ): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, archivedAt, () =>
-      this.archiveAgentUnlocked(agentId, archivedAt, options),
+      withArchiveRead(() => this.archiveAgentUnlocked(agentId, archivedAt, options)),
     );
   }
 
   async archiveAgentForClient(
     agentId: string,
-    options?: { actorAgentId?: string },
+    options?: ArchiveOptions,
   ): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, undefined, async () => {
-      await this.preflightArchiveDescendants(agentId);
-      const preClosure = this.capturePreClosureActiveState(agentId);
-      const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
-      try {
-        if (this.getAgent(agentId)) {
-          if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-          await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+    return this.runLifecycleMutation(agentId, async () => {
+      if (options?.transferLedgerOwnership)
+        await this.preflightArchiveDescendants(agentId, options);
+      return withArchiveRead(async () => {
+        await this.preflightArchiveDescendants(agentId, { confirmed: options?.confirmed });
+        const preClosure = this.capturePreClosureActiveState(agentId);
+        const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+        try {
+          if (this.getAgent(agentId)) {
+            if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+            await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+          }
+          return await this.archiveAgentUnlocked(agentId, undefined, {
+            ...options,
+            preClosure,
+          });
+        } finally {
+          releaseArchiveGuard?.();
         }
-        return await this.archiveAgentUnlocked(agentId, undefined, {
-          ...options,
-          preClosure,
-        });
-      } finally {
-        releaseArchiveGuard?.();
-      }
+      });
     });
   }
 
@@ -4352,7 +4387,7 @@ export class AgentManager {
   private async archiveAgentUnlocked(
     agentId: string,
     requestedArchivedAt?: string,
-    options?: {
+    options?: ArchiveOptions & {
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
@@ -4360,7 +4395,7 @@ export class AgentManager {
       };
     },
   ): Promise<{ archivedAt: string }> {
-    await this.preflightArchiveDescendants(agentId);
+    await this.preflightArchiveDescendants(agentId, { ...options, transferLedgerOwnership: false });
     const preClosure = options?.preClosure ?? this.capturePreClosureActiveState(agentId);
     const agent = this.agents.get(agentId);
     if (!agent) {
@@ -4379,7 +4414,11 @@ export class AgentManager {
           const archived = await this.archiveSnapshotUnlocked(
             agentId,
             requestedArchivedAt ?? new Date().toISOString(),
-            { actorAgentId: options?.actorAgentId, preClosure },
+            {
+              ...options,
+              transferLedgerOwnership: false,
+              preClosure,
+            },
           );
           if (!archived.archivedAt) {
             throw new Error(`Agent missing archivedAt after archive: ${agentId}`);
@@ -4440,33 +4479,26 @@ export class AgentManager {
   // label pointing back at the caller. Archiving the parent cascades to those
   // children so subagent fleets don't outlive their orchestrator. Detached
   // handoff agents omit this label, so they stand outside the cascade.
-  private async cascadeArchiveChildren(
-    parent: Pick<ArchivedStoredAgentRecord, "id" | "workspaceId" | "archivedAt">,
-  ): Promise<void> {
+  private async cascadeArchiveChildren(parent: ArchivedStoredAgentRecord): Promise<void> {
     const registry = this.registry;
     if (!registry) {
       return;
     }
-    const parentAgentId = parent.id;
     const records = await registry.listActive();
     for (const record of records) {
       if (record.archivedAt) {
         continue;
       }
-      if (record.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId) {
+      if (!archiveChild(parent, record)) {
         continue;
       }
       const child = await registry.get(record.id);
-      if (!child || child.archivedAt || child.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId) {
+      if (!child || child.archivedAt || !archiveChild(parent, child)) {
         continue;
       }
       await this.runLifecycleMutation(child.id, async () => {
         const currentChild = await registry.get(child.id);
-        if (
-          !currentChild ||
-          currentChild.archivedAt ||
-          currentChild.labels?.[PARENT_AGENT_ID_LABEL] !== parentAgentId
-        ) {
+        if (!currentChild || currentChild.archivedAt || !archiveChild(parent, currentChild)) {
           return;
         }
         if (shouldDetachFromArchivedParent(parent, currentChild)) {
@@ -4485,12 +4517,15 @@ export class AgentManager {
     // They have no tab to keep open and no listing to detach into, so they
     // always archive with the parent.
     for (const child of Array.from(this.agents.values())) {
-      if (!child.internal || getParentAgentIdFromLabels(child.labels) !== parentAgentId) {
+      if (
+        !child.internal ||
+        !archiveChild(parent, toStoredAgentRecord(child, { internal: true }))
+      ) {
         continue;
       }
       await this.runLifecycleMutation(child.id, async () => {
         const current = this.agents.get(child.id);
-        if (!current || getParentAgentIdFromLabels(current.labels) !== parentAgentId) {
+        if (!current || !archiveChild(parent, toStoredAgentRecord(current, { internal: true }))) {
           return;
         }
         await this.archiveAgentUnlocked(current.id, parent.archivedAt);
@@ -5162,17 +5197,17 @@ export class AgentManager {
   async archiveSnapshot(
     agentId: string,
     archivedAt: string,
-    options?: { actorAgentId?: string },
+    options?: ArchiveOptions,
   ): Promise<StoredAgentRecord> {
     return this.runLifecycleMutation(agentId, () =>
-      this.archiveSnapshotUnlocked(agentId, archivedAt, options),
+      withArchiveRead(() => this.archiveSnapshotUnlocked(agentId, archivedAt, options)),
     );
   }
 
   private async archiveSnapshotUnlocked(
     agentId: string,
     archivedAt: string,
-    options?: {
+    options?: ArchiveOptions & {
       actorAgentId?: string;
       preClosure?: {
         wasActive: boolean;
@@ -5183,7 +5218,7 @@ export class AgentManager {
     const registry = this.requireRegistry();
     // A stored-only archive can have waited behind a persisted resume. Reuse the
     // live archive transition so its newly acquired runtime is closed as well.
-    await this.preflightArchiveDescendants(agentId);
+    await this.preflightArchiveDescendants(agentId, options);
     if (this.agents.has(agentId)) {
       await this.archiveAgentUnlocked(agentId, archivedAt, options);
       const archivedRecord = await registry.get(agentId);
@@ -5223,7 +5258,7 @@ export class AgentManager {
 
   async unarchiveSnapshot(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; confirmed?: boolean },
   ): Promise<boolean> {
     return this.runLifecycleMutation(agentId, () =>
       this.unarchiveSnapshotUnlocked(agentId, updates),
@@ -5232,7 +5267,7 @@ export class AgentManager {
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; confirmed?: boolean },
   ): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -5240,6 +5275,7 @@ export class AgentManager {
       return false;
     }
 
+    await this.preflightArchiveDescendants(agentId, { confirmed: updates?.confirmed }, true);
     // Close and native restore share the lifecycle lane with persisted resume.
     // No new history or interactive runtime can acquire the writer between them.
     // Defer state emission across the close so closing an archived history runtime
@@ -7270,7 +7306,7 @@ export class AgentManager {
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
-    await this.assertWorkCloseAllowed(agentId);
+    await this.preflightArchiveDescendants(agentId);
     await this.discardRetainedAgentState(agentId);
   }
 

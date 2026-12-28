@@ -57,12 +57,17 @@ export function parseOpenRows(project: string, text: string): LedgerRow[] {
  * Every open row of every project ledger in `dir`. A missing or unreadable ledger gives no rows. The reads are
  * async: the ledger directory can sit on a slow disk, and the daemon main thread must not wait for it (FU-77).
  */
-export async function readOpenLedgerRows(dir: string, strict = false): Promise<LedgerRow[]> {
+export async function readOpenLedgerRows(
+  dir: string,
+  strict = false,
+  missing?: () => void,
+): Promise<LedgerRow[]> {
   const rows: LedgerRow[] = [];
   let projects: string[] = [];
   try {
     projects = await readdir(dir);
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") missing?.();
     if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT")
       throw new Error("Cannot list project ledgers", { cause: error });
     return rows;
@@ -131,6 +136,7 @@ export function rowsOwnedBy(
     const owner = row.owner.toLowerCase();
     return (
       owner === chat.id.toLowerCase() ||
+      owner === chat.id.slice(0, 8).toLowerCase() ||
       owner.includes(`(${chat.id.toLowerCase()})`) ||
       owner.includes(short) ||
       (title.length >= 4 && owner === title) ||
@@ -150,6 +156,15 @@ export function isSoleLedgerOwner(
   const owner = row.owner.trim().toLowerCase();
   const id = chat.id.toLowerCase();
   if (owner === id) return true;
+  if (owner === id.slice(0, 8) || owner.includes("(" + id.slice(0, 8) + ")")) {
+    if (
+      records.some(
+        (other) => other.id !== chat.id && other.id.toLowerCase().startsWith(id.slice(0, 8)),
+      )
+    )
+      return false;
+    if (owner === id.slice(0, 8)) return true;
+  }
   const ids =
     owner.match(/(?<=\()[a-f0-9]{8}(?=\))|\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b/g) ?? [];
   if (ids.length)

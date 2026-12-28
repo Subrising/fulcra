@@ -1,3 +1,5 @@
+import { ArchiveRefusal, withArchiveRead } from "../agent/archive-guard.js";
+import { checkWorkspaces } from "./protection.js";
 import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
@@ -279,6 +281,7 @@ export function createWorkspaceArchive(
       checkpoint();
       const target = await resolveArchiveTarget(dependencies, request.scope);
       const targetWorkspaceIds = target.workspaceIds;
+      await checkWorkspaces(dependencies, targetWorkspaceIds);
 
       // Run the safety check phase inside the lane and backing gate before any mutation.
       if (!request.force) {
@@ -429,6 +432,7 @@ export function createWorkspaceArchive(
       return { status: "archived", archivedWorkspaceIds: [] };
     }
 
+    await checkWorkspaces(dependencies, workspaceIds);
     if (!force) {
       const inspectEntries = await inspect(workspaceIds);
       // Per-workspace inspect `error` entries (already-archived / not-found races) carry no
@@ -494,7 +498,11 @@ export function createWorkspaceArchive(
     }
   }
 
-  return { inspect, archive, archiveSet };
+  return {
+    inspect,
+    archive: (request) => withArchiveRead(() => archive(request)),
+    archiveSet: (request) => withArchiveRead(() => archiveSet(request)),
+  };
 }
 
 async function disposeBackingAfterRecordArchive(input: {
@@ -751,7 +759,10 @@ async function archiveTargetRecords(
       for (const agentId of result.value.agents) {
         archivedAgents.add(agentId);
       }
-    } else if (result.reason instanceof WorkspaceArchiveCanceledError) {
+    } else if (
+      result.reason instanceof ArchiveRefusal ||
+      result.reason instanceof WorkspaceArchiveCanceledError
+    ) {
       throw result.reason;
     } else {
       dependencies.sessionLogger?.warn(

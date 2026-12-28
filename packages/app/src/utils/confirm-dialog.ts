@@ -1,6 +1,6 @@
 import { Alert } from "react-native";
 import { getDesktopHost, type DesktopDialogAskOptions } from "@/desktop/host";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 
 export interface ConfirmDialogInput {
   title: string;
@@ -8,6 +8,8 @@ export interface ConfirmDialogInput {
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
+  noticeOnly?: boolean;
+  scrollable?: boolean;
 }
 
 interface ConfirmButtonConfig {
@@ -35,11 +37,15 @@ async function showNativeConfirmDialog(input: ConfirmDialogInput): Promise<boole
           style: "cancel",
           onPress: () => resolve(false),
         },
-        {
-          text: labels.confirmLabel,
-          style: input.destructive ? "destructive" : "default",
-          onPress: () => resolve(true),
-        },
+        ...(input.noticeOnly
+          ? []
+          : [
+              {
+                text: labels.confirmLabel,
+                style: input.destructive ? ("destructive" as const) : ("default" as const),
+                onPress: () => resolve(true),
+              },
+            ]),
       ],
       {
         cancelable: true,
@@ -103,11 +109,62 @@ function showWebConfirmDialog(input: ConfirmDialogInput): boolean {
   return browserConfirm(promptMessage);
 }
 
+// Browser confirm() can truncate long messages and does not expose button labels.
+async function showScrollableConfirm(input: ConfirmDialogInput): Promise<boolean> {
+  const { UnistylesRuntime } = await import("react-native-unistyles");
+  const { surface1, foreground } = UnistylesRuntime.getTheme().colors;
+  const labels = resolveButtonLabels(input);
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", input.title);
+    dialog.style.cssText =
+      "box-sizing:border-box;width:min(440px,92vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;border:0;border-radius:16px;padding:20px;font:16px/1.45 system-ui;color-scheme:light dark";
+    dialog.style.backgroundColor = surface1;
+    dialog.style.color = foreground;
+    const heading = document.createElement("strong");
+    heading.textContent = input.title;
+    const message = document.createElement("p");
+    message.style.whiteSpace = "pre-wrap";
+    message.textContent = input.message;
+    dialog.append(heading, message);
+    for (const [index, label] of [
+      labels.cancelLabel,
+      input.noticeOnly ? undefined : labels.confirmLabel,
+    ].entries()) {
+      if (!label) continue;
+      const button = document.createElement("button");
+      button.style.cssText =
+        "display:block;width:100%;min-height:48px;margin-top:8px;border-radius:10px;border:1px solid currentColor;font:inherit;cursor:pointer;background:transparent;color:inherit";
+      button.textContent = label;
+      button.addEventListener("click", () => dialog.close(String(index)));
+      dialog.append(button);
+    }
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "1");
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 export async function confirmDialog(input: ConfirmDialogInput): Promise<boolean> {
   if (isNative) {
     return showNativeConfirmDialog(input);
   }
 
+  if (
+    isWeb &&
+    input.scrollable &&
+    typeof document !== "undefined" &&
+    typeof HTMLDialogElement !== "undefined" &&
+    (!getDesktopApi() || input.noticeOnly)
+  )
+    return showScrollableConfirm(input);
+  if (input.noticeOnly) {
+    globalThis.alert(input.title + "\n\n" + input.message);
+    return false;
+  }
   const desktopResult = await showDesktopConfirmDialog(input);
   if (desktopResult !== null) {
     return desktopResult;

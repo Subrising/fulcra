@@ -1,3 +1,4 @@
+import { archiveNoticeShown } from "@/utils/confirm-protected-archive";
 import { useCallback, useSyncExternalStore } from "react";
 import {
   getHostRuntimeStore,
@@ -45,6 +46,7 @@ export async function unarchiveAgent(input: {
   });
   await runtime.whenAgentArchiveSettled(serverId, agentId);
   if (hasError) {
+    if (archiveNoticeShown(capturedError)) return false;
     throw capturedError;
   }
   return true;

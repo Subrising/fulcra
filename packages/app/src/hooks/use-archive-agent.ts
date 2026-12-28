@@ -1,3 +1,4 @@
+import { archivePrompt } from "@/utils/confirm-protected-archive";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
@@ -114,4 +115,10 @@ export function useArchiveAgent() {
     archiveAgent: archive,
     isArchivingAgent,
   };
+}
+
+export function archiveFromMenu(serverId: string, agentId: string) {
+  void archiveAgent({ serverId, agentId }).catch((error) => {
+    if (!archivePrompt("", error)) console.warn("Archive failed", error);
+  });
 }

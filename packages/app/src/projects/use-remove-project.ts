@@ -1,3 +1,4 @@
+import { showArchiveRefusal } from "@/utils/confirm-protected-archive";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -412,7 +413,10 @@ export function useRemoveProject(input: {
       if (mountedRef.current) setIsRemoving(removing);
     };
     const showError = (message: string) => {
-      if (mountedRef.current) toast.error(message);
+      if (mountedRef.current) {
+        if (showArchiveRefusal(displayName, new Error(message))) return;
+        toast.error(message);
+      }
     };
 
     return (async (): Promise<RemoveProjectOutcome> => {

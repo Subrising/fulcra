@@ -727,3 +727,15 @@ describe("archiveIfSafe", () => {
     );
   });
 });
+test("archive guard skips after merge quietly", async () => {
+  const { ArchiveRefusal } = await import("../agent/archive-guard.js");
+  const h = createHarness({
+    archiveByScope: async () => {
+      throw new ArchiveRefusal(["lead"]);
+    },
+  });
+  const warnings = vi.spyOn(h.log, "warn");
+  await runArchiveIfSafe(h);
+  expect(h.deps.archiveByScope).toHaveBeenCalled();
+  expect(warnings).not.toHaveBeenCalled();
+});

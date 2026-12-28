@@ -1,3 +1,4 @@
+import { ArchiveRefusal } from "./agent/archive-guard.js";
 import type { Logger } from "pino";
 
 import type { ForgeService } from "../services/forge-service.js";
@@ -44,7 +45,8 @@ export interface ArchiveDependencies {
   github: ForgeService;
   workspaceGitService: Pick<WorkspaceGitService, "invalidateWorktrees" | "scheduleRefreshForCwd">;
   projectConfigStore: Pick<ProjectConfigStore, "read">;
-  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot">;
+  agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot"> &
+    Partial<Pick<AgentManager, "preflightArchiveDescendants">>;
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
@@ -162,10 +164,7 @@ export async function archiveWorkspaceContents(
   try {
     storedRecords = await dependencies.agentStorage.listByWorkspace(workspaceId);
   } catch (error) {
-    dependencies.sessionLogger?.warn(
-      { err: error, workspaceId },
-      "Failed to list stored agents during workspace archive; continuing",
-    );
+    throw new ArchiveRefusal(["Cannot list chats in " + workspaceId + ": " + String(error)]);
   }
   const matchingStoredRecords = storedRecords;
   for (const record of matchingStoredRecords) {
@@ -199,6 +198,8 @@ export async function archiveWorkspaceContents(
 
   for (const [index, result] of agentResults.entries()) {
     const agentId = agentIdsToArchive[index]!;
+    if (result.status === "rejected" && result.reason instanceof ArchiveRefusal)
+      throw result.reason;
     if (result.status === "rejected") {
       dependencies.sessionLogger?.warn(
         { err: result.reason, workspaceId, agentId },

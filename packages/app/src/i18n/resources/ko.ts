@@ -3,6 +3,7 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  archiveGuard: en.archiveGuard,
   schedules: {
     title: "예약 작업",
     active: "활성",

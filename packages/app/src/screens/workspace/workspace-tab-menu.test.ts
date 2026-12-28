@@ -348,3 +348,31 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(terminalSeparator?.key).toBe("rename-separator");
   });
 });
+it.each(["mobile", "desktop"] as const)(
+  "archive guard offers separate %s archive and close",
+  (surface) => {
+    const onArchiveAgent = vi.fn(),
+      onCloseTab = vi.fn();
+    const entries = buildWorkspaceTabMenuEntries({
+      surface,
+      tab: createAgentTab(),
+      index: 0,
+      tabCount: 1,
+      menuTestIDBase: "agent",
+      onArchiveAgent,
+      onCloseTab,
+      onCopyAgentId: vi.fn(),
+      onCopyResumeCommand: vi.fn(),
+      onCopyTerminalId: vi.fn(),
+      onReloadAgent: vi.fn(),
+      onRenameTab: vi.fn(),
+      onCloseTabsBefore: vi.fn(),
+      onCloseTabsAfter: vi.fn(),
+      onCloseOtherTabs: vi.fn(),
+    });
+    const archive = entries.find((e) => e.key === "archive-agent");
+    if (archive?.kind === "item") archive.onSelect();
+    expect(onArchiveAgent).toHaveBeenCalledWith("agent-123");
+    expect(onCloseTab).not.toHaveBeenCalled();
+  },
+);

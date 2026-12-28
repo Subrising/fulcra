@@ -1079,6 +1079,12 @@ export const AgentBackgroundWorkSummarySchema = z.object({
 export type AgentBackgroundWorkSummary = z.infer<typeof AgentBackgroundWorkSummarySchema>;
 
 export const AgentSnapshotPayloadSchema = z.object({
+  archiveSafety: z
+    .object({
+      reasons: z.array(z.string()).optional(),
+      confirmationRequired: z.boolean().optional(),
+    })
+    .optional(),
   id: z.string(),
   provider: AgentProviderSchema,
   cwd: z.string(),
@@ -1232,6 +1238,9 @@ export const DeleteAgentRequestMessageSchema = z.object({
 
 export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
+  confirmed: z.boolean().optional(),
+  actorAgentId: z.string().optional(),
+  transferLedgerOwnership: z.boolean().optional(),
   agentId: z.string(),
   requestId: z.string(),
 });
@@ -1239,6 +1248,7 @@ export const ArchiveAgentRequestMessageSchema = z.object({
 // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
 export const AgentUnarchiveRequestMessageSchema = z.object({
   type: z.literal("agent.unarchive.request"),
+  confirmed: z.boolean().optional(),
   agentId: z.string(),
   requestId: z.string(),
 });
@@ -1759,6 +1769,7 @@ export const FetchRecentProviderSessionsRequestMessageSchema = z.object({
 
 export const FetchAgentRequestMessageSchema = z.object({
   type: z.literal("fetch_agent_request"),
+  checkArchive: z.boolean().optional(),
   requestId: z.string(),
   /** Accepts full ID, unique prefix, or exact full title (server resolves). */
   agentId: z.string(),
@@ -2812,6 +2823,8 @@ export const ProjectRemoveResponsePayloadSchema = z.object({
   projectId: z.string(),
   accepted: z.boolean(),
   removedWorkspaceIds: z.array(z.string()).default([]),
+  reasons: z.array(z.string()).optional(),
+  confirmationRequired: z.boolean().optional(),
   error: z.string().nullable(),
   // COMPAT(workspaceArchiveWarnings): added in v0.22.0.
   blocked: z.array(ProjectRemoveBlockedWorkspaceSchema).optional(),
@@ -5014,6 +5027,8 @@ export const RpcErrorMessageSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     requestType: z.string().optional(),
+    reasons: z.array(z.string()).optional(),
+    confirmationRequired: z.boolean().optional(),
     error: z.string(),
     code: z.string().optional(),
   }),
@@ -5914,6 +5929,8 @@ export const ArchiveWorkspaceResponseMessageSchema = z.object({
     requestId: z.string(),
     workspaceId: z.string(),
     archivedAt: z.string().nullable(),
+    reasons: z.array(z.string()).optional(),
+    confirmationRequired: z.boolean().optional(),
     error: z.string().nullable(),
     removedDirectory: z.boolean().optional(),
     directoryLeftBehind: z.object({ path: z.string(), reason: z.string() }).optional(),
@@ -6769,6 +6786,8 @@ export const AgentUnarchiveResponseMessageSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     agentId: z.string(),
+    reasons: z.array(z.string()).optional(),
+    confirmationRequired: z.boolean().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -6780,6 +6799,8 @@ const CloseItemsAgentResultSchema = z.object({
 
 const CloseItemsFailedAgentResultSchema = z.object({
   agentId: z.string(),
+  reasons: z.array(z.string()).optional(),
+  confirmationRequired: z.boolean().optional(),
   error: z.string(),
 });
 

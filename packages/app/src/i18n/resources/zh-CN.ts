@@ -1,8 +1,9 @@
-import { type TranslationResources } from "./en";
+import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  archiveGuard: en.archiveGuard,
   schedules: {
     title: "计划任务",
     active: "生效中",

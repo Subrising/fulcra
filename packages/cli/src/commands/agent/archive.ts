@@ -29,7 +29,10 @@ export function addArchiveOptions(cmd: Command): Command {
   return cmd
     .description("Archive an agent (soft-delete)")
     .argument("<id>", "Agent ID, prefix, or name")
-    .option("--force", "Force archive running agent (interrupts active run first)");
+    .option(
+      "--force",
+      "Interrupt a running agent. As its current lead, take ownership of its open ledger items.",
+    );
 }
 
 export interface AgentArchiveOptions extends CommandOptions {
@@ -40,7 +43,10 @@ export interface AgentArchiveOptions extends CommandOptions {
 export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
 
 export interface AgentArchiveClient extends AgentLookupClient {
-  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  archiveAgent(
+    agentId: string,
+    options?: { actorAgentId: string; transferLedgerOwnership: boolean },
+  ): Promise<{ archivedAt: string }>;
   close(): Promise<void>;
 }
 
@@ -105,7 +111,11 @@ export async function archiveAgent(
     }
 
     // Archive the agent
-    const result = await client.archiveAgent(agentId);
+    const actorAgentId = process.env.PASEO_AGENT_ID?.trim();
+    const result =
+      options.force && actorAgentId
+        ? await client.archiveAgent(agentId, { actorAgentId, transferLedgerOwnership: true })
+        : await client.archiveAgent(agentId);
 
     await client.close();
 

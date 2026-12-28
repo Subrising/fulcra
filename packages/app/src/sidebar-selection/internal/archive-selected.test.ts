@@ -839,3 +839,38 @@ describe("archiveSelectedWorkspaces on a host that does not check archives", () 
     });
   });
 });
+
+it("archive guard shows a bulk refusal before hiding workspaces", async () => {
+  const dialogs = await import("@/utils/confirm-dialog");
+  const show = vi.spyOn(dialogs, "confirmDialog").mockResolvedValue(false);
+  try {
+    const { archiveWithUndo, batches } = recordArchiveBatches();
+    const client: BulkArchiveClient = {
+      ...createFakeClient(),
+      inspectWorkspaceArchive: async () => ({
+        requestId: "inspect",
+        error: "Archive refused: Main has live workers. Worker owns FU-1.",
+        results: [],
+      }),
+    };
+    const onArchiveStarted = vi.fn();
+    const { toast, errors } = createFakeToast();
+    await archiveSelectedWorkspaces({
+      workspaces: FIVE_SELECTED,
+      toast,
+      onArchiveStarted,
+      deps: inspectingDeps({ client, confirmArchiveWarnings: async () => true, archiveWithUndo }),
+    });
+    expect(show).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringMatching(/Main.*Worker owns FU-1/),
+        noticeOnly: true,
+      }),
+    );
+    expect(onArchiveStarted).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+    expect(batches).toEqual([]);
+  } finally {
+    show.mockRestore();
+  }
+});

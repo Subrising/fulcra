@@ -127,3 +127,16 @@ describe("confirmDialog", () => {
     expect(alertMock).toHaveBeenCalled();
   });
 });
+it("notice only shows one dismissal button for a refusal", async () => {
+  const { confirmDialog, alertMock } = await loadModuleForPlatform("ios");
+  const pending = confirmDialog({
+    title: "Protected",
+    message: "One\nTwo",
+    noticeOnly: true,
+    cancelLabel: "Keep",
+  });
+  const buttons = alertMock.mock.calls[0]![2];
+  buttons[0].onPress();
+  expect(buttons).toHaveLength(1);
+  await expect(pending).resolves.toBe(false);
+});

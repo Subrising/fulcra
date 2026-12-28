@@ -274,6 +274,16 @@ describe("runAutoArchivePass", () => {
     now: () => NOW,
   });
 
+  test("archive guard skips protected sessions quietly", async () => {
+    const { ArchiveRefusal } = await import("./agent/archive-guard.js");
+    const scan = deps(async () => {
+      throw new ArchiveRefusal(["lead"]);
+    }, [record("a")]);
+    const warnings = vi.spyOn(scan.logger, "warn");
+    await runAutoArchivePass(scan);
+    await runAutoArchivePass(scan);
+    expect(warnings).not.toHaveBeenCalled();
+  });
   test("archives one session per pass, the longest idle first", async () => {
     const archive = vi.fn().mockResolvedValue("archived");
     const older = record("old", { updatedAt: new Date(NOW - 80 * HOUR).toISOString() });
@@ -309,4 +319,63 @@ describe("runAutoArchivePass", () => {
     expect(await runAutoArchivePass({ ...deps(busy, [record("a")]), refused })).toBeNull();
     expect(refused.size).toBe(0);
   });
+});
+test("archive guard logs a missing ledger directory once across idle scans", async () => {
+  const { watchFinishedWorkers } = await import("./auto-archive-idle.js");
+
+  const logger = createTestLogger();
+  const warn = vi.spyOn(logger, "warn");
+  const root = process.cwd() + "/absent-guard-ledger";
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const timer = vi.spyOn(globalThis, "setInterval");
+  const archiveIdleWorker = vi.fn().mockResolvedValue("archived");
+  const endedAt = Date.now() - 48 * HOUR;
+  const candidate = record("worker", {
+    labels: { "fulcra.reports-to": "p" },
+    lastStatus: "idle",
+    updatedAt: new Date(endedAt).toISOString(),
+    lastSettledTurnId: "turn",
+    finishNotice: {
+      parentId: "p",
+      owner: "report-up",
+      status: "delivered",
+      messageId: "m",
+      reason: "finished",
+      turnId: "turn",
+      endedAt,
+      armedAt: endedAt,
+    },
+  });
+  const stop = watchFinishedWorkers({
+    logger,
+    manager: {
+      archiveIdleWorker,
+      getLastAssistantMessage: async () => "DONE merged",
+      getAgent: () => null,
+    } as unknown as Parameters<typeof watchFinishedWorkers>[0]["manager"],
+    storage: { listActive: async () => [candidate] } as unknown as Parameters<
+      typeof watchFinishedWorkers
+    >[0]["storage"],
+    hours: 24,
+    protectedIds: async () => new Set(),
+  });
+  try {
+    const scan = timer.mock.calls[0]![0] as () => Promise<void>;
+    await scan();
+    await scan();
+    expect(archiveIdleWorker).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(root));
+    vi.stubEnv("FULCRA_LEDGER_DIR", process.cwd() + "/package.json");
+    await scan();
+    await scan();
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenLastCalledWith(expect.stringContaining("Cannot list project ledgers"));
+    expect(archiveIdleWorker).not.toHaveBeenCalled();
+  } finally {
+    stop();
+    timer.mockRestore();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  }
 });

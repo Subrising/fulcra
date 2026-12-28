@@ -1073,6 +1073,7 @@ export type FetchAgentTimelineDirection = FetchAgentTimelinePayload["direction"]
 export type FetchAgentTimelineProjection = FetchAgentTimelinePayload["projection"];
 export type FetchAgentTimelineCursor = NonNullable<FetchAgentTimelinePayload["startCursor"]>;
 export interface FetchAgentOptions {
+  checkArchive?: boolean;
   agentId: string;
   requestId?: string;
   timeout?: number;
@@ -1451,6 +1452,8 @@ export type PluginCatalogEntry = Omit<PluginCatalogResponseEntry, "clientBundle"
 };
 
 export class DaemonRpcError extends Error {
+  readonly reasons?: string[];
+  readonly confirmationRequired?: boolean;
   readonly requestId: string;
   readonly requestType?: string;
   readonly code?: string;
@@ -1458,6 +1461,8 @@ export class DaemonRpcError extends Error {
   readonly userMessage: string;
 
   constructor(params: {
+    reasons?: string[];
+    confirmationRequired?: boolean;
     requestId: string;
     error: string;
     requestType?: string;
@@ -1474,6 +1479,8 @@ export class DaemonRpcError extends Error {
     this.code = params.code;
     this.serverId = params.serverId;
     this.userMessage = params.error;
+    this.reasons = params.reasons;
+    this.confirmationRequired = params.confirmationRequired;
   }
 }
 
@@ -2864,6 +2871,8 @@ export class DaemonClientCore {
               requestId: msg.payload.requestId,
               serverId: this.destinationServerId,
               error: msg.payload.error,
+              reasons: msg.payload.reasons,
+              confirmationRequired: msg.payload.confirmationRequired,
               requestType: msg.payload.requestType,
               code: msg.payload.code,
             }),
@@ -4007,6 +4016,7 @@ export class DaemonClientCore {
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = this.codec.parseInbound({
       type: "fetch_agent_request",
+      ...(options.checkArchive ? { checkArchive: true } : {}),
       requestId: resolvedRequestId,
       agentId: options.agentId,
     });
@@ -4253,10 +4263,14 @@ export class DaemonClientCore {
     });
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(
+    agentId: string,
+    options?: { confirmed?: boolean; actorAgentId?: string; transferLedgerOwnership?: boolean },
+  ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = this.codec.parseInbound({
       type: "archive_agent_request",
+      ...options,
       agentId,
       requestId,
     });
@@ -4279,7 +4293,7 @@ export class DaemonClientCore {
 
   async unarchiveAgent(
     agentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: { confirmed?: boolean; requestId?: string; timeout?: number } = {},
   ): Promise<void> {
     // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
     if (this.lastServerInfoMessage?.features?.unarchiveAgent !== true) {
@@ -4290,11 +4304,15 @@ export class DaemonClientCore {
       timeout: options.timeout,
       message: {
         type: "agent.unarchive.request",
+        ...(options.confirmed ? { confirmed: true } : {}),
         agentId,
       },
     });
     if (payload.error) {
-      throw new Error(payload.error);
+      throw Object.assign(new Error(payload.error), {
+        reasons: payload.reasons,
+        confirmationRequired: payload.confirmationRequired,
+      });
     }
   }
 

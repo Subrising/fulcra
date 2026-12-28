@@ -1,3 +1,4 @@
+import { archivePrompt, archiveNoticeShown } from "@/utils/confirm-protected-archive";
 import type { QueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -53,7 +54,12 @@ export interface WorkspaceTabClosePorts {
   confirm: (input: ConfirmDialogInput) => Promise<boolean>;
   reportError: (message: string) => void;
   reportWarning?: (message: string) => void;
-  getClient: (serverId: string) => Pick<DaemonClient, "killTerminal" | "closeItems"> | null;
+  getClient: (
+    serverId: string,
+  ) =>
+    | (Pick<DaemonClient, "killTerminal" | "closeItems"> &
+        Partial<Pick<DaemonClient, "fetchAgent">>)
+    | null;
   setAgentArchiveDesired: (
     serverId: string,
     agentId: string,
@@ -405,7 +411,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
             }
             return;
           }
-          ports.reportError(message);
+          if (!archiveNoticeShown(error)) ports.reportError(message);
         },
       });
 
@@ -441,6 +447,26 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     if (isExplorerPane && store.layoutMode !== "compact") {
       store.showExplorerSidebar(workspaceKey);
     }
+  }
+
+  function keepLayoutClose(workspaceKey: string, entryId: string, error: unknown) {
+    if (!archivePrompt("", error)) return false;
+    const entry = closedTabs.store.getState()[workspaceKey]?.find((item) => item.id === entryId);
+    closedTabs.removeEntry(workspaceKey, entryId);
+    if (entry)
+      closedTabs.push(workspaceKey, [{ ...entry, closeKind: "layout-only", batchId: undefined }]);
+    return true;
+  }
+  function restoreRefusedTab(workspaceKey: string, serverId: string, entryId: string) {
+    const entry = closedTabs.store.getState()[workspaceKey]?.find((item) => item.id === entryId);
+    if (!entry) return;
+    closedTabs.removeEntry(workspaceKey, entryId);
+    restoreEntry(
+      workspaceKey,
+      serverId,
+      { ...entry, closeKind: "layout-only" },
+      { retryNextOnNotFound: false },
+    );
   }
 
   function restoreClosedBatch(workspaceKey: string, batchId: string): boolean {
@@ -574,6 +600,17 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     return true;
   }
 
+  async function protectedOnClose(serverId: string, agentId: string) {
+    const client = ports.getClient(serverId);
+    if (!client?.fetchAgent) return false;
+    try {
+      const result = await client.fetchAgent({ agentId, checkArchive: true });
+      return Boolean(result?.agent.archiveSafety?.reasons?.length);
+    } catch {
+      // Closing the tab must not interrupt a chat when its protection cannot be checked.
+      return true;
+    }
+  }
   async function closeAgentTab(input: {
     workspaceKey: string;
     serverId: string;
@@ -581,7 +618,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     agentId: string;
   }): Promise<boolean> {
     const { workspaceKey, serverId, tabId, agentId } = input;
-    const { agent, policy: closePolicy } = getAgentClosePolicy(serverId, agentId);
+    const { agent, policy } = getAgentClosePolicy(serverId, agentId);
+    const closePolicy =
+      policy.kind === "archive-on-close" && (await protectedOnClose(serverId, agentId))
+        ? { kind: "layout-only" }
+        : policy;
 
     if (agent?.status === "running" && closePolicy.kind === "archive-on-close") {
       const confirmed = await ports.confirm({
@@ -615,11 +656,13 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
         },
       ]);
       ports.setAgentArchiveDesired(serverId, agentId, "archived", {
+        tabClose: true,
         confirmedRunning: agent?.status === "running",
         agentSnapshot,
         onError: (error) => {
-          closedTabs.removeEntry(workspaceKey, entryId);
           dismissActiveBatchToast(workspaceKey, batchId);
+          if (keepLayoutClose(workspaceKey, entryId, error)) return;
+          restoreRefusedTab(workspaceKey, serverId, entryId);
           ports.reportError(toErrorMessage(error));
         },
       });
@@ -833,6 +876,7 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
             serverId,
             agentId,
             desired: "archived",
+            tabClose: true,
             agentSnapshot: snapshotByAgentId.get(agentId),
             onError: (error) => {
               console.warn(`[workspaceTabClose] Failed to bulk close tabs ${logLabel}`, {
@@ -840,8 +884,8 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
                 agentId,
               });
               const entryId = entryIdByAgentId.get(agentId);
-              if (entryId) {
-                closedTabs.removeEntry(workspaceKey, entryId);
+              if (entryId && !keepLayoutClose(workspaceKey, entryId, error)) {
+                restoreRefusedTab(workspaceKey, serverId, entryId);
               }
               failedBatchAgents += 1;
               if (failedBatchAgents >= totalBatchAgents) {
