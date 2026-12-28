@@ -43,7 +43,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: npm ci --no-audit --no-fund
       - if: runner.os == 'Windows'
-        run: npm ci --ignore-scripts --no-audit --no-fund && node scripts/postinstall-patches.mjs
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run postinstall
       - run: npm run build:server:clean
       - run: node scripts/build-command-centre.mjs control
       - run: npm --prefix packages/desktop run build:app-dist
