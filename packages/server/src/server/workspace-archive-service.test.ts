@@ -2014,3 +2014,80 @@ test.each([
     await removeTempDir(root);
   }
 });
+
+test.each(["same workspace", "other workspace", "running"])(
+  "reporting child blocks parent archive: %s",
+  async (scenario) => {
+    const { createTempDir, removeTempDir } = await import("../test-utils/temp-dir.js");
+    const { AgentManager } = await import("./agent/agent-manager.js");
+    const { AgentStorage } = await import("./agent/agent-storage.js");
+    const { createTestAgentClient } = await import("./test-utils/fake-agent-client.js");
+    const { PARENT_AGENT_ID_LABEL, REPORTS_TO_LABEL } =
+      await import("@getpaseo/protocol/agent-labels");
+    const root = await createTempDir("archive-report-");
+    const logger = createLogger();
+    const storage = new AgentStorage(path.join(root, "agents"), logger);
+    const turn = gate();
+    const client = createTestAgentClient("codex", {
+      beforeTurnComplete: async (prompt) => {
+        if (prompt === "hold") await turn.wait;
+      },
+    });
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    const workspaces = ["parent", "other"].map((workspaceId) => ({
+      workspaceId,
+      cwd: path.join(root, workspaceId),
+      kind: "directory" as const,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    }));
+    const deps = createArchiveDeps({ paseoHome: root, activeWorkspaces: workspaces });
+    deps.agentManager = manager;
+    deps.agentStorage = storage;
+    vi.stubEnv("FULCRA_LEDGER_DIR", root);
+    let run: Promise<unknown> | undefined;
+    try {
+      for (const ws of workspaces) mkdirSync(ws.cwd);
+      const spawnChat = (ws: (typeof workspaces)[number], labels: Record<string, string>) =>
+        manager.createAgent({ provider: "codex", cwd: ws.cwd }, undefined, {
+          workspaceId: ws.workspaceId,
+          labels,
+        });
+      const parent = await spawnChat(workspaces[0]!, {});
+      await manager.runAgent(parent.id, "finish");
+      const child = await spawnChat(workspaces[scenario === "other workspace" ? 1 : 0]!, {
+        [PARENT_AGENT_ID_LABEL]: parent.id,
+        [REPORTS_TO_LABEL]: parent.id,
+      });
+      run = manager.runAgent(child.id, scenario === "running" ? "hold" : "finish");
+      if (scenario === "running") await manager.waitForAgentRunStart(child.id);
+      else await run;
+      await manager.flush();
+      const archive = () =>
+        archiveByScope(deps, {
+          scope: { kind: "workspace", workspaceId: "parent" },
+          force: true,
+          requestId: "report-test",
+        });
+      await expect(archive()).rejects.toThrow("live workers");
+      expect(manager.hasInFlightRun(child.id)).toBe(scenario === "running");
+      expect(deps.killTerminalsForWorkspace).not.toHaveBeenCalled();
+      expect(deps.markWorkspaceArchiving).not.toHaveBeenCalled();
+      for (const id of [parent.id, child.id])
+        expect((await storage.get(id))?.archivedAt).toBeFalsy();
+      if (scenario === "same workspace") {
+        await manager.archiveAgentForClient(child.id);
+        await archive();
+        expect((await storage.get(parent.id))?.archivedAt).toBeTruthy();
+      }
+    } finally {
+      turn.open();
+      await run;
+      vi.unstubAllEnvs();
+      for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+      await manager.flush();
+      await removeTempDir(root);
+    }
+  },
+);

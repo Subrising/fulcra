@@ -21955,47 +21955,67 @@ test("archive guard protects seats, workers and ownership across concurrent requ
     vi.unstubAllEnvs();
   }
 });
-test("archive guard transfers only for current lead and guards delete, restore and rollback", async () => {
-  const cwd = mkdtempSync(join(tmpdir(), "guard-"));
-  const storage = new AgentStorage(join(cwd, "agents"), logger);
-  const manager = new AgentManager({
-    clients: { codex: new TestAgentClient() },
-    registry: storage,
-    logger,
-  });
-  const create = (labels: Record<string, string>) =>
-    manager.createAgent({ provider: "codex", cwd, title: "Test" }, undefined, {
-      labels,
-      workspaceId: undefined,
+test.each(["host", "windows"])(
+  "archive guard transfers only for current lead and guards delete, restore and rollback (%s)",
+  async (platform) => {
+    const cwd = mkdtempSync(join(tmpdir(), "guard-"));
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
     });
-  const root = join(cwd, "ledger");
-  vi.stubEnv("FULCRA_LEDGER_DIR", root);
-  try {
-    const lead = await create({ "fulcra.role": "lead" });
-    const worker = await create({ "fulcra.reports-to": lead.id });
-    mkdirSync(join(root, "demo"), { recursive: true });
-    const file = join(root, "demo", "OPEN-ITEMS.md");
-    writeFileSync(file, `| FU-1 | test | BUILD | ${worker.id.slice(0, 8)} | OPEN | - | - |\n`);
-    const force = (actorAgentId: string) =>
-      manager.archiveAgentForClient(worker.id, {
-        actorAgentId,
-        workActor: { kind: "agent", id: actorAgentId },
-        transferLedgerOwnership: true,
+    const create = (labels: Record<string, string>) =>
+      manager.createAgent({ provider: "codex", cwd, title: "Test" }, undefined, {
+        labels,
+        workspaceId: undefined,
       });
-    await expect(force("stranger")).rejects.toThrow("current lead");
-    await force(lead.id);
-    expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
-    await expect(manager.deleteAgentState(lead.id)).rejects.toThrow("lead or owner");
-    writeFileSync(file, "");
-    await manager.archiveAgentForClient(lead.id, { confirmed: true });
-    await expect(manager.unarchiveSnapshot(lead.id)).rejects.toThrow("Restore refused");
-    await manager.unarchiveSnapshot(lead.id, { confirmed: true });
-    await manager.archiveSnapshot(lead.id, new Date().toISOString(), { rollback: true });
-    expect((await storage.get(lead.id))?.archivedAt).toBeTruthy();
-  } finally {
-    vi.unstubAllEnvs();
-  }
-});
+    const root = join(cwd, "ledger");
+    vi.stubEnv("FULCRA_LEDGER_DIR", root);
+    try {
+      const lead = await create({ "fulcra.role": "lead" });
+      const worker = await create({ "fulcra.reports-to": lead.id });
+      mkdirSync(join(root, "demo"), { recursive: true });
+      const file = join(root, "demo", "OPEN-ITEMS.md");
+      writeFileSync(file, `| FU-1 | test | BUILD | ${worker.id.slice(0, 8)} | OPEN | - | - |\n`);
+      const force = (actorAgentId: string) =>
+        manager.archiveAgentForClient(worker.id, {
+          actorAgentId,
+          workActor: { kind: "agent", id: actorAgentId },
+          transferLedgerOwnership: true,
+        });
+      await expect(force("stranger")).rejects.toThrow("current lead");
+      if (process.platform === "win32" || platform === "windows") {
+        const os = (await import("node:os")).default;
+        const original = readFileSync(file, "utf8");
+        const platformSpy = vi.spyOn(os, "platform").mockReturnValue("win32");
+        try {
+          await expect(force(lead.id)).rejects.toThrow(
+            "Ledger hand-over is not available on Windows.",
+          );
+        } finally {
+          platformSpy.mockRestore();
+        }
+        expect(readFileSync(file, "utf8")).toBe(original);
+        expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+        writeFileSync(file, "");
+        await manager.archiveAgent(worker.id);
+      } else {
+        await force(lead.id);
+        expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
+      }
+      await expect(manager.deleteAgentState(lead.id)).rejects.toThrow("lead or owner");
+      writeFileSync(file, "");
+      await manager.archiveAgentForClient(lead.id, { confirmed: true });
+      await expect(manager.unarchiveSnapshot(lead.id)).rejects.toThrow("Restore refused");
+      await manager.unarchiveSnapshot(lead.id, { confirmed: true });
+      await manager.archiveSnapshot(lead.id, new Date().toISOString(), { rollback: true });
+      expect((await storage.get(lead.id))?.archivedAt).toBeTruthy();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 test("archive guard shares admission reads and rechecks each parent and internal child before writing", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "guard-"));
   const storage = new AgentStorage(join(cwd, "agents"), logger);
@@ -22147,8 +22167,18 @@ test("archive repair shares client cascade failures only for matching options", 
       transferLedgerOwnership: true,
     });
     await expect(ordinary).rejects.toThrow("FU-1");
-    await transfer;
-    expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
+    if (process.platform === "win32") {
+      await expect(transfer).rejects.toThrow("Ledger hand-over is not available on Windows.");
+      expect(readFileSync(file, "utf8")).toBe(
+        `| FU-1 | task | BUILD | ${worker.id} | OPEN | - | - |\n`,
+      );
+      expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+      writeFileSync(file, "");
+      await manager.archiveAgent(worker.id);
+    } else {
+      await transfer;
+      expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
+    }
     writeFileSync(file, "");
     const denied = manager.archiveAgentForClient(lead.id);
     const allowed = manager.archiveAgentForClient(lead.id, { confirmed: true });

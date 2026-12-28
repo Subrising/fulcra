@@ -147,6 +147,16 @@ test("archive transfer rejects a supplied lead ID and accepts that lead's MCP to
       }),
     );
     const result = await leadMcp.callTool(request);
+    if (process.platform === "win32") {
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(
+        "Ledger hand-over is not available on Windows.",
+      );
+      expect(JSON.stringify(result.content)).not.toMatch(/Traceback|fcntl/);
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect((await daemon.daemon.agentStorage.get(worker.id))?.archivedAt).toBeFalsy();
+      return;
+    }
     expect(result.isError).not.toBe(true);
     expect(await readFile(file, "utf8")).toContain(lead.id.slice(0, 8));
     expect((await daemon.daemon.agentStorage.get(worker.id))?.archivedAt).toBeTruthy();

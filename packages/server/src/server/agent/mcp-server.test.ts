@@ -9988,7 +9988,14 @@ it("archive transfer proof requires a bound lead and leaves the ledger unchanged
       expect(await readFile(file, "utf8")).toBe(original);
       expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
     }
-    await archive({ kind: "agent", id: lead.id });
+    const transfer = archive({ kind: "agent", id: lead.id });
+    if (process.platform === "win32") {
+      await expect(transfer).rejects.toThrow("Ledger hand-over is not available on Windows.");
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+      return;
+    }
+    await transfer;
     expect(await readFile(file, "utf8")).toContain(lead.id.slice(0, 8));
     expect((await storage.get(worker.id))?.archivedAt).toBeTruthy();
   } finally {

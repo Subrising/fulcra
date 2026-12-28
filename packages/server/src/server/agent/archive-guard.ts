@@ -1,3 +1,4 @@
+import os from "node:os";
 import type { WorkActor } from "./work-actions.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
@@ -227,6 +228,9 @@ function checkTransfer(
     throw new ArchiveRefusal(["co-owned or ambiguous ledger items cannot transfer automatically."]);
 }
 async function transferRows(rows: LedgerRow[], lead: RecordData, validate: () => Promise<void>) {
+  // ledger-dispatch.py needs fcntl for both ledger locks.
+  if (os.platform() === "win32")
+    throw new ArchiveRefusal(["Ledger hand-over is not available on Windows."]);
   const moved: string[] = [];
   for (const row of rows) {
     try {

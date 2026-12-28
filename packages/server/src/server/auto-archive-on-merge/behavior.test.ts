@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino, { type Logger } from "pino";
@@ -169,6 +169,10 @@ async function createUnobservedWorkspace(journeyOptions?: {
   let changeBeforeArchiveRead = shouldChange;
   const { repoDir, paseoHome, worktree } = await createWorkspaceFiles();
   const cwd = worktree.worktreePath;
+  const ledgers = path.join(paseoHome, "ledgers");
+  mkdirSync(path.join(ledgers, "demo"), { recursive: true });
+  writeFileSync(path.join(ledgers, "demo", "OPEN-ITEMS.md"), "");
+  vi.stubEnv("FULCRA_LEDGER_DIR", ledgers);
   run(repoDir, ["remote", "add", "origin", "https://github.com/acme/repo.git"]);
   run(repoDir, ["update-ref", "refs/remotes/origin/workspace", "HEAD"]);
   run(cwd, ["branch", "--set-upstream-to=origin/workspace"]);
@@ -300,6 +304,7 @@ function pullRequest(
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const service of cleanupServices.splice(0)) await service.dispose();
   for (const target of cleanupPaths.splice(0)) {
     rmSync(target, { recursive: true, force: true });
