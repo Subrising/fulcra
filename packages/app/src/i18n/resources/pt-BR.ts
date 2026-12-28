@@ -3,7 +3,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
-  archiveGuard: en.archiveGuard,
+  archiveGuard: {
+    title: "Sessão protegida",
+    archive: "Arquivar sessão",
+    restore: "Restaurar sessão",
+    cancel: "Cancelar",
+    dismiss: "Manter sessão",
+    resolve: "Resolva os problemas acima antes de tentar novamente.",
+    stop: "Ao arquivar esta sessão, você a interrompe e exclui os temporizadores dela. Restaurar a sessão não recupera os temporizadores.",
+    resume: "Deseja recolocar esta sessão na lista de sessões ativas?",
+  },
   schedules: {
     title: "Agendamentos",
     active: "Ativos",

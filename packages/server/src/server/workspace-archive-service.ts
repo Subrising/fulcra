@@ -1,3 +1,4 @@
+import { workspaceChats } from "./workspace-archive/protection.js";
 import { ArchiveRefusal } from "./agent/archive-guard.js";
 import type { Logger } from "pino";
 
@@ -47,7 +48,8 @@ export interface ArchiveDependencies {
   projectConfigStore: Pick<ProjectConfigStore, "read">;
   agentManager: Pick<AgentManager, "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot"> &
     Partial<Pick<AgentManager, "preflightArchiveDescendants">>;
-  agentStorage: Pick<AgentStorage, "listByWorkspace">;
+  agentStorage: Pick<AgentStorage, "listByWorkspace"> &
+    Partial<Pick<AgentStorage, "listAll" | "listByWorkspaces">>;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
   // the archive target, not status/ownership.
@@ -162,7 +164,7 @@ export async function archiveWorkspaceContents(
 
   let storedRecords: StoredAgentRecord[] = [];
   try {
-    storedRecords = await dependencies.agentStorage.listByWorkspace(workspaceId);
+    storedRecords = await workspaceChats(dependencies.agentStorage, workspaceId);
   } catch (error) {
     throw new ArchiveRefusal(["Cannot list chats in " + workspaceId + ": " + String(error)]);
   }

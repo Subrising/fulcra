@@ -1,5 +1,10 @@
 import { checkWorkspaces } from "./workspace-archive/protection.js";
-import { ArchiveRefusal, withArchiveRead, type ArchiveOptions } from "./agent/archive-guard.js";
+import {
+  ArchiveRefusal,
+  transferRefusal,
+  withArchiveRead,
+  type ArchiveOptions,
+} from "./agent/archive-guard.js";
 import { listWorkEndedByReload, ReloadRefusedError } from "./agent/reload-work.js";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
@@ -299,6 +304,7 @@ import {
 } from "./workspace-archive-service.js";
 import {
   createWorkspaceArchive,
+  stopWorkspaceSetups,
   formatArchiveWarningsSummary,
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
@@ -4067,10 +4073,10 @@ export class Session {
       case "delete_agent_request":
         return withArchiveRead(() => this.handleDeleteAgentRequest(msg.agentId, msg.requestId));
       case "archive_agent_request":
+        // WebSocket authentication identifies a client, not a lead. Ignore the legacy actor ID.
+        if (msg.transferLedgerOwnership) throw transferRefusal();
         return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, {
           confirmed: this.canConfirmArchive(msg.confirmed),
-          actorAgentId: msg.actorAgentId,
-          transferLedgerOwnership: msg.transferLedgerOwnership,
         });
       case "agent.unarchive.request":
         return this.handleUnarchiveAgentRequest(
@@ -5301,12 +5307,15 @@ export class Session {
       requestId,
     } = input;
 
-    await checkWorkspaces(this.buildWorkspaceArchiveDependencies(), activeWorkspaceIds);
+    const archiveDependencies = this.buildWorkspaceArchiveDependencies();
+    await checkWorkspaces(archiveDependencies, activeWorkspaceIds);
+    await stopWorkspaceSetups(archiveDependencies, activeWorkspaceIds, requestId);
     this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
     try {
       if (activeWorkspaceIds.length > 0) {
         await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
       }
+      await checkWorkspaces(archiveDependencies, activeWorkspaceIds, true);
       for (const workspaceId of activeWorkspaceIds) {
         const archivedAt = new Date().toISOString();
         await archiveWorkspaceContents(

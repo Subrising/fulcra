@@ -1918,73 +1918,99 @@ test("removes only the empty managed directory, never the enclosing Paseo worktr
   expect(await listPaseoWorktrees({ cwd: repoDir, paseoHome: outerHome })).toHaveLength(1);
 });
 
-test.each(["workspace", "forced workspace", "project", "forced project"])(
-  "archive guard refuses %s before mutation",
-  async (kind) => {
-    const { createWorkspaceArchive } = await import("./workspace-archive/index.js");
-    const { createTempDir, removeTempDir } = await import("../test-utils/temp-dir.js");
-    const { AgentManager } = await import("./agent/agent-manager.js");
-    const { AgentStorage } = await import("./agent/agent-storage.js");
-    const { createTestAgentClient } = await import("./test-utils/fake-agent-client.js");
-    const root = await createTempDir("archive-set-");
-    vi.stubEnv("FULCRA_LEDGER_DIR", root);
-    const logger = createLogger();
-    const storage = new AgentStorage(path.join(root, "agents"), logger);
-    const manager = new AgentManager({
-      clients: { codex: createTestAgentClient("codex") },
-      registry: storage,
-      logger,
-    });
-    try {
-      const workspaces = ["one", "two"].map((workspaceId) => ({
-        workspaceId,
-        cwd: path.join(root, workspaceId),
-        kind: "directory" as const,
-        worktreeRoot: null,
-        isPaseoOwnedWorktree: false,
-        mainRepoRoot: null,
-      }));
-      for (const ws of workspaces) {
-        mkdirSync(ws.cwd);
-        writeFileSync(path.join(ws.cwd, "keep"), "unchanged");
-      }
-      const deps = createArchiveDeps({ paseoHome: root, activeWorkspaces: workspaces });
-      deps.agentManager = manager;
-      deps.agentStorage = storage;
-      const chats = [];
-      for (const title of ["Finished A", "Finished B", "Main"]) {
-        const ws = workspaces[kind.includes("project") && title !== "Main" ? 0 : 1]!;
-        const agent = await manager.createAgent(
-          { provider: "codex", cwd: ws.cwd, title },
-          undefined,
-          {
-            workspaceId: ws.workspaceId,
-            labels: title === "Main" ? { "fulcra.seat": "main-assistant" } : {},
-          },
-        );
-        if (title !== "Main") await manager.closeAgent(agent.id);
-        chats.push(agent.id);
-      }
-      await manager.flush();
-      const before = await Promise.all(chats.map((id) => storage.get(id)));
-      const service = createWorkspaceArchive(deps);
-      const request = { force: kind.startsWith("forced"), requestId: "guard" };
-      await expect(
-        kind.includes("project")
-          ? service.archiveSet({ ...request, workspaces })
-          : service.archive({ ...request, scope: { kind: "workspace", workspaceId: "two" } }),
-      ).rejects.toThrow(/Main.*lead or owner/);
-      expect(await Promise.all(chats.map((id) => storage.get(id)))).toEqual(before);
-      expect(deps.markWorkspaceArchiving).not.toHaveBeenCalled();
-      expect(deps.killTerminalsForWorkspace).not.toHaveBeenCalled();
-      expect(deps.activeWorkspaces).toEqual(workspaces);
-      for (const ws of workspaces)
-        expect(readFileSync(path.join(ws.cwd, "keep"), "utf8")).toBe("unchanged");
-    } finally {
-      vi.unstubAllEnvs();
-      for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
-      await manager.flush();
-      await removeTempDir(root);
+test.each([
+  "workspace",
+  "forced workspace",
+  "project",
+  "forced project",
+  "late workspace",
+  "late project",
+])("archive guard refuses %s before mutation", async (kind) => {
+  const { createWorkspaceArchive } = await import("./workspace-archive/index.js");
+  const { createTempDir, removeTempDir } = await import("../test-utils/temp-dir.js");
+  const { AgentManager } = await import("./agent/agent-manager.js");
+  const { AgentStorage } = await import("./agent/agent-storage.js");
+  const { createTestAgentClient } = await import("./test-utils/fake-agent-client.js");
+  const root = await createTempDir("archive-set-");
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+  const logger = createLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex") },
+    registry: storage,
+    logger,
+  });
+  try {
+    const workspaces = ["one", "two"].map((workspaceId) => ({
+      workspaceId,
+      cwd: path.join(root, workspaceId),
+      kind: "directory" as const,
+      worktreeRoot: null,
+      isPaseoOwnedWorktree: false,
+      mainRepoRoot: null,
+    }));
+    for (const ws of workspaces) {
+      mkdirSync(ws.cwd);
+      writeFileSync(path.join(ws.cwd, "keep"), "unchanged");
     }
-  },
-);
+    const deps = createArchiveDeps({ paseoHome: root, activeWorkspaces: workspaces });
+    deps.agentManager = manager;
+    deps.agentStorage = storage;
+    const chats = [];
+    for (const title of ["Finished A", "Finished B", "Main"]) {
+      const ws = workspaces[kind.includes("project") && title !== "Main" ? 0 : 1]!;
+      const agent = await manager.createAgent(
+        { provider: "codex", cwd: ws.cwd, title },
+        undefined,
+        {
+          workspaceId: ws.workspaceId,
+          labels:
+            title === "Main" && !kind.startsWith("late") ? { "fulcra.seat": "main-assistant" } : {},
+        },
+      );
+      if (title !== "Main") await manager.closeAgent(agent.id);
+      chats.push(agent.id);
+    }
+    await manager.flush();
+    const before = await Promise.all(chats.map((id) => storage.get(id)));
+    if (kind.startsWith("late")) {
+      mkdirSync(path.join(root, "demo"));
+      deps.stopWorkspaceSetup = async (id) => {
+        if (id === "two")
+          writeFileSync(
+            path.join(root, "demo", "OPEN-ITEMS.md"),
+            `| FU-9 | task | BUILD | ${chats[2]} | OPEN | - | - |\n`,
+          );
+      };
+    }
+    const service = createWorkspaceArchive(deps);
+    const request = {
+      force: kind.startsWith("late") || kind.startsWith("forced"),
+      requestId: "guard",
+    };
+    const outcome = kind.includes("project")
+      ? service.archiveSet({ ...request, workspaces })
+      : service.archive({ ...request, scope: { kind: "workspace", workspaceId: "two" } });
+    if (kind.startsWith("late")) {
+      await expect(
+        outcome.then((result) => {
+          if (result.status === "failed") throw result.error;
+          return result;
+        }),
+      ).rejects.toThrow(/Main.*FU-9/);
+    } else {
+      await expect(outcome).rejects.toThrow(/Main.*lead or owner/);
+      expect(deps.markWorkspaceArchiving).not.toHaveBeenCalled();
+    }
+    expect(await Promise.all(chats.map((id) => storage.get(id)))).toEqual(before);
+    expect(deps.killTerminalsForWorkspace).not.toHaveBeenCalled();
+    expect(deps.activeWorkspaces).toEqual(workspaces);
+    for (const ws of workspaces)
+      expect(readFileSync(path.join(ws.cwd, "keep"), "utf8")).toBe("unchanged");
+  } finally {
+    vi.unstubAllEnvs();
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    await removeTempDir(root);
+  }
+});

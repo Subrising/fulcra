@@ -447,7 +447,7 @@ export class AgentDirectoryReplica {
     const obsActive = this.observedAgents.get(agentId);
     const obsDetail = this.observedDetails.get(agentId);
     const overlay = this.archiveOverlays.get(agentId);
-    if (!overlay) {
+    if (!overlay || !overlay.optimisticProjection) {
       return { active: obsActive, detail: obsDetail };
     }
     if (overlay.desired === "archived") {
@@ -456,9 +456,6 @@ export class AgentDirectoryReplica {
         active: projectArchivedAgent(obsActive, archivedAt),
         detail: projectArchivedAgent(obsDetail, archivedAt),
       };
-    }
-    if (!overlay.optimisticProjection) {
-      return { active: obsActive, detail: obsDetail };
     }
     const base = obsActive ?? obsDetail ?? overlay.fallbackAgent;
     if (!base) {

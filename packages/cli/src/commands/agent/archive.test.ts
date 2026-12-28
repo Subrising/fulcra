@@ -76,16 +76,17 @@ describe("unlisted agent resolution", () => {
   const unlistedId = "9eac296c-4d60-4189-a0b5-ae71dd9c6ad9";
   const otherId = "c9a97e5d-4a92-4646-a016-53032146d0a1";
 
-  it("archive guard sends caller on force", async () => {
+  it("archive transfer proof rejects force even with PASEO_AGENT_ID", async () => {
     vi.stubEnv("PASEO_AGENT_ID", otherId);
     try {
       const client = new FakeAgentClient([], [makeAgent(unlistedId, {})]);
       const send = vi.spyOn(client, "archiveAgent");
-      await archiveAgent(unlistedId, { force: true }, async () => client);
-      expect(send).toHaveBeenCalledWith(unlistedId, {
-        actorAgentId: otherId,
-        transferLedgerOwnership: true,
+      await expect(
+        archiveAgent(unlistedId, { force: true }, async () => client),
+      ).rejects.toMatchObject({
+        message: expect.stringContaining("Archive transfer requires this worker's current lead."),
       });
+      expect(send).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }

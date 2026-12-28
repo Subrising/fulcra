@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -98,3 +98,62 @@ test.each(["app", "CLI", "MCP", "workspace"])(
   },
   120000,
 );
+
+test("archive transfer rejects a supplied lead ID and accepts that lead's MCP token", async () => {
+  const root = await createTempDir("archive-proof-");
+  const project = join(root, "demo");
+  await mkdir(project);
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+  const ctx = await createDaemonTestContext({ pluginsEnabled: false, mcpEnabled: true });
+  const { daemon, client } = ctx;
+  const leadMcp = new Client({ name: "archive-lead", version: "1.0.0" });
+  const ownerMcp = new Client({ name: "archive-owner", version: "1.0.0" });
+  try {
+    const manager = daemon.daemon.agentManager;
+    const create = (labels: Record<string, string>) =>
+      manager.createAgent({ provider: "claude", cwd: root }, undefined, {
+        labels,
+        workspaceId: undefined,
+      });
+    const lead = await create({ "fulcra.role": "lead" });
+    const worker = await create({ "fulcra.reports-to": lead.id });
+    const file = join(project, "OPEN-ITEMS.md");
+    const original = `| FU-2 | test | BUILD | ${worker.id} | OPEN | - | - |\n`;
+    await writeFile(file, original);
+    const reason = "Archive transfer requires this worker's current lead.";
+    await expect(
+      client.archiveAgent(worker.id, { actorAgentId: lead.id, transferLedgerOwnership: true }),
+    ).rejects.toThrow(reason);
+    const url = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
+    const request = {
+      name: "archive_agent",
+      arguments: { agentId: worker.id, transferLedgerOwnership: true },
+    };
+    await ownerMcp.connect(
+      new StreamableHTTPClientTransport(new URL(url + "?callerAgentId=" + lead.id), {
+        requestInit: ownerRequest(daemon.ownerEndpoint!),
+      }),
+    );
+    const rejected = await ownerMcp.callTool(request);
+    expect(rejected.isError).toBe(true);
+    expect(JSON.stringify(rejected.content)).toContain(reason);
+    expect(await readFile(file, "utf8")).toBe(original);
+    expect((await daemon.daemon.agentStorage.get(worker.id))?.archivedAt).toBeFalsy();
+    const token = manager.getAgentMcpToken(lead.id);
+    if (!token) throw new Error("Missing lead MCP token");
+    await leadMcp.connect(
+      new StreamableHTTPClientTransport(new URL(url), {
+        requestInit: { headers: { Authorization: `Bearer ${token}` } },
+      }),
+    );
+    const result = await leadMcp.callTool(request);
+    expect(result.isError).not.toBe(true);
+    expect(await readFile(file, "utf8")).toContain(lead.id.slice(0, 8));
+    expect((await daemon.daemon.agentStorage.get(worker.id))?.archivedAt).toBeTruthy();
+  } finally {
+    await Promise.allSettled([leadMcp.close(), ownerMcp.close()]);
+    await ctx.cleanup();
+    vi.unstubAllEnvs();
+    await removeTempDir(root);
+  }
+}, 120000);

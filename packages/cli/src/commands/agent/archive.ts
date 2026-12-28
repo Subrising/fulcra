@@ -29,10 +29,7 @@ export function addArchiveOptions(cmd: Command): Command {
   return cmd
     .description("Archive an agent (soft-delete)")
     .argument("<id>", "Agent ID, prefix, or name")
-    .option(
-      "--force",
-      "Interrupt a running agent. As its current lead, take ownership of its open ledger items.",
-    );
+    .option("--force", "Ledger hand-over requires the lead's own MCP session.");
 }
 
 export interface AgentArchiveOptions extends CommandOptions {
@@ -43,10 +40,7 @@ export interface AgentArchiveOptions extends CommandOptions {
 export type AgentArchiveCommandResult = SingleResult<AgentArchiveResult>;
 
 export interface AgentArchiveClient extends AgentLookupClient {
-  archiveAgent(
-    agentId: string,
-    options?: { actorAgentId: string; transferLedgerOwnership: boolean },
-  ): Promise<{ archivedAt: string }>;
+  archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   close(): Promise<void>;
 }
 
@@ -75,6 +69,15 @@ export async function archiveAgent(
     throw error;
   }
 
+  if (options.force) {
+    const error: CommandError = {
+      code: "ARCHIVE_FAILED",
+      message: "Archive transfer requires this worker's current lead.",
+      details:
+        "Use archive_agent with transferLedgerOwnership in the lead's own MCP session, or transfer the rows with ledger set before archiving.",
+    };
+    throw error;
+  }
   const client = await connect({ target: options.daemonTarget });
 
   try {
@@ -99,23 +102,17 @@ export async function archiveAgent(
       throw error;
     }
 
-    // Check if agent is running and reject unless --force is set
-    if (agent.status === "running" && !options.force) {
+    if (agent.status === "running") {
       const error: CommandError = {
         code: "AGENT_RUNNING",
         message: `Agent ${agentId.slice(0, 7)} is currently running`,
-        details:
-          "Use --force to archive a running agent (it will interrupt the active run), or stop it first with: paseo agent stop. Use paseo agent delete to hard-delete it.",
+        details: "Stop the agent with paseo agent stop before archiving.",
       };
       throw error;
     }
 
     // Archive the agent
-    const actorAgentId = process.env.PASEO_AGENT_ID?.trim();
-    const result =
-      options.force && actorAgentId
-        ? await client.archiveAgent(agentId, { actorAgentId, transferLedgerOwnership: true })
-        : await client.archiveAgent(agentId);
+    const result = await client.archiveAgent(agentId);
 
     await client.close();
 

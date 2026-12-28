@@ -5,6 +5,7 @@ import { getHostRuntimeStore } from "@/runtime/host-runtime";
 export interface ArchiveAgentInput {
   serverId: string;
   agentId: string;
+  optimisticProjection?: boolean;
 }
 
 const EMPTY_PENDING_ARCHIVE_AGENT_IDS = new Set<string>();
@@ -87,6 +88,7 @@ export async function archiveAgent(input: ArchiveAgentInput): Promise<void> {
   let hasError = false;
   runtime.setAgentArchiveDesired(serverId, agentId, "archived", {
     immediate: true,
+    optimisticProjection: input.optimisticProjection,
     onError: (error) => {
       capturedError = error;
       hasError = true;
@@ -118,7 +120,7 @@ export function useArchiveAgent() {
 }
 
 export function archiveFromMenu(serverId: string, agentId: string) {
-  void archiveAgent({ serverId, agentId }).catch((error) => {
+  void archiveAgent({ serverId, agentId, optimisticProjection: false }).catch((error) => {
     if (!archivePrompt("", error)) console.warn("Archive failed", error);
   });
 }

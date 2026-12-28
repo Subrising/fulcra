@@ -116,7 +116,9 @@ export async function archiveAgentCommand(
       ? await dependencies.agentManager.archiveAgentForClient(agentId, {
           actorAgentId: options.actorAgentId,
           ...(options.confirmed ? { confirmed: true } : {}),
-          ...(options.transferLedgerOwnership ? { transferLedgerOwnership: true } : {}),
+          ...(options.transferLedgerOwnership
+            ? { transferLedgerOwnership: true, workActor: options.workActor }
+            : {}),
         })
       : await dependencies.agentManager.archiveAgentForClient(agentId);
   const record = await dependencies.agentStorage.get(agentId);

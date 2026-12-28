@@ -3161,7 +3161,7 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
-        callerAgentId ? { actorAgentId: callerAgentId, transferLedgerOwnership } : undefined,
+        { actorAgentId: callerAgentId, workActor: options.workActor, transferLedgerOwnership },
       );
       return {
         content: [],

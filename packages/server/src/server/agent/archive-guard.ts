@@ -1,3 +1,4 @@
+import type { WorkActor } from "./work-actions.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   defaultLedgerDir,
@@ -14,6 +15,8 @@ export interface ArchiveOptions {
   actorAgentId?: string;
   confirmed?: boolean;
   transferLedgerOwnership?: boolean;
+  // Supplied only by the authenticated tool host, never by the request.
+  workActor?: WorkActor;
   rollback?: boolean;
 }
 export class ArchiveRefusal extends Error {
@@ -30,12 +33,28 @@ export class ArchiveRefusal extends Error {
     );
   }
 }
+export function transferRefusal() {
+  return new ArchiveRefusal([
+    "Archive transfer requires this worker's current lead.",
+    "Use archive_agent with transferLedgerOwnership in the lead's own MCP session, or transfer the rows with ledger set before archiving.",
+  ]);
+}
+export function transferLeadId(options: ArchiveOptions) {
+  const actor = options.workActor;
+  if (actor?.kind !== "agent" || !actor.id || actor.id !== options.actorAgentId)
+    throw transferRefusal();
+  return actor.id;
+}
 interface ArchiveRead {
   closed: boolean;
   started?: number;
   rows?: Promise<LedgerRow[]>;
 }
 const reads = new AsyncLocalStorage<ArchiveRead>();
+export function refreshArchiveRead() {
+  const current = reads.getStore();
+  if (current) current.rows = undefined;
+}
 export async function withArchiveRead<T>(run: () => Promise<T>): Promise<T> {
   const current = reads.getStore();
   if (current && !current.closed) return run();
@@ -71,15 +90,24 @@ export async function readArchiveLedger(warn: (message: string) => void, require
     lastFault = message;
   }
   try {
+    let found = false;
     let missing = false;
-    const rows = await readOpenLedgerRows(root, true, () => {
-      missing = true;
-    });
-    if (missing) {
-      const message = "Missing ledger directory: " + root;
+    const rows = await readOpenLedgerRows(
+      root,
+      true,
+      () => {
+        missing = true;
+      },
+      () => {
+        found = true;
+      },
+    );
+    if (missing || (!found && requireDirectory)) {
+      const message =
+        (missing ? "Missing ledger directory: " : "No project ledgers in directory: ") + root;
       fault(message);
       if (requireDirectory) throw new ArchiveRefusal([message]);
-    } else lastFault = "";
+    } else if (found) lastFault = "";
     return rows;
   } catch (error) {
     if (error instanceof ArchiveRefusal) throw error;
@@ -92,8 +120,15 @@ export async function readArchiveLedger(warn: (message: string) => void, require
 export function archiveChild(parent: RecordData, child: RecordData) {
   return isArchiveChild(parent, child, process.env.PASEO_DAEMON_SERVER_ID);
 }
+type ArchiveChat = Pick<RecordData, "id" | "labels" | "title">;
+export async function checkWorkspaceChat(record: ArchiveChat, warn: (message: string) => void) {
+  const lead = isArchiveLead(record);
+  const reasons = lead ? ["This session is a lead or owner."] : [];
+  await protectedRows(record, lead, reasons, warn);
+  if (reasons.length) throw new ArchiveRefusal(reasons);
+}
 async function protectedRows(
-  record: RecordData,
+  record: ArchiveChat,
   lead: boolean,
   reasons: string[],
   warn: (message: string) => void,
@@ -167,14 +202,15 @@ function checkTransfer(
   options: ArchiveOptions,
   owned: LedgerRow[],
 ) {
-  const caller = records.find((item) => item.id === options.actorAgentId);
+  const leadId = transferLeadId(options);
+  const caller = records.find((item) => item.id === leadId);
   if (
     !caller ||
     caller.archivedAt ||
     !isArchiveLead(caller) ||
     !reportsToArchiveParent(caller, record, process.env.PASEO_DAEMON_SERVER_ID)
   )
-    throw new ArchiveRefusal(["Archive transfer requires this worker's current lead."]);
+    throw transferRefusal();
   if (
     owned.some((row) =>
       [row.project, record.labels["fulcra.project"], record.labels.project].some(
@@ -294,7 +330,8 @@ export async function preflightArchive(input: {
     return rows;
   });
   if (!transfers.length) return [];
-  const lead = records.find((item) => item.id === options.actorAgentId)!;
+  const leadId = transferLeadId(options);
+  const lead = records.find((item) => item.id === leadId)!;
   return transferRows(transfers, lead, async () => {
     const fresh = await input.getRecord(id);
     if (!fresh || fresh.archivedAt) throw new Error("Worker unavailable");

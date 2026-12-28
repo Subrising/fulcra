@@ -504,6 +504,25 @@ describe("AgentDirectoryReplica", () => {
     store.clearSession(serverId);
   });
 
+  it("keeps the active menu target visible until the host accepts archive", () => {
+    const serverId = "menu-archive";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    try {
+      const replica = new AgentDirectoryReplica(serverId, () => {});
+      replica.commitSnapshot([entry(payload("agent"))], []);
+      replica.setArchiveOverlay("agent", {
+        desired: "archived",
+        optimisticProjection: false,
+        archivedAt: new Date(),
+      });
+      expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+      replica.setArchiveOverlay("agent", null);
+      expect(store.getSession(serverId)?.agents.get("agent")?.archivedAt).toBeNull();
+    } finally {
+      store.clearSession(serverId);
+    }
+  });
   it("projects effective overlays over observed state without flashing Archived or persisting overlays", () => {
     const serverId = "agent-replica-observed-effective";
     const store = useSessionStore.getState();

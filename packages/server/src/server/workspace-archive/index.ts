@@ -260,12 +260,18 @@ export function createWorkspaceArchive(
     );
   }
 
-  async function archive(request: WorkspaceArchiveRequest): Promise<WorkspaceArchiveRunResult> {
-    return runWithGitCommandPriority("high", () => archiveWithPriority(request));
+  async function archive(
+    request: WorkspaceArchiveRequest,
+    projectWorkspaceIds?: string[],
+  ): Promise<WorkspaceArchiveRunResult> {
+    return runWithGitCommandPriority("high", () =>
+      archiveWithPriority(request, projectWorkspaceIds),
+    );
   }
 
   async function archiveWithPriority(
     request: WorkspaceArchiveRequest,
+    projectWorkspaceIds?: string[],
   ): Promise<WorkspaceArchiveRunResult> {
     const archivedAt = new Date().toISOString();
     const signal = request.signal ?? new AbortController().signal;
@@ -318,7 +324,8 @@ export function createWorkspaceArchive(
         }
       }
 
-      await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
+      if (!projectWorkspaceIds)
+        await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
       checkpoint();
 
       if (targetWorkspaceIds.length > 0) {
@@ -334,6 +341,8 @@ export function createWorkspaceArchive(
         }
         checkpoint();
 
+        await checkWorkspaces(dependencies, projectWorkspaceIds ?? targetWorkspaceIds, true);
+        checkpoint();
         const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
           dependencies,
           targetWorkspaceIds,
@@ -394,18 +403,22 @@ export function createWorkspaceArchive(
     workspaceId: string,
     force: boolean,
     requestId: string,
+    projectWorkspaceIds: string[],
   ): Promise<
     | { kind: "archived"; result: ArchivedWorkspaceResult }
     | { kind: "blocked"; warnings: WorkspaceArchiveWarning[] }
     | { kind: "canceled" }
   > {
     const runArchive = (signal?: AbortSignal) =>
-      archive({
-        scope: { kind: "workspace", workspaceId },
-        force,
-        requestId: `${requestId}:${workspaceId}`,
-        signal,
-      });
+      archive(
+        {
+          scope: { kind: "workspace", workspaceId },
+          force,
+          requestId: `${requestId}:${workspaceId}`,
+          signal,
+        },
+        projectWorkspaceIds,
+      );
     const laneArchive = dependencies.workspaceArchiveOperations?.archive;
     if (laneArchive) {
       return laneArchive.call(
@@ -445,12 +458,18 @@ export function createWorkspaceArchive(
       }
     }
 
+    await stopWorkspaceSetups(dependencies, workspaceIds, request.requestId);
     const archivedWorkspaceIds: string[] = [];
     dependencies.markWorkspaceArchiving(workspaceIds, new Date().toISOString());
     try {
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
       for (const workspace of ordered) {
-        const outcome = await archiveOneInSet(workspace.workspaceId, force, request.requestId);
+        const outcome = await archiveOneInSet(
+          workspace.workspaceId,
+          force,
+          request.requestId,
+          archivedWorkspaceIds.length === 0 ? workspaceIds : [workspace.workspaceId],
+        );
         if (outcome.kind === "blocked") {
           return {
             status: "blocked",
@@ -703,7 +722,7 @@ async function resolveArchiveTarget(
   };
 }
 
-async function stopWorkspaceSetups(
+export async function stopWorkspaceSetups(
   dependencies: ArchiveDependencies,
   workspaceIds: string[],
   requestId: string,

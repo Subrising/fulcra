@@ -61,6 +61,7 @@ export async function readOpenLedgerRows(
   dir: string,
   strict = false,
   missing?: () => void,
+  onLedger?: () => void,
 ): Promise<LedgerRow[]> {
   const rows: LedgerRow[] = [];
   let projects: string[] = [];
@@ -83,6 +84,7 @@ export async function readOpenLedgerRows(
         continue;
       }
       rows.push(...parseOpenRows(project, await readFile(file, "utf8")));
+      onLedger?.();
     } catch (error) {
       if (
         strict &&

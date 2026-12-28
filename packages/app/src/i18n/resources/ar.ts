@@ -3,7 +3,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ar: TranslationResources = {
-  archiveGuard: en.archiveGuard,
+  archiveGuard: {
+    title: "جلسة محمية",
+    archive: "أرشفة الجلسة",
+    restore: "استعادة الجلسة",
+    cancel: "إلغاء",
+    dismiss: "إبقاء الجلسة",
+    resolve: "عالج المشكلات المذكورة أعلاه قبل إعادة المحاولة.",
+    stop: "تؤدي الأرشفة إلى إيقاف هذه الجلسة وحذف مؤقتاتها. لن تعود المؤقتات عند استعادة الجلسة.",
+    resume: "هل تريد إعادة هذه الجلسة إلى قائمة الجلسات النشطة؟",
+  },
   schedules: {
     title: "الجداول",
     active: "نشطة",

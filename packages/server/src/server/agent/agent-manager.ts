@@ -1,6 +1,7 @@
 import {
   archiveChild,
   assertFreshArchiveOwnership,
+  transferLeadId,
   preflightArchive,
   withArchiveRead,
   type ArchiveOptions,
@@ -622,7 +623,11 @@ export interface ArchivedQueueBoundary {
 
 interface LifecycleMutationTail {
   settled: Promise<void>;
-  archive?: { requestedArchivedAt?: string; result: Promise<{ archivedAt: string }> };
+  archive?: {
+    identity: string;
+    requestedArchivedAt?: string;
+    result: Promise<{ archivedAt: string }>;
+  };
 }
 
 export interface ProviderAvailability {
@@ -4338,8 +4343,11 @@ export class AgentManager {
     archivedAt?: string,
     options?: { actorAgentId?: string },
   ): Promise<{ archivedAt: string }> {
-    return this.runAgentArchive(agentId, archivedAt, () =>
-      withArchiveRead(() => this.archiveAgentUnlocked(agentId, archivedAt, options)),
+    return this.runAgentArchive(
+      agentId,
+      archivedAt,
+      () => withArchiveRead(() => this.archiveAgentUnlocked(agentId, archivedAt, options)),
+      JSON.stringify(["direct", options?.actorAgentId]),
     );
   }
 
@@ -4347,41 +4355,56 @@ export class AgentManager {
     agentId: string,
     options?: ArchiveOptions,
   ): Promise<{ archivedAt: string }> {
-    return this.runLifecycleMutation(agentId, async () => {
-      if (options?.transferLedgerOwnership)
-        await this.preflightArchiveDescendants(agentId, options);
-      return withArchiveRead(async () => {
-        await this.preflightArchiveDescendants(agentId, { confirmed: options?.confirmed });
-        const preClosure = this.capturePreClosureActiveState(agentId);
-        const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
-        try {
-          if (this.getAgent(agentId)) {
-            if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
-            await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+    // Reject unverified transfers before they can join another caller's pending archive.
+    if (options?.transferLedgerOwnership) transferLeadId(options);
+    return this.runAgentArchive(
+      agentId,
+      undefined,
+      async () => {
+        if (options?.transferLedgerOwnership)
+          await this.preflightArchiveDescendants(agentId, options);
+        return withArchiveRead(async () => {
+          await this.preflightArchiveDescendants(agentId, { confirmed: options?.confirmed });
+          const preClosure = this.capturePreClosureActiveState(agentId);
+          const releaseArchiveGuard = this.awaitedAgents?.beginAgentArchive?.(agentId);
+          try {
+            if (this.getAgent(agentId)) {
+              if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
+              await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
+            }
+            return await this.archiveAgentUnlocked(agentId, undefined, {
+              ...options,
+              preClosure,
+            });
+          } finally {
+            releaseArchiveGuard?.();
           }
-          return await this.archiveAgentUnlocked(agentId, undefined, {
-            ...options,
-            preClosure,
-          });
-        } finally {
-          releaseArchiveGuard?.();
-        }
-      });
-    });
+        });
+      },
+      JSON.stringify([
+        "client",
+        options?.actorAgentId,
+        !!options?.confirmed,
+        !!options?.transferLedgerOwnership,
+        !!options?.rollback,
+      ]),
+    );
   }
 
   private async runAgentArchive(
     agentId: string,
     requestedArchivedAt: string | undefined,
     archive: () => Promise<{ archivedAt: string }>,
+    identity: string,
   ): Promise<{ archivedAt: string }> {
     const current = this.lifecycleMutationTails.get(agentId)?.archive;
-    if (current && current.requestedArchivedAt === requestedArchivedAt) return current.result;
+    if (current?.identity === identity && current.requestedArchivedAt === requestedArchivedAt)
+      return current.result;
 
     // Only consecutive archives share a result. The timestamp is visible before
     // the child cascade finishes, so duplicates must also wait for that outcome.
     const { result, tail } = this.enqueueLifecycleMutation(agentId, archive);
-    tail.archive = { requestedArchivedAt, result };
+    tail.archive = { identity, requestedArchivedAt, result };
     return result;
   }
 
@@ -4582,13 +4605,14 @@ export class AgentManager {
     options: { archivedAt: string; updatedAt: string },
     rollback?: boolean,
   ): Promise<ArchivedStoredAgentRecord> {
-    const pendingIds = this.archivedQueueBoundary?.pendingIds(record.id);
     const closing = (await this.workAcceptance?.assertCanClose(record.id)) ?? [];
+    await assertFreshArchiveOwnership(record, (message) => this.logger.warn(message), rollback);
+    for (const assignment of closing) await this.workAcceptance!.beginClose(assignment.item);
     const recheck = this.idleArchiveChecks.get(record.id);
     if (
       recheck &&
       (!(await recheck()) ||
-        (await this.registry?.get(record.id)) !== record ||
+        this.registry?.getCached(record.id) !== record ||
         this.capturePreClosureActiveState(record.id).wasActive ||
         this.backgroundWork.list(record.id).length ||
         this.foregroundMutationTails.has(record.id) ||
@@ -4596,8 +4620,7 @@ export class AgentManager {
     ) {
       throw new Error("Worker state changed before archive.");
     }
-    await assertFreshArchiveOwnership(record, (message) => this.logger.warn(message), rollback);
-    for (const assignment of closing) await this.workAcceptance!.beginClose(assignment.item);
+    const pendingIds = this.archivedQueueBoundary?.pendingIds(record.id);
     const archivedRecord = buildArchivedAgentRecord(record, {
       ...options,
       ...(pendingIds?.length ? { archivedQueueIds: pendingIds } : {}),

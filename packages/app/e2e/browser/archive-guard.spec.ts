@@ -95,7 +95,12 @@ for (const viewport of [
             await expect(
               page.getByTestId(`workspace-tab-menu-agent_${chat.id}-trigger`),
             ).toBeVisible();
-          else await expectWorkspaceTabVisible(page, chat.id);
+          else {
+            await expectWorkspaceTabVisible(page, chat.id);
+            await expect(
+              page.getByTestId(`workspace-tab-agent_${chat.id}`).filter({ visible: true }).first(),
+            ).toHaveAttribute("aria-selected", "true");
+          }
           expect(await fetchAgentArchivedAt(client, chat.id)).toBeNull();
         }
         if (viewport.width === 375) {
@@ -104,6 +109,7 @@ for (const viewport of [
           await page.getByTestId(`workspace-tab-menu-agent_${done.id}-trigger`).click();
           await page.getByTestId(`workspace-tab-menu-agent_${done.id}-archive-agent`).click();
         } else {
+          await openWorkspaceWithAgents(page, [worker]);
           await page.keyboard.press("Alt+Shift+w");
           await expectWorkspaceTabHidden(page, worker.id);
           await expect(page.getByTestId("agent-archived-toast-undo")).toBeHidden();

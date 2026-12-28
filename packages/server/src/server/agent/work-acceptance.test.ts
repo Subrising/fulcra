@@ -774,3 +774,31 @@ test("an owner cancel or raise is recorded in the same write as the change, and 
   await other.cancel("FU-1", LEAD, "Superseded");
   expect(other.overrideLog()).toEqual([]);
 });
+
+test("archive repair checks for messages arriving during final ledger read", async () => {
+  const { manager, storage, spawn, dir } = await fixture();
+  const worker = await spawn();
+  await storage.applySnapshot(worker);
+  vi.stubEnv("FULCRA_LEDGER_DIR", dir);
+  const ledger = await import("../ledger-items.js");
+  const read = ledger.readOpenLedgerRows;
+  const spy = vi.spyOn(ledger, "readOpenLedgerRows");
+  let messages = 0;
+  manager.setArchivedQueueBoundary({
+    pendingIds: () => (messages ? ["new"] : []),
+    clearArchived: async () => ({ cleared: true }),
+  });
+  spy.mockImplementation(async (...args) => {
+    if (spy.mock.calls.length === 2) messages++;
+    return read(...args);
+  });
+  try {
+    await expect(manager.archiveIdleWorker(worker.id, null, async () => true)).rejects.toThrow(
+      /state changed/,
+    );
+    expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+  } finally {
+    spy.mockRestore();
+    vi.unstubAllEnvs();
+  }
+});

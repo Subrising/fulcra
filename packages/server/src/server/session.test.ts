@@ -8955,3 +8955,29 @@ test.each(["cli", "browser", "mobile", "mcp", "hub"] as const)(
     }
   },
 );
+
+test("archive transfer proof ignores a real lead id supplied by a WebSocket client", async () => {
+  const messages: unknown[] = [];
+  const archiveAgentForClient = vi.fn(async () => ({ archivedAt: new Date().toISOString() }));
+  const session = createSessionForTest({ messages, agentManager: { archiveAgentForClient } });
+  try {
+    await session.handleMessage({
+      type: "archive_agent_request",
+      requestId: "forged",
+      agentId: "worker",
+      actorAgentId: "real-lead",
+      transferLedgerOwnership: true,
+    });
+    expect(archiveAgentForClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({
+          error: expect.stringContaining("Archive transfer requires this worker's current lead."),
+        }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
+  }
+});

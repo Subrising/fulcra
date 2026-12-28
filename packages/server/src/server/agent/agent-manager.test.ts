@@ -21977,7 +21977,11 @@ test("archive guard transfers only for current lead and guards delete, restore a
     const file = join(root, "demo", "OPEN-ITEMS.md");
     writeFileSync(file, `| FU-1 | test | BUILD | ${worker.id.slice(0, 8)} | OPEN | - | - |\n`);
     const force = (actorAgentId: string) =>
-      manager.archiveAgentForClient(worker.id, { actorAgentId, transferLedgerOwnership: true });
+      manager.archiveAgentForClient(worker.id, {
+        actorAgentId,
+        workActor: { kind: "agent", id: actorAgentId },
+        transferLedgerOwnership: true,
+      });
     await expect(force("stranger")).rejects.toThrow("current lead");
     await force(lead.id);
     expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
@@ -22112,6 +22116,60 @@ test("repair guard sees a row assigned while cancelling and leaves the session u
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     await manager.flush();
+    removeTempDirSync(cwd);
+  }
+});
+
+test("archive repair shares client cascade failures only for matching options", async () => {
+  const cwd = createTempDirSync("archive-share-");
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+  try {
+    const spawnChat = (labels: Record<string, string>) =>
+      manager.createAgent({ provider: "codex", cwd }, undefined, {
+        workspaceId: undefined,
+        labels,
+      });
+    const lead = await spawnChat({ "fulcra.role": "lead" });
+    const worker = await spawnChat({ "fulcra.reports-to": lead.id });
+    mkdirSync(join(cwd, "demo"));
+    const file = join(cwd, "demo", "OPEN-ITEMS.md");
+    writeFileSync(file, `| FU-1 | task | BUILD | ${worker.id} | OPEN | - | - |\n`);
+    const ordinary = manager.archiveAgentForClient(worker.id, { actorAgentId: lead.id });
+    const transfer = manager.archiveAgentForClient(worker.id, {
+      actorAgentId: lead.id,
+      workActor: { kind: "agent", id: lead.id },
+      transferLedgerOwnership: true,
+    });
+    await expect(ordinary).rejects.toThrow("FU-1");
+    await transfer;
+    expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
+    writeFileSync(file, "");
+    const denied = manager.archiveAgentForClient(lead.id);
+    const allowed = manager.archiveAgentForClient(lead.id, { confirmed: true });
+    await expect(denied).rejects.toThrow("lead or owner");
+    await allowed;
+    const parent = await spawnChat({});
+    const child = await spawnChat({ [PARENT_AGENT_ID_LABEL]: parent.id });
+    const save = storage.upsert.bind(storage);
+    const failure = new Error("child archive failed");
+    vi.spyOn(storage, "upsert").mockImplementation(async (record) => {
+      if (record.id === child.id && record.archivedAt) throw failure;
+      await save(record);
+    });
+    const results = await Promise.allSettled([
+      manager.archiveAgentForClient(parent.id),
+      manager.archiveAgentForClient(parent.id),
+    ]);
+    expect(results).toEqual([1, 2].map(() => ({ status: "rejected", reason: failure })));
+  } finally {
+    vi.unstubAllEnvs();
+    await storage.flush();
     removeTempDirSync(cwd);
   }
 });
