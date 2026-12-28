@@ -662,7 +662,7 @@ export class AgentStorage {
     const previousPath = this.pathById.get(agentId);
 
     if (record.finishNotice) await writeJsonQueueFile(nextPath, record);
-    else await writeJsonFileAtomic(nextPath, record);
+    else await writeJsonFileAtomic(nextPath, record, undefined, { flush: true });
     this.addIndexedPath(agentId, nextPath);
 
     if (previousPath && previousPath !== nextPath) {
