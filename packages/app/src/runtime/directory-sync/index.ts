@@ -459,9 +459,11 @@ export class DirectorySync {
       const cached = await checkpoints.readDirectory(this.serverId);
       if (this.cacheAccepted) return;
       if (!useSessionStore.getState().sessions[this.serverId]) return;
-      this.agents.commitCached(cached.agents);
+      if (!this.cursors.agents) this.agents.commitCached(cached.agents);
       this.workspaces.commitCached(cached);
-      if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
+      if (this.revision === revision) {
+        this.cursors = { ...cached.checkpoint, agents: this.cursors.agents };
+      }
       this.cacheAccepted = true;
     })();
     return this.cacheLoad;

@@ -934,10 +934,100 @@ describe("DirectorySync session readiness", () => {
     });
     await refresh;
 
+    expect(client.lastAgentOptions).toHaveProperty("sync", {});
+    expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(true);
+    directory.dispose();
+  });
+
+  it("restores an open question after restart before resuming agent changes", async () => {
+    const serverId = "cached-agent-changes";
+    serverIds.add(serverId);
+    const client = new FakeDirectoryClient();
+    const cachedAgent = createAgent(serverId, "cached-agent");
+    const releaseNetwork = client.holdAgentFetch();
+    const directory = new DirectorySync(
+      serverId,
+      {
+        onAgentStoppedRunning: () => undefined,
+        markAgentLoading: () => undefined,
+        markAgentReady: () => undefined,
+        markAgentError: () => undefined,
+      },
+      {
+        readAgent: async () => undefined,
+        readWorkspace: async () => undefined,
+        readDirectory: async () => ({
+          agents: new Map([[cachedAgent.id, cachedAgent]]),
+          workspaces: new Map(),
+          projects: new Map(),
+          checkpoint: { agents: { generation: "g", afterSeq: 7 } },
+        }),
+        commitDirectoryMutations: () => undefined,
+      },
+    );
+    directory.connectionChanged({
+      client: client as unknown as DaemonClient,
+      status: "online",
+      source: { clientGeneration: 1, connectionEpoch: 1 },
+    });
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, client as unknown as DaemonClient, 1);
+    store.updateSessionServerInfo(serverId, {
+      serverId,
+      hostname: null,
+      version: "test",
+      features: { workspaceMultiplicity: true, directorySync: true },
+    });
+
+    const question = {
+      id: "question",
+      provider: "codex" as const,
+      name: "shell",
+      kind: "tool" as const,
+      input: {},
+    };
+    const refresh = directory.refreshAgents({ subscribe: {} });
+    await expect.poll(() => client.fetchAgentsCalls).toBe(1);
+    // The host still has the question at sequence 7. Nothing changed while offline.
+    const resumed = expect
+      .objectContaining({
+        sync: { generation: "g", afterSeq: 7 },
+      })
+      .asymmetricMatch(client.lastAgentOptions);
+    releaseNetwork({
+      requestId: "agents",
+      entries: resumed
+        ? []
+        : [
+            {
+              agent: { ...projectAgentSnapshot(cachedAgent), pendingPermissions: [question] },
+              project: deriveProjectPlacementFromCwd(cachedAgent.cwd),
+            },
+          ],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq: 7, mode: resumed ? "changes" : "snapshot", removals: [] },
+    });
+    await refresh;
+
+    const pending = () =>
+      useSessionStore.getState().sessions[serverId]?.agents.get(cachedAgent.id)?.pendingPermissions;
+    expect(pending()).toEqual([question]);
+
+    const releaseChanges = client.holdAgentFetch();
+    const nextRefresh = directory.refreshAgents();
+    await expect.poll(() => client.fetchAgentsCalls).toBe(2);
+    releaseChanges({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "g", headSeq: 7, mode: "changes", removals: [] },
+    });
+    await nextRefresh;
+
     expect(client.lastAgentOptions).toMatchObject({
       sync: { generation: "g", afterSeq: 7 },
     });
-    expect(useSessionStore.getState().sessions[serverId]?.agents.has(cachedAgent.id)).toBe(true);
+    expect(pending()).toEqual([question]);
     directory.dispose();
   });
 
@@ -1220,6 +1310,13 @@ describe("DirectorySync session readiness", () => {
       features: { directorySync: true, workspaceMultiplicity: true },
     });
 
+    const releaseSnapshot = client.holdAgentFetch();
+    releaseSnapshot({
+      requestId: "agents",
+      entries: [],
+      pageInfo: { hasMore: false, nextCursor: null, prevCursor: null },
+      sync: { generation: "generation", headSeq: 13, mode: "snapshot", removals: [] },
+    });
     await directory.refreshAgents({
       subscribe: {},
       page: { limit: 200 },
@@ -1230,7 +1327,13 @@ describe("DirectorySync session readiness", () => {
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
       page: { limit: 200 },
-      sync: { generation: "generation", afterSeq: 12 },
+      sync: {},
+    });
+
+    await directory.refreshAgents({ subscribe: {}, page: { limit: 200 } });
+    expect(client.lastAgentOptions).toHaveProperty("sync", {
+      generation: "generation",
+      afterSeq: 13,
     });
     directory.dispose();
   });
