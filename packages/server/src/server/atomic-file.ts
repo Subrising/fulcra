@@ -21,6 +21,7 @@ export async function writeFileAtomic(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
   operations: AtomicFileRuntime = runtime,
+  options?: { flush?: boolean },
 ): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = path.join(
@@ -28,7 +29,7 @@ export async function writeFileAtomic(
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
   );
   try {
-    await fs.writeFile(tempPath, data, { encoding: "utf8", flush: true });
+    await fs.writeFile(tempPath, data, { encoding: "utf8", flush: options?.flush ?? false });
     await replaceFile(tempPath, filePath, operations);
   } catch (error) {
     await fs.rm(tempPath, { force: true });
@@ -71,8 +72,9 @@ export async function writeJsonFileAtomic(
   filePath: string,
   value: unknown,
   operations: AtomicFileRuntime = runtime,
+  options?: { flush?: boolean },
 ): Promise<void> {
-  await writeFileAtomic(filePath, JSON.stringify(value, null, 2), operations);
+  await writeFileAtomic(filePath, JSON.stringify(value, null, 2), operations, options);
 }
 
 /** Ordinary queue data uses file sync on Windows. This does not create native operation authority. */

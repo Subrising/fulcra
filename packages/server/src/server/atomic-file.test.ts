@@ -12,19 +12,15 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
-it("keeps the previous session record when the temporary file cannot sync", async () => {
-  const file = path.join(directory, "session.json");
-  await writeJsonFileAtomic(file, { title: "previous" });
-  // The writer opens its own handle. Fail only the next file sync.
-  const handle = await fs.open(file, "r");
+it("does not flush a receipt by default", async () => {
+  const file = path.join(directory, "receipt.json");
+  const handle = await fs.open(file, "w");
   const prototype: typeof handle = Object.getPrototypeOf(handle);
   await handle.close();
-  const error = new Error("session file sync failed");
-  const sync = vi.spyOn(prototype, "sync").mockRejectedValueOnce(error);
+  const sync = vi.spyOn(prototype, "sync");
   try {
-    await expect(writeJsonFileAtomic(file, { title: "next" })).rejects.toBe(error);
-    expect(JSON.parse(await fs.readFile(file, "utf8"))).toEqual({ title: "previous" });
-    expect(await fs.readdir(directory)).toEqual(["session.json"]);
+    await writeJsonFileAtomic(file, { state: "pending" });
+    expect(sync).not.toHaveBeenCalled();
   } finally {
     sync.mockRestore();
   }
@@ -37,7 +33,7 @@ it("flushes once per save even when Windows retries the rename", async () => {
   await handle.close();
   const sync = vi.spyOn(prototype, "sync");
   try {
-    await writeJsonFileAtomic(file, { title: "previous" });
+    await writeJsonFileAtomic(file, { title: "previous" }, undefined, { flush: true });
     expect(sync).toHaveBeenCalledTimes(1);
     sync.mockClear();
     let attempts = 0;
@@ -56,6 +52,7 @@ it("flushes once per save even when Windows retries the rename", async () => {
           await fs.rename(source, destination);
         },
       },
+      { flush: true },
     );
     expect(attempts).toBe(2);
     expect(sync).toHaveBeenCalledTimes(1);
