@@ -14,6 +14,7 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
+import { AgentStoreProjection } from "./internal/agent-store";
 import { AgentDirectoryReplica } from "./agent-replica";
 import {
   WorkspaceDirectoryReplica,
@@ -154,6 +155,7 @@ export class DirectorySync {
   private readonly abortSessionWaits = new Set<() => void>();
   private cacheLoad: Promise<void> | null = null;
   private cacheAccepted = false;
+  private savedAgents?: DirectoryCursor;
   private revision = 0;
   private workspaceRevision = 0;
   private readonly routeDemandIds = new Set<string>();
@@ -462,6 +464,7 @@ export class DirectorySync {
       this.agents.commitCached(cached.agents);
       this.workspaces.commitCached(cached);
       if (this.revision === revision) this.cursors = cached.checkpoint ?? {};
+      if (this.revision === revision) this.savedAgents = this.cursors.agents;
       this.cacheAccepted = true;
     })();
     return this.cacheLoad;
@@ -527,6 +530,7 @@ export class DirectorySync {
     this.callbacks.markAgentLoading();
     try {
       await this.waitForSession(client, source);
+      const saved = this.savedAgents && this.savedAgents === this.cursors.agents;
       await this.fetchAgents(client, source, transaction, input);
       if (!this.isCurrent(client, source) || !this.hasMatchingSession(client, source)) {
         throw new DirectoryRefreshSupersededError("agent completion no longer current");
@@ -540,6 +544,11 @@ export class DirectorySync {
       this.persistAgentCursors(completion.snapshot, completion.deltas);
       this.persistCheckpoint();
       this.callbacks.markAgentReady();
+      if (saved && completion.snapshot.syncMode) {
+        this.savedAgents = undefined;
+        if (completion.snapshot.syncMode === "changes")
+          void this.restorePermissions(client, source).catch(() => undefined);
+      }
       return { agents, subscriptionId: completion.snapshot.subscriptionId };
     } catch (error) {
       const deltas = this.agentTransactions.fail(transaction);
@@ -709,6 +718,36 @@ export class DirectorySync {
 
   markWorkspacesHydrated(hydrated: boolean): void {
     useSessionStore.getState().setHasHydratedWorkspaces(this.serverId, hydrated);
+  }
+
+  private async restorePermissions(client: DaemonClient, source: DirectorySourceToken) {
+    const store = new AgentStoreProjection(this.serverId);
+    const before = store.snapshot();
+    const entries: FetchAgentsEntry["agent"][] = [];
+    const includeBackground = client.supportsBackgroundWorkspaces() || undefined;
+    const options = { scope: "active" as const, includeBackground, sort: AGENT_SORT };
+    let cursor: string | undefined;
+    do {
+      const page = { limit: PAGE_LIMIT, cursor };
+      const result = await client.fetchAgents({ ...options, page });
+      if (!this.isCurrent(client, source) || !this.hasMatchingSession(client, source)) return;
+      entries.push(...result.entries.map((row) => row.agent));
+      const next = resolveAgentNextPage(result.pageInfo);
+      if (next.hasMore && !next.nextCursor) return;
+      cursor = next.hasMore ? (next.nextCursor ?? undefined) : undefined;
+    } while (cursor);
+
+    for (const { id, updatedAt, pendingPermissions } of entries) {
+      const agent = before.get(id);
+      if (!agent || agent !== store.snapshot().get(id) || agent.pendingPermissions.length) continue;
+      if (!pendingPermissions?.length || +agent.updatedAt !== Date.parse(updatedAt)) continue;
+      const session = useSessionStore.getState();
+      const pending = session.sessions[this.serverId].pendingPermissions;
+      if ([...pending.values()].some((item) => item.agentId === id)) continue;
+      const restored = { ...agent, pendingPermissions };
+      session.setAgents(this.serverId, new Map(store.snapshot()).set(id, restored));
+      store.replacePendingPermissions(restored);
+    }
   }
 
   private async fetchAgents(
