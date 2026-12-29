@@ -8,6 +8,8 @@ import {
   type PluginSidebarViewProps,
 } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
+import { useWorkDraft, useDraftRefs } from "./client/work-drafts.js";
+import { WorkRow } from "./client/work-row.js";
 import { compareLeads, leadTitle } from "./shared/order.js";
 
 const roles = new Set(["lead", "owner", "planning", "orchestration", "prime"]);
@@ -20,6 +22,7 @@ export function isLead(labels: Readonly<Record<string, string>>) {
 type Layout = PluginSidebarViewProps & { detailed?: boolean };
 
 function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
+  const draft = useWorkDraft(reference.key);
   const agent = useAgent(reference);
   const active = view.active.agent?.key === reference.key;
   const colors = view.theme.colors;
@@ -30,6 +33,8 @@ function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
     () =>
       ({
         row: {
+          flex: 1,
+          minWidth: 0,
           minHeight: 48,
           paddingVertical: 6,
           paddingHorizontal: 12,
@@ -42,23 +47,29 @@ function Lead({ reference, view }: { reference: AgentRef; view: Layout }) {
       }) as const,
     [active, colors],
   );
-  if (!agent) return null;
-  const title = leadTitle(agent);
+  const title = agent ? leadTitle(agent) : draft?.title;
+  if (!title) return null;
   return (
-    <Pressable
+    <WorkRow
+      target={agent?.ref ?? reference}
+      draft={draft}
+      disabled={!agent}
+      view={view}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={state}
       onPress={open}
       style={styles.row}
     >
-      <Text style={styles.title}>{title}</Text>
-      {view.detailed ? (
+      <Text numberOfLines={1} style={styles.title}>
+        {title}
+      </Text>
+      {view.detailed && agent ? (
         <Text style={styles.status}>
           {agent.requiresAttention ? "Needs attention" : agent.status}
         </Text>
       ) : null}
-    </Pressable>
+    </WorkRow>
   );
 }
 
@@ -72,10 +83,11 @@ const headerStyle = {
 } as const;
 
 export function Leads(view: Layout) {
-  const refs = useAgents({
+  const live = useAgents({
     where: (agent) => !agent.background && isLead(agent.labels),
     orderBy: compareLeads,
   });
+  const refs = useDraftRefs(live);
   const [open, setOpen] = useState(true);
   const toggle = useCallback(() => setOpen((value) => !value), []);
   const state = useMemo(() => ({ expanded: open }), [open]);
