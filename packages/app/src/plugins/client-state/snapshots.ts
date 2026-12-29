@@ -91,6 +91,7 @@ export function createPluginAgentSnapshot(agent: Agent, workspaceId: string): Pl
     workspaceId,
     provider: agent.provider,
     status: agent.status,
+    pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
     backgroundWork: Object.freeze({ count: countedBackgroundWork(agent.backgroundWork) }),
     background: agent.background ?? false,
     createdAt: agent.createdAt.toISOString(),

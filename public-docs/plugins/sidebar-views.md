@@ -123,7 +123,7 @@ It is null when the host records no parent, as for root workspaces. The parent m
 return null for it. Nest dispatched workspaces with
 `useWorkspaces({ where: (item) => item.parentWorkspace?.key === reference.key })`. Use
 `indicator` and the localized `indicatorLabel` to display the status Paseo shows. `status` remains the raw daemon
-status. Agent snapshots include their workspace and parent refs, `background`, and
+status. Agent snapshots include their workspace and parent refs, `background`, `pendingPermissionCount`, and
 `backgroundWork.count`. Project snapshots provide
 `displayName`, `rootPath`, `kind` and `iconRevision`.
 
