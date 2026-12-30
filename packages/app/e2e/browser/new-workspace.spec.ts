@@ -50,7 +50,8 @@ import {
   createLocalGithubPrFixture,
   cloneGithubRepoDefaultBranchOnly,
   createTempGithubRepo,
-  hasGithubAuth,
+  hasGithubDeleteScope,
+  deleteScopeReason,
   type LocalGhPrFixture,
 } from "../support/helpers/github-fixtures";
 import { getServerId } from "../support/helpers/server-id";
@@ -1019,7 +1020,7 @@ test.describe("New workspace flow", () => {
   });
 
   test("selected GitHub PR shows PR context in the trigger and composer", async ({ page }) => {
-    test.skip(!hasGithubAuth(), "Requires GitHub authentication (gh auth login)");
+    test.skip(!hasGithubDeleteScope(), deleteScopeReason);
 
     const ghRepo = await createTempGithubRepo({
       category: "new-workspace-pr-ref",
@@ -1160,16 +1161,17 @@ test.describe("New workspace flow", () => {
   test("selected GitHub PR creates the worktree from the PR head even when the head branch is not fetched", async ({
     page,
   }) => {
-    test.skip(!hasGithubAuth(), "Requires GitHub authentication (gh auth login)");
+    test.skip(!hasGithubDeleteScope(), deleteScopeReason);
 
     const ghRepo = await createTempGithubRepo({
       category: "new-workspace-pr-worktree",
       prs: [{ title: "Checkout PR worktree", state: "open" }],
     });
     const pr = ghRepo.prs[0]!;
-    const mainCheckout = await cloneGithubRepoDefaultBranchOnly(ghRepo);
+    let mainCheckout: Awaited<ReturnType<typeof cloneGithubRepoDefaultBranchOnly>> | undefined;
 
     try {
+      mainCheckout = await cloneGithubRepoDefaultBranchOnly(ghRepo);
       const openedProject = await openProjectViaDaemon(client, mainCheckout.path);
       localWorkspaceIds.add(openedProject.workspaceId);
 
@@ -1198,8 +1200,11 @@ test.describe("New workspace flow", () => {
       expect(branchInfo.currentBranch).toBe(pr.branch);
       expect(existsSync(path.join(worktree.workspaceDirectory, "pr-1.txt"))).toBe(true);
     } finally {
-      await mainCheckout.cleanup();
-      await ghRepo.cleanup();
+      try {
+        await mainCheckout?.cleanup();
+      } finally {
+        await ghRepo.cleanup();
+      }
     }
   });
 });

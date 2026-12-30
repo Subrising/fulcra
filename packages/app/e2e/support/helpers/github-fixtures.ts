@@ -1,15 +1,19 @@
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect } from "@playwright/test";
 
-export function hasGithubAuth(): boolean {
-  try {
-    execSync("gh auth status", { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
+export const deleteScopeReason =
+  "Cannot confirm the delete_repo scope for the active GitHub token.";
+
+export function hasGithubDeleteScope(): boolean {
+  const result = spawnSync("gh", ["api", "--hostname", "github.com", "-i", "user"], {
+    encoding: "utf8",
+  });
+  if (result.status !== 0 || result.error) return false;
+  const [headers] = result.stdout.split(/\r?\n\r?\n/, 1);
+  const scopes = /^x-oauth-scopes:[ \t]*([^\r\n]*)/im.exec(headers)?.[1];
+  return scopes?.split(",").some((scope) => scope.trim() === "delete_repo") ?? false;
 }
 
 export interface CheckSpec {
@@ -115,6 +119,8 @@ function seedPr(args: {
     for (const check of spec.checks) {
       gh([
         "api",
+        "--hostname",
+        "github.com",
         `repos/${fullName}/statuses/${sha}`,
         "--method",
         "POST",
@@ -172,35 +178,53 @@ export async function createTempGithubRepo(options: {
   prs?: PrSpec[];
   issues?: IssueSpec[];
 }): Promise<GhRepoFixture> {
+  if (!hasGithubDeleteScope()) throw new Error(deleteScopeReason);
   const { category, prs = [], issues = [] } = options;
   const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const repoName = `${TEMP_GITHUB_REPO_PREFIX}${category}-${uniqueSuffix}`;
   const defaultBranch = "main";
 
-  const owner = gh(["api", "user", "--jq", ".login"]);
+  const owner = gh(["api", "--hostname", "github.com", "user", "--jq", ".login"]);
   const fullName = `${owner}/${repoName}`;
 
   // Bootstrap local git repo
   const basePath = await mkdtemp(path.join("/tmp", `${repoName}-base-`));
   const localPaths: string[] = [];
+  let creation: "none" | "uncertain" | "confirmed" = "none";
   async function cleanup(): Promise<void> {
     const results = await Promise.allSettled(
       [basePath, ...localPaths].map((folder) => rm(folder, { recursive: true, force: true })),
+    );
+    const errors = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
     );
     try {
       const tempRepo = new RegExp(`^\\w[\\w-]*/${TEMP_GITHUB_REPO_PREFIX}[\\w.-]+$`);
       if (!tempRepo.test(fullName)) {
         throw new Error(`${fullName} is not a temporary test repository`);
       }
-      gh(["repo", "delete", fullName, "--yes"]);
+      if (creation !== "none") {
+        const result = spawnSync("gh", ["repo", "delete", `github.com/${fullName}`, "--yes"], {
+          encoding: "utf8",
+        });
+        if (result.status !== 0) {
+          throw new Error(
+            result.error?.message ||
+              result.stderr?.trim() ||
+              result.stdout?.trim() ||
+              String(result.signal ?? result.status),
+          );
+        }
+      }
     } catch (error) {
-      expect.soft(false, `Failed to delete ${fullName}: ${String(error)}`).toBe(true);
-    }
-    for (const result of results) {
-      if (result.status === "rejected") {
-        expect.soft(false, String(result.reason)).toBe(true);
+      if (
+        creation !== "uncertain" ||
+        !/\bHTTP(?:\/[\d.]+)? 404\b|\b404 not found\b/i.test(String(error))
+      ) {
+        errors.push(new Error(`Failed to delete ${fullName}: ${error}`));
       }
     }
+    if (errors.length) throw new AggregateError(errors, errors.join("\n"));
   }
 
   try {
@@ -213,13 +237,26 @@ export async function createTempGithubRepo(options: {
     git(["commit", "-m", "Initial commit"], basePath);
 
     // Create GitHub repo and push initial commit
-    gh(["repo", "create", repoName, "--private", `--source=${basePath}`, "--push"]);
+    creation = "uncertain";
+    gh([
+      "api",
+      "--hostname",
+      "github.com",
+      "-X",
+      "POST",
+      "user/repos",
+      "-f",
+      `name=${repoName}`,
+      "-F",
+      "private=true",
+    ]);
 
-    const token = gh(["auth", "token"]);
+    creation = "confirmed";
+    const token = gh(["auth", "token", "--hostname", "github.com"]);
     const authedUrl = `https://x-access-token:${token}@github.com/${fullName}.git`;
 
-    // Switch remote to authed URL for subsequent pushes
-    git(["remote", "set-url", "origin", authedUrl], basePath);
+    git(["remote", "add", "origin", authedUrl], basePath);
+    git(["push", "-u", "origin", defaultBranch], basePath);
 
     // Create a branch + commit for each PR spec
     const branches: string[] = [];
@@ -268,18 +305,34 @@ export async function createTempGithubRepo(options: {
       defaultBranch,
       prs: prFixtures,
       issues: issueFixtures,
-      cleanup,
+      async cleanup() {
+        try {
+          await cleanup();
+        } catch (error) {
+          expect.soft(String(error), "GitHub fixture cleanup failed").toBe("");
+        }
+      },
     };
   } catch (error) {
-    await cleanup();
-    throw error;
+    if (creation === "uncertain" && /\bHTTP(?:\/[\d.]+)? 4\d\d\b/i.test(String(error))) {
+      creation = "none";
+    }
+    let failure = error;
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      failure = new AggregateError([error, cleanupError], `${error}\n${cleanupError}`, {
+        cause: error,
+      });
+    }
+    throw failure;
   }
 }
 
 export async function cloneGithubRepoDefaultBranchOnly(
   repo: Pick<GhRepoFixture, "fullName" | "name" | "defaultBranch">,
 ): Promise<GhDefaultBranchClone> {
-  const token = gh(["auth", "token"]);
+  const token = gh(["auth", "token", "--hostname", "github.com"]);
   const authedUrl = `https://x-access-token:${token}@github.com/${repo.fullName}.git`;
   const clonePath = await mkdtemp(path.join("/tmp", `${repo.name}-${repo.defaultBranch}-only-`));
 

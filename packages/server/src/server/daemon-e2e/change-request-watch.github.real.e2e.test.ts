@@ -2,13 +2,14 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { expect, test } from "vitest";
+import { expect, test as baseTest } from "vitest";
 import type { AgentPromptInput } from "../agent/agent-sdk-types.js";
 import type { PaseoToolCatalog } from "../agent/tools/types.js";
 import { parseAgentMessages } from "../agent/agent-messages/index.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createDaemonTestContext } from "../test-utils/index.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
+import { skipTempGithubRepo } from "../test-utils/temp-github-repo.js";
 import { githubWatchFixture } from "./test-utils/github-watch-fixture.js";
 
 const subscribe = "subscribe_change_request";
@@ -32,6 +33,8 @@ function promptText(prompt: AgentPromptInput) {
 function description({ html_url, number }: { html_url: string; number: number }) {
   return `${new URL(html_url).pathname.split("/").slice(1, 3).join("/")} #${number}`;
 }
+
+const test = baseTest.skipIf(skipTempGithubRepo());
 
 test("GitHub PR watches batch with child messages and survive restart", async ({
   onTestFinished,
@@ -82,7 +85,6 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
     });
 
   let context: Awaited<ReturnType<typeof startDaemon>> | undefined;
-  let github: Awaited<ReturnType<typeof githubWatchFixture>> | undefined;
   const connections = new Set<Client>();
 
   const updates = (cwd: string) =>
@@ -131,7 +133,6 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
     const cleanup = await Promise.allSettled([
       ...Array.from(connections, (mcp) => mcp.close()),
       context?.cleanup(),
-      github?.close(),
     ]);
     await rm(root, { recursive: true, force: true });
     for (const result of cleanup) {
@@ -153,8 +154,8 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
   const { tools } = await mcp.listTools();
   expect(tools.map(({ name }) => name)).toEqual(expect.arrayContaining([subscribe, unsubscribe]));
 
-  github = await githubWatchFixture(root);
-  const fixture = github;
+  const fixture = await githubWatchFixture(root);
+  onTestFinished(fixture.close);
   const { primary: original, quiet } = await fixture.createPullRequests(12);
   const primary = await fixture.updateCheck(original, "green");
   console.info(`Tracking ${quiet.length + 1} private GitHub PRs`);
@@ -164,7 +165,9 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
     .poll(async () => (await fixture.checkRun(primary))?.conclusion, waitForGitHub)
     .toBe("success");
 
-  const workspace = await client.createWorkspace({ source: { kind: "directory", path: idleDir } });
+  const workspace = await client.createWorkspace({
+    source: { kind: "directory", path: idleDir },
+  });
   expect(workspace.workspace).toMatchObject({ workspaceDirectory: idleDir });
   await client.fetchWorkspaces({ subscribe: {} });
   expect((await client.checkoutPrStatus(idleDir)).status).toMatchObject({

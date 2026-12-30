@@ -3,7 +3,11 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { createTempGithubRepoName } from "../../test-utils/temp-github-repo.js";
+import {
+  prepareGithubRepo,
+  failedGithubCreation,
+  deleteTempGithubRepo,
+} from "../../test-utils/temp-github-repo.js";
 
 const execute = promisify(execFile);
 const RETRY_BUDGET_MS = 5 * 60_000;
@@ -67,12 +71,16 @@ export async function githubWatchFixture(root: string) {
         const response = parseHttpResponse(error.stdout);
         if (!response) throw error;
         error.stdout = response.body;
+        if (endpoint === "user/repos") error.message += ` (HTTP ${response.status})`;
         const retryMs = rateLimitDelay(response, attempt, Date.now());
         if (retryMs === undefined) throw error;
         if (attempt >= MAX_RATE_LIMIT_RETRIES || retryMs > remainingRetryMs) {
-          throw new Error(`GitHub fixture rate-limit retry budget exhausted for ${endpoint}.`, {
-            cause: error,
-          });
+          throw new Error(
+            `GitHub fixture rate-limit retry budget exhausted for ${endpoint} (HTTP ${response.status}).`,
+            {
+              cause: error,
+            },
+          );
         }
         remainingRetryMs -= retryMs;
         console.info(
@@ -87,22 +95,25 @@ export async function githubWatchFixture(root: string) {
     }
   }
 
-  const repoName = createTempGithubRepoName("change-request-watch");
-  const repository = await api<{ full_name: string }>(
-    "user/repos",
-    "-X",
-    "POST",
-    "-f",
-    `name=${repoName}`,
-    "-F",
-    "private=true",
-    "-F",
-    "auto_init=true",
-  );
-  const { full_name: slug } = repository;
+  const { repoName, repoFullName: slug } = prepareGithubRepo("change-request-watch");
+  try {
+    await api(
+      "user/repos",
+      "-X",
+      "POST",
+      "-f",
+      `name=${repoName}`,
+      "-F",
+      "private=true",
+      "-F",
+      "auto_init=true",
+    );
+  } catch (error) {
+    failedGithubCreation(slug, error);
+  }
   const repo = `repos/${slug}`;
   console.info(`GitHub watch fixture: ${slug}`);
-  const close = () => gh("repo", "delete", `github.com/${slug}`, "--yes");
+  const close = () => deleteTempGithubRepo(slug);
 
   try {
     const details = await api<{ default_branch: string }>(repo);
@@ -279,7 +290,14 @@ export async function githubWatchFixture(root: string) {
       limits,
     };
   } catch (error) {
-    await close();
-    throw error;
+    let failure = error;
+    try {
+      close();
+    } catch (cleanupError) {
+      failure = new AggregateError([error, cleanupError], `${error}\n${cleanupError}`, {
+        cause: error,
+      });
+    }
+    throw failure;
   }
 }

@@ -5,12 +5,12 @@ import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 
 import { createWorktree } from "../../utils/worktree.js";
+import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import {
-  createDaemonTestContext,
-  createTempGithubRepoName,
-  type DaemonTestContext,
-} from "../test-utils/index.js";
-import { deleteTempGithubRepo } from "../test-utils/temp-github-repo.js";
+  createPrivateGithubRepo,
+  deleteTempGithubRepo,
+  skipTempGithubRepo,
+} from "../test-utils/temp-github-repo.js";
 
 const cleanupContexts = new Set<DaemonTestContext>();
 const cleanupPaths = new Set<string>();
@@ -19,17 +19,6 @@ const cleanupRepos = new Set<string>();
 function run(cwd: string, command: string, args: string[]): string {
   return execFileSync(command, args, { cwd, stdio: "pipe" }).toString().trim();
 }
-
-function hasGitHubTestAccess(): boolean {
-  try {
-    const auth = run(process.cwd(), "gh", ["auth", "status", "-h", "github.com"]);
-    return auth.length >= 0;
-  } catch {
-    return false;
-  }
-}
-
-const githubTest = hasGitHubTestAccess() ? test : test.skip;
 
 async function activeWorkspaceIds(context: DaemonTestContext): Promise<string[]> {
   return (await context.client.fetchWorkspaces()).entries.map((workspace) => workspace.id);
@@ -74,7 +63,7 @@ afterEach(async () => {
   }
 });
 
-githubTest(
+test.skipIf(skipTempGithubRepo())(
   "shows but does not archive an already-merged PR checked out in another workspace",
   async () => {
     const repository = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-github-merge-")));
@@ -86,19 +75,7 @@ githubTest(
     run(repository, "git", ["add", "README.md"]);
     run(repository, "git", ["-c", "commit.gpgsign=false", "commit", "-m", "initial"]);
 
-    const owner = run(repository, "gh", ["api", "user", "--jq", ".login"]);
-    const repoName = createTempGithubRepoName("unrelated-merge");
-    const repoFullName = `${owner}/${repoName}`;
-    run(repository, "gh", [
-      "api",
-      "-X",
-      "POST",
-      "user/repos",
-      "-f",
-      `name=${repoName}`,
-      "-f",
-      "private=true",
-    ]);
+    const { repoFullName } = createPrivateGithubRepo("unrelated-merge");
     cleanupRepos.add(repoFullName);
     const token = encodeURIComponent(run(repository, "gh", ["auth", "token"]));
     run(repository, "git", [
