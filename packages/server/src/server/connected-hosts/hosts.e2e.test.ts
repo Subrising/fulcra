@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { z } from "zod";
 import pino from "pino";
+import * as agentMessages from "../agent/agent-messages/index.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -2728,7 +2729,18 @@ test.each(["normal", "timeout"] as const)(
   "durable remote subscription recovers after physical link drop once initial turn has settled (%s)",
   { timeout: 30000 },
   async (read) => {
-    const b = await daemon({ agentClients: createTestAgentClients() });
+    // The destination daemon owns the delivery queue but does not expose it.
+    const createDelivery = vi.spyOn(agentMessages, "createAgentMessageDelivery");
+    let b: TestPaseoDaemon;
+    let delivery: agentMessages.AgentMessageDelivery;
+    try {
+      b = await daemon({ agentClients: createTestAgentClients() });
+      const [created] = createDelivery.mock.results;
+      if (created?.type !== "return") throw new Error("Missing destination delivery queue");
+      delivery = created.value;
+    } finally {
+      createDelivery.mockRestore();
+    }
     const wire = await hostWire(b);
     const { parentPrompts, a, origin, destination, saved, serverId, mcp, childId } =
       await subscribedRemoteChild("Respond with exactly: TURN_ONE_MARKER", b, wire.connection);
@@ -2800,22 +2812,20 @@ test.each(["normal", "timeout"] as const)(
     // 3. Subsequent live turn on the recovered observation session delivers normally.
     let timedOut = false;
     if (read === "timeout") {
-      // Hold the live completion read until the destination's own RPC deadline fires.
-      const manager = b.daemon.agentManager;
-      const wait = manager.waitForAgentEvent.bind(manager);
+      // Dispatch is the first await after the RPC deadline starts. Later waits may never run.
+      const dispatch = delivery.waitForDispatch.bind(delivery);
       const spy = vi
-        .spyOn(manager, "waitForAgentEvent")
-        .mockImplementationOnce(async (id, opts) => {
-          const signal = opts?.signal;
-          if (id === childId && signal) {
-            if (!signal.aborted) {
-              await new Promise<void>((resolve) =>
-                signal.addEventListener("abort", () => resolve(), { once: true }),
-              );
-            }
-            timedOut = signal.reason === "timeout";
+        .spyOn(delivery, "waitForDispatch")
+        .mockImplementationOnce(async (id, signal) => {
+          if (id !== childId) return dispatch(id, signal);
+          if (!signal.aborted) {
+            await new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
           }
-          return wait(id, opts);
+          timedOut = signal.reason === "timeout";
+          // Match dispatch cancellation. throwIfAborted() would throw the raw reason string.
+          throw new DOMException("Wait aborted", "AbortError");
         });
       cleanup.push(async () => {
         spy.mockRestore();
