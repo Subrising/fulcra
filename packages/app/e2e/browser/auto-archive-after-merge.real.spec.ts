@@ -4,6 +4,8 @@ import { gotoAppShell } from "../support/helpers/app";
 import {
   cloneGithubRepoDefaultBranchOnly,
   createTempGithubRepo,
+  hasGithubDeleteScope,
+  deleteScopeReason,
 } from "../support/helpers/github-fixtures";
 import {
   archiveWorkspaceFromDaemon,
@@ -23,6 +25,7 @@ test.describe("Auto-archive after pull request merge", () => {
   test("manual restore latches and keeps a merged pull request workspace active", async ({
     page,
   }) => {
+    test.skip(!hasGithubDeleteScope(), deleteScopeReason);
     const scenario = await createMergedPullRequestScenario();
 
     try {
@@ -159,9 +162,11 @@ async function createMergedPullRequestScenario(): Promise<MergedPullRequestScena
 
 async function runScenarioCleanups(cleanups: Array<() => Promise<unknown>>): Promise<void> {
   while (cleanups.length > 0) {
-    await cleanups
-      .pop()?.()
-      .catch(() => undefined);
+    try {
+      await cleanups.pop()?.();
+    } catch (error) {
+      expect.soft(false, String(error)).toBe(true);
+    }
   }
 }
 

@@ -8,7 +8,8 @@ import {
 } from "../support/helpers/pr-pane";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import {
-  hasGithubAuth,
+  hasGithubDeleteScope,
+  deleteScopeReason,
   createTempGithubRepo,
   type GhRepoFixture,
 } from "../support/helpers/github-fixtures";
@@ -18,18 +19,16 @@ import {
   type WorkspaceSetupDaemonClient,
 } from "../support/helpers/workspace-setup";
 
-const GITHUB_AUTH = hasGithubAuth();
-
 test.describe("PR pane", () => {
   test.describe.configure({ retries: 1 });
+
+  test.skip(!hasGithubDeleteScope(), deleteScopeReason);
 
   let seedClient: WorkspaceSetupDaemonClient;
   let repoFixture: GhRepoFixture;
   const workspaceByTitle = new Map<string, string>();
 
   test.beforeAll(async () => {
-    if (!GITHUB_AUTH) return;
-
     seedClient = await connectWorkspaceSetupClient();
 
     repoFixture = await createTempGithubRepo({
@@ -60,12 +59,14 @@ test.describe("PR pane", () => {
   });
 
   test.afterAll(async () => {
-    await repoFixture?.cleanup().catch(() => undefined);
-    await seedClient?.close().catch(() => undefined);
+    try {
+      await repoFixture?.cleanup();
+    } finally {
+      await seedClient?.close().catch(() => undefined);
+    }
   });
 
   test.beforeEach(async () => {
-    test.skip(!GITHUB_AUTH, "Requires GitHub authentication (gh auth login)");
     test.setTimeout(60_000);
   });
 

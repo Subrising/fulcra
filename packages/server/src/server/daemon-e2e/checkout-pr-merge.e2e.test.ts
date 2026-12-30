@@ -1,15 +1,16 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { execSync } from "child_process";
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { z } from "zod";
 
+import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import {
-  createDaemonTestContext,
-  createTempGithubRepoName,
-  type DaemonTestContext,
-} from "../test-utils/index.js";
+  createPrivateGithubRepo,
+  deleteTempGithubRepo,
+  skipTempGithubRepo,
+} from "../test-utils/temp-github-repo.js";
 import { createWorktree as createWorktreePrimitive } from "../../utils/worktree.js";
 import type { PullRequestMergeable } from "@getpaseo/protocol/messages";
 
@@ -27,36 +28,6 @@ const CODEX_TEST_THINKING_OPTION_ID = "low";
 function tmpCwd(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
 }
-
-function hasGitHubCliAuth(): boolean {
-  try {
-    execSync("gh auth status -h github.com", { stdio: "pipe" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function hasGitHubCliDeleteRepoScope(): boolean {
-  try {
-    const status = execSync("gh auth status -h github.com 2>&1", { stdio: "pipe" }).toString();
-    const scopesLine = status.split(/\r?\n/).find((line) => /token[- ]scopes?:/i.test(line));
-    const hasDeleteRepoScope = scopesLine?.includes("delete_repo") ?? false;
-
-    if (!hasDeleteRepoScope) {
-      console.warn(
-        "Skipping checkout PR merge e2e: gh auth token is missing the delete_repo scope required to clean up temporary GitHub repos.",
-      );
-    }
-
-    return hasDeleteRepoScope;
-  } catch {
-    return false;
-  }
-}
-
-const hasRequiredGitHubCliAuth = hasGitHubCliAuth() && hasGitHubCliDeleteRepoScope();
-const testWithGitHubCliAuth = hasRequiredGitHubCliAuth ? test : test.skip;
 
 function initGitRepo(repoDir: string): void {
   execSync("git init -b main", { cwd: repoDir, stdio: "pipe" });
@@ -76,53 +47,8 @@ function initGitRepo(repoDir: string): void {
   });
 }
 
-function getGhLogin(): string {
-  return execSync("gh api user --jq .login", { stdio: "pipe" }).toString().trim();
-}
-
-function createPrivateRepo(repoName: string): void {
-  execSync(`gh api -X POST user/repos -f name=${repoName} -f private=true`, {
-    stdio: "pipe",
-  });
-}
-
 function getGhToken(): string {
   return execSync("gh auth token", { stdio: "pipe" }).toString().trim();
-}
-
-function formatCommandError(error: unknown): string {
-  if (error && typeof error === "object") {
-    const commandError = error as { stderr?: Buffer; stdout?: Buffer; message?: string };
-    const output = [commandError.stderr, commandError.stdout]
-      .map((buffer) => buffer?.toString().trim())
-      .filter(Boolean)
-      .join("\n");
-
-    return output || commandError.message || String(error);
-  }
-
-  return String(error);
-}
-
-function deleteRepoOrThrow(fullName: string | null): void {
-  if (!fullName) {
-    return;
-  }
-
-  try {
-    execSync(`gh repo delete ${fullName} --yes`, { stdio: "pipe" });
-  } catch (repoDeleteError) {
-    try {
-      execSync(`gh api -X DELETE repos/${fullName}`, { stdio: "pipe" });
-    } catch (apiDeleteError) {
-      throw new Error(
-        `Failed to delete temporary GitHub repo ${fullName}. Clean it up manually. ` +
-          `gh repo delete failed: ${formatCommandError(repoDeleteError)}. ` +
-          `gh api DELETE failed: ${formatCommandError(apiDeleteError)}`,
-        { cause: apiDeleteError },
-      );
-    }
-  }
 }
 
 function readGhPrView(prNumber: number, repoFullName: string): GhPrView {
@@ -180,22 +106,18 @@ describe("daemon checkout PR merge loop", () => {
     await ctx.cleanup();
   }, 60000);
 
-  testWithGitHubCliAuth(
+  test.skipIf(skipTempGithubRepo())(
     "squash-merges a GitHub PR via checkout RPCs",
     async () => {
       const repoDir = tmpCwd("checkout-pr-merge-");
-      let repoFullName: string | null = null;
       let agentId: string | null = null;
       let worktreePath: string | null = null;
 
-      let repoCleanupError: unknown;
       try {
         initGitRepo(repoDir);
 
-        const owner = getGhLogin();
-        const repoName = createTempGithubRepoName("checkout-pr-merge");
-        repoFullName = `${owner}/${repoName}`;
-        createPrivateRepo(repoName);
+        const { repoName, repoFullName } = createPrivateGithubRepo("checkout-pr-merge");
+        onTestFinished(() => deleteTempGithubRepo(repoFullName));
 
         const token = encodeURIComponent(getGhToken());
         execSync(
@@ -302,15 +224,7 @@ describe("daemon checkout PR merge loop", () => {
         if (agentId) {
           await ctx.client.deleteAgent(agentId).catch(() => undefined);
         }
-        try {
-          deleteRepoOrThrow(repoFullName);
-        } catch (error) {
-          repoCleanupError = error;
-        }
         rmSync(repoDir, { recursive: true, force: true });
-      }
-      if (repoCleanupError) {
-        throw repoCleanupError;
       }
     },
     180000,

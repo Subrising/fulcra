@@ -3,7 +3,10 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { createTempGithubRepoName } from "../../test-utils/temp-github-repo.js";
+import {
+  createTempGithubRepoName,
+  deleteTempGithubRepo,
+} from "../../test-utils/temp-github-repo.js";
 
 const execute = promisify(execFile);
 const RETRY_BUDGET_MS = 5 * 60_000;
@@ -102,7 +105,7 @@ export async function githubWatchFixture(root: string) {
   const { full_name: slug } = repository;
   const repo = `repos/${slug}`;
   console.info(`GitHub watch fixture: ${slug}`);
-  const close = () => gh("repo", "delete", `github.com/${slug}`, "--yes");
+  const close = () => deleteTempGithubRepo(slug);
 
   try {
     const details = await api<{ default_branch: string }>(repo);
@@ -279,7 +282,14 @@ export async function githubWatchFixture(root: string) {
       limits,
     };
   } catch (error) {
-    await close();
-    throw error;
+    let failure = error;
+    try {
+      close();
+    } catch (cleanupError) {
+      failure = new AggregateError([error, cleanupError], `${error}\n${cleanupError}`, {
+        cause: error,
+      });
+    }
+    throw failure;
   }
 }
