@@ -13,7 +13,8 @@ import {
 import { gotoAppShell } from "../support/helpers/app";
 import {
   createTempGithubRepo,
-  hasGithubAuth,
+  hasGithubDeleteScope,
+  deleteScopeReason,
   type GhRepoFixture,
 } from "../support/helpers/github-fixtures";
 import { expectOpenedProject } from "../support/helpers/project-picker-ui";
@@ -26,7 +27,7 @@ test.describe("Add Project GitHub flow", () => {
   test("searches the host's repositories and clones into a clearly shown final path", async ({
     page,
   }) => {
-    test.skip(!hasGithubAuth(), "Requires GitHub authentication (gh auth login)");
+    test.skip(!hasGithubDeleteScope(), deleteScopeReason);
 
     let repository: GhRepoFixture | null = null;
     const parentDirectory = await mkdtemp(path.join(tmpdir(), "paseo-e2e-github-clone-"));
@@ -78,16 +79,22 @@ test.describe("Add Project GitHub flow", () => {
       }
       await expect.poll(async () => (await stat(checkoutPath)).isDirectory()).toBe(true);
     } finally {
-      if (projectId) {
-        const client = await connectSeedClient();
+      try {
+        if (projectId) {
+          const client = await connectSeedClient();
+          try {
+            await client.removeProject(projectId).catch(() => undefined);
+          } finally {
+            await client.close();
+          }
+        }
+      } finally {
         try {
-          await client.removeProject(projectId).catch(() => undefined);
+          await repository?.cleanup();
         } finally {
-          await client.close();
+          await rm(parentDirectory, { recursive: true, force: true });
         }
       }
-      await repository?.cleanup();
-      await rm(parentDirectory, { recursive: true, force: true });
     }
   });
 });

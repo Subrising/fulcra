@@ -5,7 +5,7 @@ export type CloseAgentTabPolicy = { kind: "archive-on-close" } | { kind: "layout
 
 export function resolveCloseAgentTabPolicy(
   agent:
-    | (Parameters<typeof isWorkspaceRootAgent>[0] & Partial<Pick<Agent, "archivedAt">>)
+    | (Parameters<typeof isWorkspaceRootAgent>[0] & Partial<Pick<Agent, "archivedAt" | "labels">>)
     | null
     | undefined,
   parentAgent?: Pick<Agent, "workspaceId" | "archivedAt">,
@@ -13,6 +13,12 @@ export function resolveCloseAgentTabPolicy(
   if (!agent) {
     return { kind: "archive-on-close" };
   }
+  const role = agent.labels?.["fulcra.role"]?.trim();
+  if (
+    agent.labels?.["fulcra.seat"] === "main-assistant" ||
+    ["planning", "orchestration", "prime", "lead", "owner"].includes(role ?? "")
+  )
+    return { kind: "layout-only" };
   if (agent.archivedAt != null) {
     return { kind: "layout-only" };
   }

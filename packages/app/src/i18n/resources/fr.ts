@@ -3,6 +3,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
+  archiveGuard: {
+    title: "Session protégée",
+    archive: "Archiver la session",
+    restore: "Restaurer la session",
+    cancel: "Annuler",
+    dismiss: "Conserver la session",
+    resolve: "Résolvez les problèmes indiqués ci-dessus avant de réessayer.",
+    stop: "L’archivage arrête cette session et supprime ses minuteurs. La restauration de la session ne rétablit pas les minuteurs.",
+    resume: "Remettre cette session dans la liste des sessions actives ?",
+  },
   schedules: {
     title: "Planifications",
     active: "Actives",

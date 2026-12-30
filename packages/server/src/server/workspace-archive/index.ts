@@ -1,3 +1,5 @@
+import { ArchiveRefusal, withArchiveRead } from "../agent/archive-guard.js";
+import { checkWorkspaces } from "./protection.js";
 import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
@@ -258,12 +260,18 @@ export function createWorkspaceArchive(
     );
   }
 
-  async function archive(request: WorkspaceArchiveRequest): Promise<WorkspaceArchiveRunResult> {
-    return runWithGitCommandPriority("high", () => archiveWithPriority(request));
+  async function archive(
+    request: WorkspaceArchiveRequest,
+    projectWorkspaceIds?: string[],
+  ): Promise<WorkspaceArchiveRunResult> {
+    return runWithGitCommandPriority("high", () =>
+      archiveWithPriority(request, projectWorkspaceIds),
+    );
   }
 
   async function archiveWithPriority(
     request: WorkspaceArchiveRequest,
+    projectWorkspaceIds?: string[],
   ): Promise<WorkspaceArchiveRunResult> {
     const archivedAt = new Date().toISOString();
     const signal = request.signal ?? new AbortController().signal;
@@ -279,6 +287,7 @@ export function createWorkspaceArchive(
       checkpoint();
       const target = await resolveArchiveTarget(dependencies, request.scope);
       const targetWorkspaceIds = target.workspaceIds;
+      await checkWorkspaces(dependencies, targetWorkspaceIds);
 
       // Run the safety check phase inside the lane and backing gate before any mutation.
       if (!request.force) {
@@ -315,7 +324,8 @@ export function createWorkspaceArchive(
         }
       }
 
-      await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
+      if (!projectWorkspaceIds)
+        await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
       checkpoint();
 
       if (targetWorkspaceIds.length > 0) {
@@ -331,6 +341,8 @@ export function createWorkspaceArchive(
         }
         checkpoint();
 
+        await checkWorkspaces(dependencies, projectWorkspaceIds ?? targetWorkspaceIds, true);
+        checkpoint();
         const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
           dependencies,
           targetWorkspaceIds,
@@ -391,18 +403,22 @@ export function createWorkspaceArchive(
     workspaceId: string,
     force: boolean,
     requestId: string,
+    projectWorkspaceIds: string[],
   ): Promise<
     | { kind: "archived"; result: ArchivedWorkspaceResult }
     | { kind: "blocked"; warnings: WorkspaceArchiveWarning[] }
     | { kind: "canceled" }
   > {
     const runArchive = (signal?: AbortSignal) =>
-      archive({
-        scope: { kind: "workspace", workspaceId },
-        force,
-        requestId: `${requestId}:${workspaceId}`,
-        signal,
-      });
+      archive(
+        {
+          scope: { kind: "workspace", workspaceId },
+          force,
+          requestId: `${requestId}:${workspaceId}`,
+          signal,
+        },
+        projectWorkspaceIds,
+      );
     const laneArchive = dependencies.workspaceArchiveOperations?.archive;
     if (laneArchive) {
       return laneArchive.call(
@@ -429,6 +445,7 @@ export function createWorkspaceArchive(
       return { status: "archived", archivedWorkspaceIds: [] };
     }
 
+    await checkWorkspaces(dependencies, workspaceIds);
     if (!force) {
       const inspectEntries = await inspect(workspaceIds);
       // Per-workspace inspect `error` entries (already-archived / not-found races) carry no
@@ -441,12 +458,18 @@ export function createWorkspaceArchive(
       }
     }
 
+    await stopWorkspaceSetups(dependencies, workspaceIds, request.requestId);
     const archivedWorkspaceIds: string[] = [];
     dependencies.markWorkspaceArchiving(workspaceIds, new Date().toISOString());
     try {
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
       for (const workspace of ordered) {
-        const outcome = await archiveOneInSet(workspace.workspaceId, force, request.requestId);
+        const outcome = await archiveOneInSet(
+          workspace.workspaceId,
+          force,
+          request.requestId,
+          archivedWorkspaceIds.length === 0 ? workspaceIds : [workspace.workspaceId],
+        );
         if (outcome.kind === "blocked") {
           return {
             status: "blocked",
@@ -494,7 +517,11 @@ export function createWorkspaceArchive(
     }
   }
 
-  return { inspect, archive, archiveSet };
+  return {
+    inspect,
+    archive: (request) => withArchiveRead(() => archive(request)),
+    archiveSet: (request) => withArchiveRead(() => archiveSet(request)),
+  };
 }
 
 async function disposeBackingAfterRecordArchive(input: {
@@ -695,7 +722,7 @@ async function resolveArchiveTarget(
   };
 }
 
-async function stopWorkspaceSetups(
+export async function stopWorkspaceSetups(
   dependencies: ArchiveDependencies,
   workspaceIds: string[],
   requestId: string,
@@ -751,7 +778,10 @@ async function archiveTargetRecords(
       for (const agentId of result.value.agents) {
         archivedAgents.add(agentId);
       }
-    } else if (result.reason instanceof WorkspaceArchiveCanceledError) {
+    } else if (
+      result.reason instanceof ArchiveRefusal ||
+      result.reason instanceof WorkspaceArchiveCanceledError
+    ) {
       throw result.reason;
     } else {
       dependencies.sessionLogger?.warn(

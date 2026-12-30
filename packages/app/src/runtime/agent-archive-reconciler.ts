@@ -1,3 +1,8 @@
+import {
+  askArchiveBatch,
+  archivePrompt,
+  tryProtectedAction,
+} from "@/utils/confirm-protected-archive";
 import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { Agent } from "@/stores/session-store";
 import {
@@ -16,6 +21,7 @@ export interface AgentArchiveMeta {
   readonly serverId: string;
   readonly agentId: string;
   readonly confirmedRunning?: boolean;
+  readonly tabClose?: boolean;
   readonly optimisticProjection?: boolean;
   readonly agentSnapshot?: Agent;
   readonly archivedAt?: Date;
@@ -49,6 +55,7 @@ export interface AgentArchiveReconcilerPorts {
 export interface SetAgentArchiveDesiredOptions {
   immediate?: boolean;
   confirmedRunning?: boolean;
+  tabClose?: boolean;
   optimisticProjection?: boolean;
   agentSnapshot?: Agent;
   onHistoryDiverged?: () => void;
@@ -60,6 +67,7 @@ export interface SetAgentArchiveDesiredBatchItem {
   serverId: string;
   agentId: string;
   desired: AgentArchiveDesiredState;
+  tabClose?: boolean;
   optimisticProjection?: boolean;
   agentSnapshot?: Agent;
   onError?: (error: unknown) => void;
@@ -201,6 +209,13 @@ export function createAgentArchiveReconciler(
     return refresh;
   }
 
+  function chatName(serverId: string, agentId: string, meta?: AgentArchiveMeta) {
+    return (
+      meta?.agentSnapshot?.title ||
+      ports.getDirectory(serverId)?.getObservedAgent(agentId)?.title ||
+      agentId
+    );
+  }
   async function applySingle(
     key: string,
     target: AgentArchiveDesiredState,
@@ -213,7 +228,11 @@ export function createAgentArchiveReconciler(
     }
 
     if (target === "archived") {
-      const result = await client.archiveAgent(agentId);
+      const result = meta?.tabClose
+        ? await client.archiveAgent(agentId)
+        : await tryProtectedAction(chatName(serverId, agentId, meta), false, (confirmed) =>
+            confirmed ? client.archiveAgent(agentId, { confirmed }) : client.archiveAgent(agentId),
+          );
       ports.getDirectory(serverId)?.commitObservedAgentArchived(agentId, result.archivedAt);
       return;
     }
@@ -221,7 +240,11 @@ export function createAgentArchiveReconciler(
     // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
     const serverInfo = ports.getServerInfo(serverId);
     if (serverInfo?.features?.unarchiveAgent === true && client.unarchiveAgent) {
-      await client.unarchiveAgent(agentId);
+      await tryProtectedAction(chatName(serverId, agentId, meta), true, (confirmed) =>
+        confirmed
+          ? client.unarchiveAgent!(agentId, { confirmed })
+          : client.unarchiveAgent!(agentId),
+      );
     } else {
       const refreshed = await client.refreshAgent(agentId);
       if (
@@ -250,21 +273,50 @@ export function createAgentArchiveReconciler(
       directory?.commitObservedAgentArchived(result.agentId, result.archivedAt);
     }
 
-    const explicitFailures = new Map<string, string>();
+    const explicitFailures = new Map<string, Error>();
     for (const failed of response?.failedAgents ?? []) {
-      explicitFailures.set(failed.agentId, failed.error);
+      explicitFailures.set(failed.agentId, Object.assign(new Error(failed.error), failed));
     }
 
     for (const item of chunk) {
       const explicitError = explicitFailures.get(item.agentId);
       if (explicitError !== undefined) {
-        failedKeys.set(item.key, new Error(explicitError));
+        failedKeys.set(item.key, explicitError);
       } else if (!confirmedIds.has(item.agentId)) {
         failedKeys.set(item.key, new Error("Failed to archive agent"));
       }
     }
   }
 
+  async function handleRefusals(
+    entries: ReadonlyArray<{ key: string; meta?: AgentArchiveMeta }>,
+    failedKeys: Map<string, unknown>,
+  ) {
+    const refused = entries.flatMap((entry) => {
+      if (entry.meta?.tabClose) return [];
+      const error = failedKeys.get(entry.key);
+      const { serverId, agentId } = parseServerAndAgent(entry.key, entry.meta);
+      const name = chatName(serverId, agentId, entry.meta);
+      return archivePrompt(name, error) ? [{ key: entry.key, serverId, agentId, name, error }] : [];
+    });
+    if (!(await askArchiveBatch(refused))) return;
+    const changed = [];
+    for (const item of refused) {
+      const client = ports.getClient(item.serverId);
+      if (!client) continue;
+      try {
+        const result = await client.archiveAgent(item.agentId, { confirmed: true });
+        ports
+          .getDirectory(item.serverId)
+          ?.commitObservedAgentArchived(item.agentId, result.archivedAt);
+        failedKeys.delete(item.key);
+      } catch (error) {
+        failedKeys.set(item.key, error);
+        changed.push({ name: item.name, error });
+      }
+    }
+    await askArchiveBatch(changed);
+  }
   async function archiveServerBatch(
     serverId: string,
     serverEntries: ReadonlyArray<{
@@ -339,6 +391,7 @@ export function createAgentArchiveReconciler(
       await archiveServerBatch(serverId, serverEntries, failedKeys);
     }
 
+    await handleRefusals(Array.from(archivedByServer.values()).flat(), failedKeys);
     return failedKeys;
   }
 
@@ -452,6 +505,7 @@ export function createAgentArchiveReconciler(
         meta: {
           serverId,
           agentId,
+          tabClose: options?.tabClose,
           confirmedRunning: options?.confirmedRunning,
           optimisticProjection: options?.optimisticProjection ?? true,
           agentSnapshot,
@@ -479,6 +533,7 @@ export function createAgentArchiveReconciler(
             key,
             desired: item.desired,
             meta: {
+              tabClose: item.tabClose,
               serverId: item.serverId,
               agentId: item.agentId,
               optimisticProjection: item.optimisticProjection ?? true,

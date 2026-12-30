@@ -1,3 +1,4 @@
+import { archivePrompt, askArchive } from "@/utils/confirm-protected-archive";
 import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
@@ -78,6 +79,10 @@ type ConfirmArchive = (
 ) => Promise<{ force: boolean } | null>;
 
 function reportArchiveError(request: WorkspaceArchiveRequest, error: unknown): void {
+  if (archivePrompt(request.name, error)) {
+    void askArchive(request.name, error);
+    return;
+  }
   request.toast.error(
     error instanceof Error ? error.message : i18n.t("sidebar.workspace.toasts.archiveFailed"),
   );

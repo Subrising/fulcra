@@ -359,7 +359,7 @@ async function rollbackArchivedImport(
     if (input.agentManager.getAgent(archivedRecord.id)) {
       await input.agentManager.closeAgent(archivedRecord.id);
     }
-    await input.agentManager.archiveSnapshot(archivedRecord.id, archivedAt);
+    await input.agentManager.archiveSnapshot(archivedRecord.id, archivedAt, { rollback: true });
   } catch (error) {
     input.logger.error(
       { err: error, agentId: archivedRecord.id },

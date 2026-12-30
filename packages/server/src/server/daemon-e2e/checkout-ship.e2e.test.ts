@@ -4,12 +4,12 @@ import { tmpdir } from "os";
 import path from "path";
 import { execSync } from "child_process";
 
+import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
 import {
-  createDaemonTestContext,
-  createTempGithubRepoName,
-  type DaemonTestContext,
-} from "../test-utils/index.js";
-import { deleteTempGithubRepo } from "../test-utils/temp-github-repo.js";
+  createPrivateGithubRepo,
+  deleteTempGithubRepo,
+  skipTempGithubRepo,
+} from "../test-utils/temp-github-repo.js";
 import {
   createWorktree as createWorktreePrimitive,
   type CreateWorktreeOptions,
@@ -52,17 +52,6 @@ function tmpCwd(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
 }
 
-function hasGitHubCliAuth(): boolean {
-  try {
-    execSync("gh auth status -h github.com", { stdio: "pipe" });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const testWithGitHubCliAuth = hasGitHubCliAuth() ? test : test.skip;
-
 function initGitRepo(repoDir: string): void {
   execSync("git init -b main", { cwd: repoDir, stdio: "pipe" });
   execSync("git config user.email 'paseo-test@example.com'", {
@@ -77,16 +66,6 @@ function initGitRepo(repoDir: string): void {
   execSync("git add README.md", { cwd: repoDir, stdio: "pipe" });
   execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
     cwd: repoDir,
-    stdio: "pipe",
-  });
-}
-
-function getGhLogin(): string {
-  return execSync("gh api user --jq .login", { stdio: "pipe" }).toString().trim();
-}
-
-function createPrivateRepo(repoName: string): void {
-  execSync(`gh api -X POST user/repos -f name=${repoName} -f private=true`, {
     stdio: "pipe",
   });
 }
@@ -106,7 +85,7 @@ describe("daemon checkout ship loop", () => {
     await ctx.cleanup();
   }, 60000);
 
-  testWithGitHubCliAuth(
+  test.skipIf(skipTempGithubRepo())(
     "runs the full checkout ship loop via checkout RPCs",
     async () => {
       const repoDir = tmpCwd("checkout-ship-");
@@ -115,11 +94,8 @@ describe("daemon checkout ship loop", () => {
       try {
         initGitRepo(repoDir);
 
-        const owner = getGhLogin();
-        const repoName = createTempGithubRepoName("checkout-ship");
-        const repoFullName = `${owner}/${repoName}`;
+        const { repoName, repoFullName } = createPrivateGithubRepo("checkout-ship");
         onTestFinished(() => deleteTempGithubRepo(repoFullName));
-        createPrivateRepo(repoName);
 
         const token = encodeURIComponent(getGhToken());
         execSync(

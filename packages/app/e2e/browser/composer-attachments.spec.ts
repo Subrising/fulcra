@@ -40,7 +40,11 @@ import {
   switchWorkspaceViaSidebar,
 } from "../support/helpers/workspace-ui";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { hasGithubAuth, createTempGithubRepo } from "../support/helpers/github-fixtures";
+import {
+  hasGithubDeleteScope,
+  deleteScopeReason,
+  createTempGithubRepo,
+} from "../support/helpers/github-fixtures";
 import { getServerId } from "../support/helpers/server-id";
 import { openFileExplorer } from "../support/helpers/file-explorer";
 import { attachFileFromMenu, controlFileUploadCompletion } from "../support/helpers/composer";
@@ -157,16 +161,15 @@ test.describe("Composer attachments", () => {
 
   test("attaches an issue and a pull request from the repository picker", async ({ page }) => {
     test.setTimeout(120_000);
-    if (!hasGithubAuth()) {
-      test.skip(true, "GitHub auth not available in this environment");
-    }
+    test.skip(!hasGithubDeleteScope(), deleteScopeReason);
     const ghRepo = await createTempGithubRepo({
       category: "attachments",
       issues: [{ title: "fix: attachment issue" }],
       prs: [{ title: "feat: attachment pull request", state: "open" }],
     });
-    const handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
+    let handle: Awaited<ReturnType<typeof openGithubWorkspace>> | undefined;
     try {
+      handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
       await clickNewChat(page);
       await expectComposerVisible(page);
       // Choose from the repository list. Newly created repositories are not
@@ -177,8 +180,11 @@ test.describe("Composer attachments", () => {
       await expectGithubAttachmentPill(page, ghRepo.prs[0]);
       await expectGithubAttachmentPill(page, ghRepo.issues[0]);
     } finally {
-      await handle.cleanup();
-      await ghRepo.cleanup();
+      try {
+        await handle?.cleanup();
+      } finally {
+        await ghRepo.cleanup();
+      }
     }
   });
 

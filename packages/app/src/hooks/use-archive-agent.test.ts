@@ -61,3 +61,19 @@ describe("useArchiveAgent", () => {
     expect(toArchiveKey({ serverId: "srv", agentId: "" })).toBe("");
   });
 });
+
+it("archive guard shows all reasons and only offers allowed confirmation", async () => {
+  const { archivePrompt } = await import("../utils/confirm-protected-archive");
+  const denied = archivePrompt("Worker", {
+    reasons: ["Open row", "Live worker"],
+    confirmationRequired: false,
+  });
+  expect(denied?.message).toContain("Worker");
+  expect(denied?.message).toContain("Open row");
+  expect(denied?.message).toContain("Live worker");
+  expect(denied?.canConfirm).toBe(false);
+  expect(archivePrompt("Lead", { reasons: ["Lead"], confirmationRequired: true })?.canConfirm).toBe(
+    true,
+  );
+  expect(archivePrompt("Other", new Error("Disconnected"))).toBeNull();
+});

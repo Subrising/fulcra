@@ -180,3 +180,13 @@ describe("workspace archive safety protocol", () => {
     );
   });
 });
+test("archive guard keeps optional fields and accepts old requests", () => {
+  const request = { type: "archive_agent_request", agentId: "a", requestId: "r" };
+  expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const fields = { confirmed: true, transferLedgerOwnership: true, actorAgentId: "lead" };
+  expect(SessionInboundMessageSchema.parse({ ...request, ...fields })).toMatchObject(fields);
+});
+test("archive guard single fetch explicitly requests a safety check", () => {
+  const msg = { type: "fetch_agent_request", agentId: "a", requestId: "r", checkArchive: true };
+  expect(SessionInboundMessageSchema.parse(msg)).toEqual(msg);
+});
