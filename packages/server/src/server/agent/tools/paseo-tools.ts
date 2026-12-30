@@ -3146,12 +3146,13 @@ function createToolCatalog(
         "Archive an agent (soft-delete). The agent is interrupted if running and removed from the active list.",
       inputSchema: {
         agentId: AGENT_ID_INPUT_SCHEMA,
+        transferLedgerOwnership: z.boolean().optional(),
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
-    async ({ agentId: requestedAgentId }) => {
+    async ({ agentId: requestedAgentId, transferLedgerOwnership }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
       await archiveAgentCommand(
         {
@@ -3160,7 +3161,7 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
-        callerAgentId ? { actorAgentId: callerAgentId } : undefined,
+        { actorAgentId: callerAgentId, workActor: options.workActor, transferLedgerOwnership },
       );
       return {
         content: [],

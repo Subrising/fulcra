@@ -3,6 +3,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
+  archiveGuard: {
+    title: "保護されたセッション",
+    archive: "セッションをアーカイブ",
+    restore: "セッションを復元",
+    cancel: "キャンセル",
+    dismiss: "セッションを保持",
+    resolve: "上記の問題を解決してから、もう一度お試しください。",
+    stop: "アーカイブすると、このセッションは停止し、タイマーは削除されます。セッションを復元してもタイマーは元に戻りません。",
+    resume: "このセッションをアクティブなセッションの一覧に戻しますか？",
+  },
   schedules: {
     title: "スケジュール",
     active: "有効",

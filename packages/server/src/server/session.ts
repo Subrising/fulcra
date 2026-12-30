@@ -1,3 +1,10 @@
+import { checkWorkspaces } from "./workspace-archive/protection.js";
+import {
+  ArchiveRefusal,
+  transferRefusal,
+  withArchiveRead,
+  type ArchiveOptions,
+} from "./agent/archive-guard.js";
 import { listWorkEndedByReload, ReloadRefusedError } from "./agent/reload-work.js";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
@@ -297,6 +304,7 @@ import {
 } from "./workspace-archive-service.js";
 import {
   createWorkspaceArchive,
+  stopWorkspaceSetups,
   formatArchiveWarningsSummary,
   type WorkspaceArchive,
   type WorkspaceArchiveFactory,
@@ -909,6 +917,21 @@ const pendingAgentRefreshes = new WeakMap<
 >();
 
 export class Session {
+  private readonly archiveClients: SessionOptions["listConnectedClients"];
+  private canConfirmArchive(confirmed?: boolean) {
+    if (!confirmed) return false;
+    // The client declares its type. This does not prove a human is present.
+    const current = this.archiveClients?.({ includeInternal: true }).sessions.find(
+      (item) => item.isCurrentSession,
+    );
+    return (
+      !this.isRouted() &&
+      !this.hostSourceId.startsWith("plugin:") &&
+      !parsePluginClientId(this.clientId) &&
+      !current?.servesHostLink &&
+      (current?.clientType === "browser" || current?.clientType === "mobile")
+    );
+  }
   private readonly lineServerId?: string;
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -1091,6 +1114,7 @@ export class Session {
 
   constructor(options: SessionOptions) {
     this.lineServerId = options.serverId;
+    this.archiveClients = options.listConnectedClients;
     const {
       clientId,
       permissions,
@@ -3179,6 +3203,7 @@ export class Session {
                 requestId,
                 requestType: msg.type,
                 error: `Request failed: ${err.message}`,
+                ...archiveDetails(err),
                 code: "handler_error",
               },
             });
@@ -4037,7 +4062,7 @@ export class Session {
       case "fetch_recent_provider_sessions_request":
         return this.handleFetchRecentProviderSessions(msg);
       case "fetch_agent_request":
-        return this.handleFetchAgent(msg.agentId, msg.requestId);
+        return this.handleFetchAgent(msg.agentId, msg.requestId, msg.checkArchive);
       default:
         return undefined;
     }
@@ -4046,13 +4071,21 @@ export class Session {
   private dispatchAgentLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
       case "delete_agent_request":
-        return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
+        return withArchiveRead(() => this.handleDeleteAgentRequest(msg.agentId, msg.requestId));
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+        // WebSocket authentication identifies a client, not a lead. Ignore the legacy actor ID.
+        if (msg.transferLedgerOwnership) throw transferRefusal();
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, {
+          confirmed: this.canConfirmArchive(msg.confirmed),
+        });
       case "agent.unarchive.request":
-        return this.handleUnarchiveAgentRequest(msg.agentId, msg.requestId);
+        return this.handleUnarchiveAgentRequest(
+          msg.agentId,
+          msg.requestId,
+          this.canConfirmArchive(msg.confirmed),
+        );
       case "close_items_request":
-        return this.handleCloseItemsRequest(msg);
+        return withArchiveRead(() => this.handleCloseItemsRequest(msg));
       case "update_agent_request":
         return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
       case "project.rename.request":
@@ -4599,6 +4632,7 @@ export class Session {
   private async handleDeleteAgentRequest(agentId: string, requestId: string): Promise<void> {
     this.sessionLogger.info({ agentId }, `Deleting agent ${agentId} from registry`);
 
+    await this.agentManager.preflightArchiveDescendants(agentId);
     const knownAgent =
       this.agentManager.getAgent(agentId) ?? (await this.agentStorage.get(agentId));
     const preClosure = this.agentManager.capturePreClosureActiveState(agentId);
@@ -4659,10 +4693,14 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    options: ArchiveOptions,
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
 
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
+    const { archivedAt } = await this.archiveAgentForClose(agentId, options);
 
     this.emit({
       type: "agent_archived",
@@ -4676,7 +4714,7 @@ export class Session {
 
   private async archiveAgentForClose(
     agentId: string,
-    options?: { emitWorkspaceUpdate?: boolean },
+    options?: ArchiveOptions & { emitWorkspaceUpdate?: boolean },
   ): Promise<{ agentId: string; archivedAt: string; workspaceId: string | null }> {
     const { archivedAt, record: archivedRecord } = await archiveAgentCommand(
       {
@@ -4685,6 +4723,7 @@ export class Session {
         logger: this.sessionLogger,
       },
       agentId,
+      options,
     );
 
     let workspaceId = archivedRecord?.workspaceId ?? null;
@@ -4699,7 +4738,11 @@ export class Session {
     return { agentId, archivedAt, workspaceId };
   }
 
-  private async handleUnarchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleUnarchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    confirmed?: boolean,
+  ): Promise<void> {
     this.sessionLogger.info({ agentId, requestId }, `Unarchiving agent ${agentId}`);
 
     try {
@@ -4709,7 +4752,7 @@ export class Session {
         throw new Error(`Unknown agent '${agentId}'`);
       }
 
-      await unarchiveAgentState(this.agentStorage, this.agentManager, agentId);
+      await unarchiveAgentState(this.agentStorage, this.agentManager, agentId, { confirmed });
       const record = await this.agentStorage.get(agentId);
       const liveAgent = this.agentManager.getAgent(agentId);
       if ((!record && !liveAgent) || liveAgent?.internal || record?.internal) {
@@ -4738,6 +4781,7 @@ export class Session {
           requestId,
           agentId,
           error: message,
+          ...archiveDetails(error),
         },
       });
     }
@@ -4848,7 +4892,7 @@ export class Session {
           { err: result.reason, agentId, requestId: msg.requestId },
           "Failed to archive agent during close_items batch",
         );
-        failedAgents.push({ agentId, error });
+        failedAgents.push({ agentId, error, ...archiveDetails(result.reason) });
       }
     }
 
@@ -4879,10 +4923,8 @@ export class Session {
     });
   }
 
-  private async unarchiveAgentByHandle(handle: AgentPersistenceHandle): Promise<{
+  private async findActiveAgentByHandle(handle: AgentPersistenceHandle): Promise<{
     record: StoredAgentRecord;
-    didUnarchive: boolean;
-    originalArchivedAt: string | null;
   } | null> {
     const records = await this.agentStorage.listByProviderSession(
       handle.provider,
@@ -4903,16 +4945,11 @@ export class Session {
     if (!matched) {
       return null;
     }
-    const didUnarchive = await unarchiveAgentState(
-      this.agentStorage,
-      this.agentManager,
-      matched.id,
-    );
-    return {
-      record: matched,
-      didUnarchive,
-      originalArchivedAt: matched.archivedAt ?? null,
-    };
+    if (matched.archivedAt)
+      throw new Error(
+        "Agent is archived. Use fulcra agent reload <id> for a worker or Unarchive in the app.",
+      );
+    return { record: matched };
   }
 
   private async handleUpdateAgentRequest(
@@ -5140,14 +5177,16 @@ export class Session {
       // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove after 2027-06-15 once client floor >= v0.22.0.
       // Clients without workspace_archive_warnings keep the legacy flow (records archived, directories untouched).
       if (!this.supports(CLIENT_CAPS.workspaceArchiveWarnings)) {
-        await this.removeProjectLegacy({
-          projectId,
-          resolvedProjectId,
-          projectWorkspaces,
-          activeWorkspaceIds: activeWorkspaces.map((workspace) => workspace.workspaceId),
-          removedWorkspaceIds,
-          requestId,
-        });
+        await withArchiveRead(() =>
+          this.removeProjectLegacy({
+            projectId,
+            resolvedProjectId,
+            projectWorkspaces,
+            activeWorkspaceIds: activeWorkspaces.map((workspace) => workspace.workspaceId),
+            removedWorkspaceIds,
+            requestId,
+          }),
+        );
         return;
       }
 
@@ -5244,6 +5283,7 @@ export class Session {
           accepted: false,
           removedWorkspaceIds,
           error: getErrorMessageOr(error, "Failed to remove project"),
+          ...archiveDetails(error),
         },
       });
     }
@@ -5267,11 +5307,15 @@ export class Session {
       requestId,
     } = input;
 
+    const archiveDependencies = this.buildWorkspaceArchiveDependencies();
+    await checkWorkspaces(archiveDependencies, activeWorkspaceIds);
+    await stopWorkspaceSetups(archiveDependencies, activeWorkspaceIds, requestId);
     this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
     try {
       if (activeWorkspaceIds.length > 0) {
         await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
       }
+      await checkWorkspaces(archiveDependencies, activeWorkspaceIds, true);
       for (const workspaceId of activeWorkspaceIds) {
         const archivedAt = new Date().toISOString();
         await archiveWorkspaceContents(
@@ -6247,30 +6291,21 @@ export class Session {
       `Resuming agent ${handle.sessionId} (${handle.provider})`,
     );
     try {
-      const matched = await this.unarchiveAgentByHandle(handle);
+      const matched = await this.findActiveAgentByHandle(handle);
       const effectiveOverrides = matched
         ? { ...buildConfigOverrides(matched.record), ...overrides }
         : overrides;
-      let snapshot: ManagedAgent;
-      try {
-        snapshot = await this.agentManager.resumeAgentFromPersistence(
-          withStoredClaudePromptSnapshot(handle, matched?.record.persistence),
-          effectiveOverrides,
-          undefined,
-          {
-            workspaceId: matched?.record.workspaceId,
-            internal: matched?.record.internal,
-            approveProjectResources: true,
-          },
-          { purpose: "interactive" },
-        );
-      } catch (error) {
-        if (matched?.didUnarchive && matched.originalArchivedAt) {
-          await this.agentManager.archiveSnapshot(matched.record.id, matched.originalArchivedAt);
-        }
-        throw error;
-      }
-      await unarchiveAgentState(this.agentStorage, this.agentManager, snapshot.id);
+      const snapshot = await this.agentManager.resumeAgentFromPersistence(
+        withStoredClaudePromptSnapshot(handle, matched?.record.persistence),
+        effectiveOverrides,
+        undefined,
+        {
+          workspaceId: matched?.record.workspaceId,
+          internal: matched?.record.internal,
+          approveProjectResources: true,
+        },
+        { purpose: "interactive" },
+      );
       await this.agentUpdates.forwardLiveAgent(snapshot);
       const timelineSize = (await this.agentManager.getTimeline(snapshot.id)).length;
       if (requestId) {
@@ -10129,6 +10164,7 @@ export class Session {
     request: Extract<SessionInboundMessage, { type: "workspace.archive.inspect.request" }>,
   ): Promise<void> {
     try {
+      await checkWorkspaces(this.buildWorkspaceArchiveDependencies(), request.workspaceIds);
       const results = await this.createWorkspaceArchive().inspect(request.workspaceIds);
       this.emit({
         type: "workspace.archive.inspect.response",
@@ -10235,6 +10271,7 @@ export class Session {
           workspaceId: request.workspaceId,
           archivedAt: null,
           error: message,
+          ...archiveDetails(error),
         },
       });
     }
@@ -10483,7 +10520,11 @@ export class Session {
     }
   }
 
-  private async handleFetchAgent(agentIdOrIdentifier: string, requestId: string): Promise<void> {
+  private async handleFetchAgent(
+    agentIdOrIdentifier: string,
+    requestId: string,
+    checkArchive?: boolean,
+  ): Promise<void> {
     // An unknown agent is a null agent, not an error. Errors are for empty or ambiguous identifiers.
     const resolved = await this.resolveAgentIdentifier(agentIdOrIdentifier);
     if (!resolved.ok) {
@@ -10518,9 +10559,18 @@ export class Session {
     const project = agent.workspaceId
       ? await this.buildProjectPlacementForWorkspaceId(agent.workspaceId)
       : null;
+    let snapshot = agent;
+    if (checkArchive) {
+      try {
+        await this.agentManager.preflightArchiveDescendants(resolved.agentId);
+      } catch (error) {
+        if (!(error instanceof ArchiveRefusal)) throw error;
+        snapshot = { ...agent, archiveSafety: archiveDetails(error) };
+      }
+    }
     this.emit({
       type: "fetch_agent_response",
-      payload: { requestId, agent, project, error: null },
+      payload: { requestId, agent: snapshot, project, error: null },
     });
   }
 
@@ -11259,6 +11309,7 @@ export class Session {
   }
 
   private async prepareAgentMessage(agentId: string, text: string): Promise<void> {
+    await assertReceiverNotArchived(this.agentStorage, agentId);
     await ensureAgentLoaded(agentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -11659,8 +11710,8 @@ export class Session {
         | undefined;
       const enqueue = async () => {
         const event = forwardedEvent(msg, agentId, this.lineServerId);
-        if (!event) await assertReceiverNotArchived(this.agentStorage, agentId);
-        if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        if (msg.sourceAgentId) await assertReceiverNotArchived(this.agentStorage, agentId);
+        else await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           holdForIdle: holdForwardedFinish(event, msg.text),
@@ -12485,4 +12536,10 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
+}
+
+function archiveDetails(error: unknown) {
+  return error instanceof ArchiveRefusal
+    ? { reasons: error.reasons, confirmationRequired: error.confirmationRequired }
+    : {};
 }

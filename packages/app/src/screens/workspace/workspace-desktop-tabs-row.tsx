@@ -1,3 +1,4 @@
+import { archiveFromMenu } from "@/hooks/use-archive-agent";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   Fragment,
@@ -1688,6 +1689,7 @@ function ResolvedDesktopTabChip({
   const resolvedTab = useMemo(
     () =>
       buildWorkspaceDesktopTabActions({
+        onArchiveAgent: (agentId) => archiveFromMenu(workspace.serverId, agentId),
         tab: item.tab,
         index,
         tabCount,
@@ -1703,6 +1705,7 @@ function ResolvedDesktopTabChip({
         labels,
       }),
     [
+      workspace.serverId,
       index,
       item.tab,
       onCloseOtherTabs,

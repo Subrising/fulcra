@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Logger } from "pino";
@@ -309,7 +309,7 @@ function createRealOutcomeHarness(input: {
       }),
     } as unknown as AutoArchiveArchiveOptions["agentManager"],
     agentStorage: {
-      list: async (): Promise<StoredAgentRecord[]> => [],
+      listByWorkspace: async (): Promise<StoredAgentRecord[]> => [],
     } as unknown as AutoArchiveArchiveOptions["agentStorage"],
     terminalManager: {
       listDirectories: () => [],
@@ -350,7 +350,16 @@ function createRealOutcomeHarness(input: {
   };
 }
 
+beforeEach(async () => {
+  const { createTempDirSync } = await import("../../test-utils/temp-dir.js");
+  const root = createTempDirSync("merge-ledger-");
+  cleanupPaths.push(root);
+  mkdirSync(path.join(root, "demo"));
+  writeFileSync(path.join(root, "demo", "OPEN-ITEMS.md"), "");
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+});
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const target of cleanupPaths.splice(0)) {
     rmSync(target, { recursive: true, force: true });
   }
@@ -726,4 +735,56 @@ describe("archiveIfSafe", () => {
       "Auto-archived worktree after PR merge",
     );
   });
+});
+test("archive guard skips after merge quietly", async () => {
+  const { ArchiveRefusal } = await import("../agent/archive-guard.js");
+  const h = createHarness({
+    archiveByScope: async () => {
+      throw new ArchiveRefusal(["lead"]);
+    },
+  });
+  const warnings = vi.spyOn(h.log, "warn");
+  await runArchiveIfSafe(h);
+  expect(h.deps.archiveByScope).toHaveBeenCalled();
+  expect(warnings).not.toHaveBeenCalled();
+});
+
+test("repair guard stops merge on missing and unreadable ledgers and logs changed faults once", async () => {
+  const h = createHarness();
+  const warn = vi.spyOn(h.log, "warn");
+  try {
+    for (const root of [
+      path.join(process.cwd(), "missing-merge-ledger"),
+      path.join(process.cwd(), "package.json"),
+    ]) {
+      vi.stubEnv("FULCRA_LEDGER_DIR", root);
+      await runArchiveIfSafe(h);
+      await runArchiveIfSafe(h);
+    }
+    expect(h.deps.archiveByScope).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("archive repair skips an empty mount until a project ledger appears", async () => {
+  const { createTempDirSync, removeTempDirSync } = await import("../../test-utils/temp-dir.js");
+  const root = createTempDirSync("empty-mount-");
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+  const h = createHarness();
+  const warn = vi.spyOn(h.log, "warn");
+  try {
+    mkdirSync(path.join(root, "project"));
+    await runArchiveIfSafe(h);
+    await runArchiveIfSafe(h);
+    expect(h.deps.archiveByScope).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    writeFileSync(path.join(root, "project", "OPEN-ITEMS.md"), "");
+    await runArchiveIfSafe(h);
+    expect(h.deps.archiveByScope).toHaveBeenCalledTimes(1);
+  } finally {
+    removeTempDirSync(root);
+  }
 });

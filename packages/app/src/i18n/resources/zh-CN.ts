@@ -1,8 +1,18 @@
-import { type TranslationResources } from "./en";
+import type { TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
+  archiveGuard: {
+    title: "受保护的会话",
+    archive: "归档会话",
+    restore: "恢复会话",
+    cancel: "取消",
+    dismiss: "保留会话",
+    resolve: "请先解决上述问题，然后重试。",
+    stop: "归档会停止此会话并删除其计时器。恢复会话时不会恢复计时器。",
+    resume: "要将此会话放回活跃会话列表吗？",
+  },
   schedules: {
     title: "计划任务",
     active: "生效中",

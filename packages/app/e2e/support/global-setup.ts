@@ -5,6 +5,8 @@ export { startStaticWebServer } from "./static-web-server";
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./helpers/spawn-node";
 import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import net from "node:net";
 import dotenv from "dotenv";
@@ -202,6 +204,18 @@ export async function startMetroServer(options?: {
 }
 
 export default async function globalSetup() {
+  const stop = await startHarness();
+  if (process.env.FULCRA_LEDGER_DIR?.trim()) return stop;
+  const dir = await mkdtemp(path.join(tmpdir(), "e2e-ledger-"));
+  process.env.FULCRA_LEDGER_DIR = dir;
+  return () =>
+    Promise.resolve(stop?.()).finally(async () => {
+      delete process.env.FULCRA_LEDGER_DIR;
+      await rm(dir, { recursive: true, force: true });
+    });
+}
+
+async function startHarness() {
   if (process.env.PASEO_REPLICA_CACHE_MEASUREMENT === "1") {
     if (!process.env.PASEO_REPLICA_CACHE_MEASUREMENT_URL) {
       throw new Error("PASEO_REPLICA_CACHE_MEASUREMENT_URL must be set for live measurement");

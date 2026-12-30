@@ -21904,3 +21904,349 @@ test("a history save error leaves file paths out of the agent error", async () =
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("archive guard protects seats, workers and ownership across concurrent requests", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "guard-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const create = (labels: Record<string, string>) =>
+    manager.createAgent({ provider: "codex", cwd, title: "Test" }, undefined, {
+      labels,
+      workspaceId: undefined,
+    });
+  const fs = await import("node:fs/promises");
+  const root = join(cwd, "ledger");
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+  try {
+    const lead = await create({ "fulcra.role": "lead" });
+    for (const chat of [
+      lead,
+      await create({ "fulcra.role": "owner" }),
+      await create({ "fulcra.seat": "main-assistant" }),
+    ]) {
+      await expect(manager.archiveAgent(chat.id)).rejects.toThrow("lead or owner");
+    }
+    vi.stubEnv("PASEO_DAEMON_SERVER_ID", "local-host");
+    const worker = await create({ "fulcra.reports-to": lead.id + "@local-host" });
+    await expect(manager.archiveAgent(lead.id)).rejects.toThrow("live workers");
+    await fs.mkdir(join(root, "demo"), { recursive: true });
+    const file = join(root, "demo", "OPEN-ITEMS.md");
+    const row = (status: string) =>
+      fs.writeFile(
+        file,
+        `| FU-1 | test | BUILD | ${worker.id.slice(0, 8)} | ${status} | - | - |\n`,
+      );
+    await row("OPEN");
+    await Promise.all(
+      [1, 2].map(() => expect(manager.archiveAgent(worker.id)).rejects.toThrow("FU-1")),
+    );
+    await row("DONE");
+    await manager.archiveAgent(worker.id);
+    expect((await storage.get(worker.id))?.archivedAt).toBeTruthy();
+    vi.stubEnv("FULCRA_LEDGER_DIR", file);
+    await expect(manager.archiveAgent((await create({})).id)).rejects.toThrow(
+      "Cannot list project ledgers",
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+test.each(["host", "windows"])(
+  "archive guard transfers only for current lead and guards delete, restore and rollback (%s)",
+  async (platform) => {
+    const cwd = mkdtempSync(join(tmpdir(), "guard-"));
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    const create = (labels: Record<string, string>) =>
+      manager.createAgent({ provider: "codex", cwd, title: "Test" }, undefined, {
+        labels,
+        workspaceId: undefined,
+      });
+    const root = join(cwd, "ledger");
+    vi.stubEnv("FULCRA_LEDGER_DIR", root);
+    try {
+      const lead = await create({ "fulcra.role": "lead" });
+      const worker = await create({ "fulcra.reports-to": lead.id });
+      mkdirSync(join(root, "demo"), { recursive: true });
+      const file = join(root, "demo", "OPEN-ITEMS.md");
+      writeFileSync(file, `| FU-1 | test | BUILD | ${worker.id.slice(0, 8)} | OPEN | - | - |\n`);
+      const force = (actorAgentId: string) =>
+        manager.archiveAgentForClient(worker.id, {
+          actorAgentId,
+          workActor: { kind: "agent", id: actorAgentId },
+          transferLedgerOwnership: true,
+        });
+      await expect(force("stranger")).rejects.toThrow("current lead");
+      if (process.platform === "win32" || platform === "windows") {
+        const os = (await import("node:os")).default;
+        const original = readFileSync(file, "utf8");
+        const platformSpy = vi.spyOn(os, "platform").mockReturnValue("win32");
+        try {
+          await expect(force(lead.id)).rejects.toThrow(
+            "Ledger hand-over is not available on Windows.",
+          );
+        } finally {
+          platformSpy.mockRestore();
+        }
+        expect(readFileSync(file, "utf8")).toBe(original);
+        expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+        writeFileSync(file, "");
+        await manager.archiveAgent(worker.id);
+      } else {
+        await force(lead.id);
+        expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
+      }
+      await expect(manager.deleteAgentState(lead.id)).rejects.toThrow("lead or owner");
+      writeFileSync(file, "");
+      await manager.archiveAgentForClient(lead.id, { confirmed: true });
+      await expect(manager.unarchiveSnapshot(lead.id)).rejects.toThrow("Restore refused");
+      await manager.unarchiveSnapshot(lead.id, { confirmed: true });
+      await manager.archiveSnapshot(lead.id, new Date().toISOString(), { rollback: true });
+      expect((await storage.get(lead.id))?.archivedAt).toBeTruthy();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+test("archive guard shares admission reads and rechecks each parent and internal child before writing", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "guard-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const root = join(cwd, "ledger");
+  vi.stubEnv("FULCRA_LEDGER_DIR", root);
+  try {
+    const parent = await manager.createAgent(
+      { provider: "codex", cwd, title: "Parent" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const child = await manager.createAgent(
+      { provider: "codex", cwd, title: "Child", internal: true },
+      undefined,
+      { labels: { [PARENT_AGENT_ID_LABEL]: parent.id }, workspaceId: undefined },
+    );
+    mkdirSync(join(root, "demo"), { recursive: true });
+    const file = join(root, "demo", "OPEN-ITEMS.md");
+    writeFileSync(file, `| FU-1 | test | BUILD | ${child.id} | OPEN | - | - |\n`);
+    await expect(manager.archiveAgentForClient(parent.id)).rejects.toThrow("FU-1");
+    expect((await storage.get(parent.id))?.archivedAt).toBeFalsy();
+    writeFileSync(file, "");
+    const read = vi.spyOn(await import("../ledger-items.js"), "readOpenLedgerRows");
+    try {
+      await manager.archiveAgentForClient(parent.id);
+      expect(read).toHaveBeenCalledTimes(3); // One shared admission and two independent final checks.
+    } finally {
+      read.mockRestore();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test.each(["return", "throw", "lane"])("archive scope expires on %s", async (mode) => {
+  const { withArchiveRead } = await import("./archive-guard.js");
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const cwd = mkdtempSync(join(tmpdir(), "guard-scope-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  mkdirSync(join(cwd, "demo"));
+  vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+  const check = () => manager.preflightArchiveDescendants(agent.id);
+  let later = check;
+  const write = () =>
+    writeFileSync(
+      join(cwd, "demo", "OPEN-ITEMS.md"),
+      `| FU-2 | test | BUILD | ${agent.id} | OPEN | - | - |\n`,
+    );
+  try {
+    const request = withArchiveRead(async () => {
+      await check();
+      later = AsyncLocalStorage.bind(check);
+      if (mode === "throw") throw new Error("failed request");
+      if (mode === "lane") {
+        write();
+        vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10001);
+        await expect(check()).rejects.toThrow("FU-2");
+      }
+    });
+    if (mode === "throw") await expect(request).rejects.toThrow("failed request");
+    else await request;
+    if (mode !== "lane") {
+      write();
+      await expect(later()).rejects.toThrow("FU-2");
+    }
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await storage.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("repair guard sees a row assigned while cancelling and leaves the session usable", async () => {
+  const cwd = createTempDirSync("cancel-ledger-");
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+    });
+    mkdirSync(join(cwd, "demo"));
+    const cancel = manager.cancelAgentRun.bind(manager);
+    vi.spyOn(manager, "hasInFlightRun").mockReturnValue(true);
+    vi.spyOn(manager, "cancelAgentRun").mockImplementation(async (id) => {
+      vi.restoreAllMocks();
+      const result = await cancel(id);
+      writeFileSync(
+        join(cwd, "demo", "OPEN-ITEMS.md"),
+        `| FU-8 | work | BUILD | ${id} | OPEN | - | - |\n`,
+      );
+      return result;
+    });
+    await expect(manager.archiveAgentForClient(agent.id)).rejects.toThrow("FU-8");
+    expect((await storage.get(agent.id))?.archivedAt).toBeFalsy();
+    expect(manager.getAgent(agent.id)).toBeTruthy();
+    await manager.setTitle(agent.id, "Still here");
+    expect((await storage.get(agent.id))?.title).toBe("Still here");
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await manager.flush();
+    removeTempDirSync(cwd);
+  }
+});
+
+test("archive repair shares client cascade failures only for matching options", async () => {
+  const cwd = createTempDirSync("archive-share-");
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+  try {
+    const spawnChat = (labels: Record<string, string>) =>
+      manager.createAgent({ provider: "codex", cwd }, undefined, {
+        workspaceId: undefined,
+        labels,
+      });
+    const lead = await spawnChat({ "fulcra.role": "lead" });
+    const worker = await spawnChat({ "fulcra.reports-to": lead.id });
+    mkdirSync(join(cwd, "demo"));
+    const file = join(cwd, "demo", "OPEN-ITEMS.md");
+    writeFileSync(file, `| FU-1 | task | BUILD | ${worker.id} | OPEN | - | - |\n`);
+    const ordinary = manager.archiveAgentForClient(worker.id, { actorAgentId: lead.id });
+    const transfer = manager.archiveAgentForClient(worker.id, {
+      actorAgentId: lead.id,
+      workActor: { kind: "agent", id: lead.id },
+      transferLedgerOwnership: true,
+    });
+    await expect(ordinary).rejects.toThrow("FU-1");
+    if (process.platform === "win32") {
+      await expect(transfer).rejects.toThrow("Ledger hand-over is not available on Windows.");
+      expect(readFileSync(file, "utf8")).toBe(
+        `| FU-1 | task | BUILD | ${worker.id} | OPEN | - | - |\n`,
+      );
+      expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+      writeFileSync(file, "");
+      await manager.archiveAgent(worker.id);
+    } else {
+      await transfer;
+      expect(readFileSync(file, "utf8")).toContain(lead.id.slice(0, 8));
+    }
+    writeFileSync(file, "");
+    const denied = manager.archiveAgentForClient(lead.id);
+    const allowed = manager.archiveAgentForClient(lead.id, { confirmed: true });
+    await expect(denied).rejects.toThrow("lead or owner");
+    await allowed;
+    const parent = await spawnChat({});
+    const child = await spawnChat({ [PARENT_AGENT_ID_LABEL]: parent.id });
+    const save = storage.upsert.bind(storage);
+    const failure = new Error("child archive failed");
+    vi.spyOn(storage, "upsert").mockImplementation(async (record) => {
+      if (record.id === child.id && record.archivedAt) throw failure;
+      await save(record);
+    });
+    const results = await Promise.allSettled([
+      manager.archiveAgentForClient(parent.id),
+      manager.archiveAgentForClient(parent.id),
+    ]);
+    expect(results).toEqual([1, 2].map(() => ({ status: "rejected", reason: failure })));
+  } finally {
+    vi.unstubAllEnvs();
+    await storage.flush();
+    removeTempDirSync(cwd);
+  }
+});
+
+test.each(["worker", "lead", "ledger"])(
+  "client archive checks before stopping a running %s",
+  async (kind) => {
+    const cwd = createTempDirSync("force-running-");
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const client = new TestAgentClient();
+    const session = new SteeringTestSession({ provider: "codex", cwd });
+    vi.spyOn(client, "createSession").mockResolvedValue(session);
+    const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+    vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+    const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+      workspaceId: undefined,
+      labels: { "fulcra.role": kind === "lead" ? "lead" : "implementation" },
+    });
+    const run = manager.runAgent(id, "continue working").catch(() => undefined);
+    try {
+      await manager.waitForAgentRunStart(id);
+      if (kind === "ledger") {
+        mkdirSync(join(cwd, "demo"));
+        writeFileSync(
+          join(cwd, "demo", "OPEN-ITEMS.md"),
+          `| FU-8 | task | BUILD | ${id} | OPEN | - | - |\n`,
+        );
+      }
+      if (kind === "worker") {
+        await manager.archiveAgentForClient(id);
+        expect(session.interruptCount).toBe(1);
+        expect((await storage.get(id))?.archivedAt).toBeTruthy();
+      } else {
+        await expect(manager.archiveAgentForClient(id)).rejects.toThrow(
+          kind === "lead" ? "lead or owner" : "FU-8",
+        );
+        expect(session.interruptCount).toBe(0);
+        expect(manager.hasInFlightRun(id)).toBe(true);
+        expect((await storage.get(id))?.archivedAt).toBeFalsy();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      if (manager.hasInFlightRun(id)) await manager.cancelAgentRun(id);
+      await run;
+      await manager.closeAgent(id).catch(() => undefined);
+      await manager.flush();
+      removeTempDirSync(cwd);
+    }
+  },
+);

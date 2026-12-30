@@ -1,3 +1,4 @@
+import { PARENT_AGENT_ID_LABEL, REPORTS_TO_LABEL } from "@getpaseo/protocol/agent-labels";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator } from "@playwright/test";
@@ -57,8 +58,25 @@ async function withLayoutExample(
   try {
     await withPluginInstalled(example.directory, () => run(workspace));
   } finally {
-    await workspace.cleanup();
-    await example.cleanup();
+    try {
+      // /aside gives each child both a parent and a reporting line. Finish child cleanup first.
+      const { entries } = await workspace.client.fetchAgents({ scope: "active" });
+      for (const { agent } of entries) {
+        if (
+          agent.workspaceId === workspace.workspaceId &&
+          agent.labels?.[PARENT_AGENT_ID_LABEL] === workspace.agentId &&
+          agent.labels[REPORTS_TO_LABEL] === workspace.agentId
+        ) {
+          await workspace.client.archiveAgent(agent.id);
+        }
+      }
+    } finally {
+      try {
+        await workspace.cleanup();
+      } finally {
+        await example.cleanup();
+      }
+    }
   }
 }
 

@@ -9939,3 +9939,67 @@ describe("agent tool shortId prefix resolution (#8556)", () => {
     }
   });
 });
+
+it("archive transfer proof requires a bound lead and leaves the ledger unchanged on a forged id", async () => {
+  const { createTempDir } = await import("../../test-utils/temp-dir.js");
+  const cwd = await createTempDir("archive-proof-");
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+  vi.stubEnv("FULCRA_LEDGER_DIR", cwd);
+  try {
+    const create = (labels: Record<string, string>) =>
+      manager.createAgent({ provider: "codex", cwd }, undefined, {
+        workspaceId: undefined,
+        labels,
+      });
+    const lead = await create({ "fulcra.role": "lead" });
+    const worker = await create({ "fulcra.reports-to": lead.id });
+    const file = join(cwd, "demo", "OPEN-ITEMS.md");
+    await mkdir(join(cwd, "demo"));
+    const original = `| FU-1 | job | BUILD | ${worker.id} | OPEN | - | - |\n`;
+    await writeFile(file, original);
+    const archive = async (workActor?: import("./work-actions.js").WorkActor) => {
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        callerAgentId: lead.id,
+        workActor,
+        providerSnapshotManager: createClaudeOnlyManager(),
+      });
+      return registeredTool(server, "archive_agent").handler({
+        agentId: worker.id,
+        transferLedgerOwnership: true,
+      });
+    };
+    for (const actor of [
+      undefined,
+      { kind: "owner" as const },
+      { kind: "agent" as const, id: worker.id },
+    ]) {
+      await expect(archive(actor)).rejects.toThrow(
+        "Archive transfer requires this worker's current lead.",
+      );
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+    }
+    const transfer = archive({ kind: "agent", id: lead.id });
+    if (process.platform === "win32") {
+      await expect(transfer).rejects.toThrow("Ledger hand-over is not available on Windows.");
+      expect(await readFile(file, "utf8")).toBe(original);
+      expect((await storage.get(worker.id))?.archivedAt).toBeFalsy();
+      return;
+    }
+    await transfer;
+    expect(await readFile(file, "utf8")).toContain(lead.id.slice(0, 8));
+    expect((await storage.get(worker.id))?.archivedAt).toBeTruthy();
+  } finally {
+    vi.unstubAllEnvs();
+    await removeAgentStateDir(manager, storage, cwd);
+  }
+});
