@@ -1,5 +1,6 @@
 import { readdir, writeFile, utimes, mkdir, link } from "node:fs/promises";
 import path from "node:path";
+import type { ReadSql } from "../../database/index.js";
 import { expect, test } from "vitest";
 import { trimProviderImages, MAX_PRIVATE_FILES, MAX_PRIVATE_BYTES } from "./image-retention.js";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
@@ -114,47 +115,75 @@ test("retention yields on large histories and pins only existing images", async 
     const timeline = createStoredAgentTimeline(db);
     const id = "chat";
     await timeline.create({ agentId: id });
-    db.write((sql) =>
+    const total = 1001;
+    db.write((sql) => {
       sql.run(
-        `WITH RECURSIVE entries(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM entries WHERE n<200000)
-   INSERT INTO timeline_rows(scope_id,seq_start,seq_end,span_start,identity_live,turn_trigger,item_type,row)
-   SELECT s.id,n,n,1,0,1,'user_message',json_object('seq',n,'item',json_object('type','user_message','text',CASE n WHEN 200000 THEN ? ELSE ? END))
-   FROM entries JOIN timeline_scopes s ON s.agent_id=?`,
+        `WITH RECURSIVE entries(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM entries WHERE n<?)
+         INSERT INTO timeline_rows(scope_id,seq_start,seq_end,span_start,identity_live,turn_trigger,item_type,row)
+         SELECT s.id,n,n,1,0,1,'user_message',json_object('seq',n,'item',json_object('type','user_message','text',CASE n WHEN ? THEN ? ELSE ? END))
+         FROM entries JOIN timeline_scopes s ON s.agent_id=?`,
+        total,
+        total,
         name,
         missing,
         id,
-      ),
-    );
-    let last = performance.now(),
-      longest = 0;
-    function tick() {
-      const now = performance.now();
-      longest = Math.max(longest, now - last);
-      last = now;
-    }
-    const timer = setInterval(tick, 1);
-    try {
-      await timeline.retainDeleted({
-        id,
-        title: null,
-        provider: "codex",
-        providerSessionId: null,
-        cwd: home,
-        createdAt: new Date().toISOString(),
-        labels: {},
-        workspaceId: null,
-        projectId: null,
-        parentId: null,
+      );
+      sql.run(
+        `INSERT INTO timeline_text(scope_id,seq_start,seq,text_json)
+         SELECT scope_id,1,seq_start,json_quote(?) FROM timeline_rows`,
+        missing,
+      );
+    });
+
+    const rows: number[] = [];
+    const chunks: number[] = [];
+    let waiting = false;
+    const read = db.read.bind(db);
+    db.read = (fn) =>
+      read((sql) => {
+        const pendingAtStart = waiting;
+        let count = 0;
+        const result = fn({
+          ...sql,
+          *iterate<T>(query: string, ...params: Parameters<ReadSql["iterate"]>[1][]) {
+            const text = query.includes("timeline_text");
+            for (const row of sql.iterate<T>(query, ...params)) {
+              const key = row as { seq_start: number; seq: number };
+              if (text) chunks.push(key.seq);
+              else rows.push(key.seq_start);
+              count++;
+              yield row;
+            }
+          },
+        });
+        if (count) {
+          expect(pendingAtStart, "Next scan read started before the queued task ran").toBe(false);
+          expect(count, "Rows consumed in one database read").toBeLessThanOrEqual(1000);
+          waiting = true;
+          setImmediate(() => {
+            waiting = false;
+          });
+        }
+        return result;
       });
-      tick();
-    } finally {
-      clearInterval(timer);
-    }
-    console.log("200000 rows, longest event loop gap (ms)", longest);
-    expect(longest).toBeLessThan(50);
+    await timeline.retainDeleted({
+      id,
+      title: null,
+      provider: "codex",
+      providerSessionId: null,
+      cwd: home,
+      createdAt: new Date().toISOString(),
+      labels: {},
+      workspaceId: null,
+      projectId: null,
+      parentId: null,
+    });
+    const expected = Array.from({ length: total }, (_, i) => i + 1);
+    expect(rows).toEqual(expected);
+    expect(chunks).toEqual(expected);
     expect(db.read((sql) => sql.all("SELECT name FROM retained_images"))).toEqual([{ name }]);
   } finally {
     db.close();
     removeTempDirSync(home);
   }
-}, 30000);
+});
