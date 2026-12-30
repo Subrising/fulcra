@@ -1,7 +1,7 @@
 import { readdir, writeFile, utimes, mkdir, link } from "node:fs/promises";
 import path from "node:path";
 import type { ReadSql } from "../../database/index.js";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { trimProviderImages, MAX_PRIVATE_FILES, MAX_PRIVATE_BYTES } from "./image-retention.js";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 
@@ -137,12 +137,15 @@ test("retention yields on large histories and pins only existing images", async 
 
     const rows: number[] = [];
     const chunks: number[] = [];
+    const rowBatches: number[] = [];
+    const textBatches: number[] = [];
     let waiting = false;
     const read = db.read.bind(db);
     db.read = (fn) =>
       read((sql) => {
         const pendingAtStart = waiting;
-        let count = 0;
+        const rowStart = rows.length;
+        const textStart = chunks.length;
         const result = fn({
           ...sql,
           *iterate<T>(query: string, ...params: Parameters<ReadSql["iterate"]>[1][]) {
@@ -151,14 +154,19 @@ test("retention yields on large histories and pins only existing images", async 
               const key = row as { seq_start: number; seq: number };
               if (text) chunks.push(key.seq);
               else rows.push(key.seq_start);
-              count++;
               yield row;
             }
           },
         });
-        if (count) {
+        const rowCount = rows.length - rowStart;
+        const textCount = chunks.length - textStart;
+        if (rowCount) rowBatches.push(rowCount);
+        if (textCount) textBatches.push(textCount);
+        if (rowCount || textCount) {
           expect(pendingAtStart, "Next scan read started before the queued task ran").toBe(false);
-          expect(count, "Rows consumed in one database read").toBeLessThanOrEqual(1000);
+          expect(rowCount + textCount, "Rows consumed in one database read").toBeLessThanOrEqual(
+            1000,
+          );
           waiting = true;
           setImmediate(() => {
             waiting = false;
@@ -166,18 +174,26 @@ test("retention yields on large histories and pins only existing images", async 
         }
         return result;
       });
-    await timeline.retainDeleted({
-      id,
-      title: null,
-      provider: "codex",
-      providerSessionId: null,
-      cwd: home,
-      createdAt: new Date().toISOString(),
-      labels: {},
-      workspaceId: null,
-      projectId: null,
-      parentId: null,
-    });
+    // Keep the time budget from masking a missing row limit.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+    try {
+      await timeline.retainDeleted({
+        id,
+        title: null,
+        provider: "codex",
+        providerSessionId: null,
+        cwd: home,
+        createdAt: new Date().toISOString(),
+        labels: {},
+        workspaceId: null,
+        projectId: null,
+        parentId: null,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(rowBatches).toEqual([1000, 1]);
+    expect(textBatches).toEqual([1000, 1]);
     const expected = Array.from({ length: total }, (_, i) => i + 1);
     expect(rows).toEqual(expected);
     expect(chunks).toEqual(expected);
