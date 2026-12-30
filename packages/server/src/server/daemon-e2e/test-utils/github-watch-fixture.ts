@@ -4,7 +4,8 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import {
-  createTempGithubRepoName,
+  prepareGithubRepo,
+  failedGithubCreation,
   deleteTempGithubRepo,
 } from "../../test-utils/temp-github-repo.js";
 
@@ -70,12 +71,16 @@ export async function githubWatchFixture(root: string) {
         const response = parseHttpResponse(error.stdout);
         if (!response) throw error;
         error.stdout = response.body;
+        if (endpoint === "user/repos") error.message += ` (HTTP ${response.status})`;
         const retryMs = rateLimitDelay(response, attempt, Date.now());
         if (retryMs === undefined) throw error;
         if (attempt >= MAX_RATE_LIMIT_RETRIES || retryMs > remainingRetryMs) {
-          throw new Error(`GitHub fixture rate-limit retry budget exhausted for ${endpoint}.`, {
-            cause: error,
-          });
+          throw new Error(
+            `GitHub fixture rate-limit retry budget exhausted for ${endpoint} (HTTP ${response.status}).`,
+            {
+              cause: error,
+            },
+          );
         }
         remainingRetryMs -= retryMs;
         console.info(
@@ -90,19 +95,22 @@ export async function githubWatchFixture(root: string) {
     }
   }
 
-  const repoName = createTempGithubRepoName("change-request-watch");
-  const repository = await api<{ full_name: string }>(
-    "user/repos",
-    "-X",
-    "POST",
-    "-f",
-    `name=${repoName}`,
-    "-F",
-    "private=true",
-    "-F",
-    "auto_init=true",
-  );
-  const { full_name: slug } = repository;
+  const { repoName, repoFullName: slug } = prepareGithubRepo("change-request-watch");
+  try {
+    await api(
+      "user/repos",
+      "-X",
+      "POST",
+      "-f",
+      `name=${repoName}`,
+      "-F",
+      "private=true",
+      "-F",
+      "auto_init=true",
+    );
+  } catch (error) {
+    failedGithubCreation(slug, error);
+  }
   const repo = `repos/${slug}`;
   console.info(`GitHub watch fixture: ${slug}`);
   const close = () => deleteTempGithubRepo(slug);

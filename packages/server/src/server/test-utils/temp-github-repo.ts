@@ -8,9 +8,9 @@ export const TEMP_GITHUB_REPO_PREFIX = "paseotmp-";
 const deleteScopeReason = "Cannot confirm the delete_repo scope for the active GitHub token.";
 
 export function hasGithubDeleteScope(): boolean {
-  // The watch fixture explicitly targets github.com.
-  if (process.env.GH_HOST && process.env.GH_HOST !== "github.com") return false;
-  const result = spawnSync("gh", ["api", "-i", "user"], { encoding: "utf8" });
+  const result = spawnSync("gh", ["api", "--hostname", "github.com", "-i", "user"], {
+    encoding: "utf8",
+  });
   if (result.status !== 0 || result.error) return false;
   const [headers] = result.stdout.split(/\r?\n\r?\n/, 1);
   const scopes = /^x-oauth-scopes:[ \t]*([^\r\n]*)/im.exec(headers)?.[1];
@@ -23,25 +23,56 @@ export function skipTempGithubRepo(): boolean {
   return true;
 }
 
-export function createPrivateGithubRepo(category: string) {
+export function prepareGithubRepo(category: string) {
   const repoName = createTempGithubRepoName(category);
-  const repoFullName = execFileSync(
-    "gh",
-    [
-      "api",
-      "-X",
-      "POST",
-      "user/repos",
-      "-f",
-      `name=${repoName}`,
-      "-f",
-      "private=true",
-      "--jq",
-      ".full_name",
-    ],
-    { encoding: "utf8", stdio: "pipe" },
-  ).trim();
+  const owner = execFileSync("gh", ["api", "--hostname", "github.com", "user", "--jq", ".login"], {
+    encoding: "utf8",
+    stdio: "pipe",
+  }).trim();
+  const repoFullName = `${owner}/${repoName}`;
+  assertTempGithubRepo(repoFullName);
   return { repoName, repoFullName };
+}
+
+export function failedGithubCreation(fullName: string, error: unknown): never {
+  let failure = new Error(`Failed to create ${fullName}: ${error}`, { cause: error });
+  // A rejected POST may name an existing repository. Only undo uncertain writes.
+  if (/\bHTTP(?:\/[\d.]+)? 4\d\d\b/i.test(String(error))) throw failure;
+  try {
+    deleteTempGithubRepo(fullName);
+  } catch (cleanupError) {
+    if (!/\bHTTP(?:\/[\d.]+)? 404\b|\b404 not found\b/i.test(String(cleanupError))) {
+      failure = new AggregateError([failure, cleanupError], `${failure.message}\n${cleanupError}`, {
+        cause: failure,
+      });
+    }
+  }
+  throw failure;
+}
+
+export function createPrivateGithubRepo(category: string) {
+  const repo = prepareGithubRepo(category);
+  try {
+    execFileSync(
+      "gh",
+      [
+        "api",
+        "--hostname",
+        "github.com",
+        "-X",
+        "POST",
+        "user/repos",
+        "-f",
+        `name=${repo.repoName}`,
+        "-F",
+        "private=true",
+      ],
+      { stdio: "pipe" },
+    );
+  } catch (error) {
+    failedGithubCreation(repo.repoFullName, error);
+  }
+  return repo;
 }
 
 export function createTempGithubRepoName(category: string): string {
@@ -50,12 +81,18 @@ export function createTempGithubRepoName(category: string): string {
   return `${TEMP_GITHUB_REPO_PREFIX}${category}-${Date.now()}-${rand}`;
 }
 
-export function deleteTempGithubRepo(fullName: string): void {
+function assertTempGithubRepo(fullName: string): void {
   const tempRepo = new RegExp(`^\\w[\\w-]*/${TEMP_GITHUB_REPO_PREFIX}[\\w.-]+$`);
   if (!tempRepo.test(fullName)) {
     throw new Error(`${fullName} is not a temporary test repository`);
   }
-  const result = spawnSync("gh", ["repo", "delete", fullName, "--yes"], { encoding: "utf8" });
+}
+
+export function deleteTempGithubRepo(fullName: string): void {
+  assertTempGithubRepo(fullName);
+  const result = spawnSync("gh", ["repo", "delete", `github.com/${fullName}`, "--yes"], {
+    encoding: "utf8",
+  });
   if (result.status !== 0) {
     const reason = result.error?.message || result.stderr?.trim() || result.stdout?.trim();
     throw new Error(`Failed to delete ${fullName}: ${reason || result.signal || result.status}`);

@@ -19,7 +19,7 @@ function fakeGh(script: string): void {
 
 beforeEach(() => {
   bin = createTempDirSync("fake-gh-");
-  vi.stubEnv("GH_HOST", "github.com");
+  vi.stubEnv("GH_HOST", "other.invalid");
   vi.stubEnv("PATH", bin);
 });
 
@@ -49,7 +49,7 @@ posixTest(
 );
 
 posixTest("a deleted repository passes, and only that repository is named", () => {
-  fakeGh('test "$*" = "repo delete someone/paseotmp-ship-1 --yes"');
+  fakeGh('test "$*" = "repo delete github.com/someone/paseotmp-ship-1 --yes"');
   expect(() => deleteTempGithubRepo("someone/paseotmp-ship-1")).not.toThrow();
 });
 
@@ -62,7 +62,7 @@ posixTest.each([
   ["second account only", "X-OAuth-Scopes: read:user", 0, false],
 ] as const)("checks the active token: %s", (_, header, status, allowed) => {
   fakeGh(`case "$*" in
-    "api -i user") printf '${header}\\r\\n\\r\\n{}'; exit ${status} ;;
+    "api --hostname github.com -i user") printf '${header}\\r\\n\\r\\n{}'; exit ${status} ;;
     "auth status"*) echo "Token scopes: delete_repo"; echo "Token scopes: read:user" ;;
     *) exit 1 ;;
   esac`);
@@ -71,7 +71,7 @@ posixTest.each([
 
 posixTest("refuses repository creation without delete_repo", () => {
   fakeGh(
-    'if test "$*" = "api -i user"; then echo "X-OAuth-Scopes: repo"; else : > "$0.unexpected"; fi',
+    'if test "$*" = "api --hostname github.com -i user"; then echo "X-OAuth-Scopes: repo"; else : > "$0.unexpected"; fi',
   );
   expect(() => createPrivateGithubRepo("ship")).toThrow(/delete_repo/);
   expect(existsSync(path.join(bin, "gh.unexpected"))).toBe(false);
@@ -81,23 +81,69 @@ posixTest("missing gh denies creation", () => {
   expect(hasGithubDeleteScope()).toBe(false);
 });
 
-posixTest("creates only after a confirmed scope and uses the returned repository", () => {
+posixTest("creates only after a confirmed scope and uses the active owner", () => {
   fakeGh(`case "$*" in
-    "api -i user") echo "X-OAuth-Scopes: delete_repo"; : > "$0.checked" ;;
-    "api -X POST user/repos "*) test -f "$0.checked" || exit 1; echo "owner/paseotmp-test" ;;
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo"; : > "$0.checked" ;;
+    "api --hostname github.com user --jq .login") echo owner ;;
+    "api --hostname github.com -X POST user/repos "*) test -f "$0.checked" ;;
     *) exit 1 ;;
   esac`);
-  expect(createPrivateGithubRepo("test").repoFullName).toBe("owner/paseotmp-test");
+  const repo = createPrivateGithubRepo("test");
+  expect(repo.repoFullName).toBe(`owner/${repo.repoName}`);
 });
 
 posixTest("watch fixture keeps the setup failure when deletion fails", async () => {
   fakeGh(`case "$*" in
-    "api -i user") echo "X-OAuth-Scopes: delete_repo" ;;
-    *"user/repos "*) printf 'HTTP/2 201 Created\\r\\n\\r\\n{"full_name":"owner/paseotmp-watch"}' ;;
-    "repo delete owner/paseotmp-watch --yes") echo "deletion denied" >&2; exit 1 ;;
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo" ;;
+    "api --hostname github.com user --jq .login") echo owner ;;
+    "api --hostname github.com --include user/repos "*) printf 'HTTP/2 201 Created\\r\\n\\r\\n{"full_name":"owner/paseotmp-watch"}' ;;
+    "repo delete github.com/owner/paseotmp-change-request-watch-"*" --yes") echo "deletion denied" >&2; exit 1 ;;
     *) echo "setup failed" >&2; exit 1 ;;
   esac`);
   await expect(githubWatchFixture(bin)).rejects.toThrow(
-    /setup failed[\s\S]*owner\/paseotmp-watch[\s\S]*deletion denied/,
+    /setup failed[\s\S]*owner\/paseotmp-change-request-watch-[\s\S]*deletion denied/,
   );
+});
+
+for (const maker of ["private", "watch"]) {
+  posixTest.each(["success", "denied", "404"])(
+    "%s after lost POST response for " + maker,
+    async (outcome) => {
+      fakeGh(`case "$*" in
+      "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo" ;;
+      "api --hostname github.com user --jq .login") echo owner ;;
+      "api --hostname github.com "*"user/repos "*)
+        for arg do case "$arg" in name=*) echo "\${arg#name=}" > "$0.name" ;; esac; done
+        echo "response lost" >&2; exit 1 ;;
+      "repo delete github.com/owner/"*" --yes")
+        read name < "$0.name"
+        test "$3" = "github.com/owner/$name" || exit 1
+        : > "$0.deleted"
+        case "${outcome}" in
+          denied) echo "delete denied" >&2; exit 1 ;;
+          404) echo "HTTP 404: Not Found" >&2; exit 1 ;;
+        esac ;;
+      *) exit 1 ;;
+    esac`);
+      const create = async () =>
+        maker === "watch" ? githubWatchFixture(bin) : createPrivateGithubRepo("test");
+      await expect(create()).rejects.toThrow(
+        outcome === "denied"
+          ? /response lost[\s\S]*owner\/paseotmp-[\s\S]*delete denied/
+          : /^(?![\s\S]*404 Not Found)(?![\s\S]*HTTP 404)[\s\S]*response lost/,
+      );
+      expect(existsSync(path.join(bin, "gh.deleted"))).toBe(true);
+    },
+  );
+}
+
+posixTest("a rejected POST does not delete an existing repository", () => {
+  fakeGh(`case "$*" in
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo" ;;
+    "api --hostname github.com user --jq .login") echo owner ;;
+    *"user/repos "*) echo "HTTP 422: already exists" >&2; exit 1 ;;
+    "repo delete "*) : > "$0.deleted" ;;
+  esac`);
+  expect(() => createPrivateGithubRepo("test")).toThrow(/HTTP 422: already exists/);
+  expect(existsSync(path.join(bin, "gh.deleted"))).toBe(false);
 });

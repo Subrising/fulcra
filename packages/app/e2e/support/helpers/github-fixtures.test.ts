@@ -15,6 +15,7 @@ function fakeGh(script: string): void {
 beforeEach(() => {
   bin = mkdtempSync(path.join(tmpdir(), "fake-gh-"));
   vi.stubEnv("PATH", bin);
+  vi.stubEnv("GH_HOST", "other.invalid");
   writeFileSync(path.join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 });
 
@@ -35,7 +36,7 @@ posixTest.each([
   ["second account only", "X-OAuth-Scopes: read:user", 0, false],
 ] as const)("checks the active token: %s", (_, header, status, allowed) => {
   fakeGh(`case "$*" in
-    "api -i user") printf '${header}\\r\\n\\r\\n{}'; exit ${status} ;;
+    "api --hostname github.com -i user") printf '${header}\\r\\n\\r\\n{}'; exit ${status} ;;
     "auth status"*) echo "Token scopes: delete_repo"; echo "Token scopes: read:user" ;;
     *) exit 1 ;;
   esac`);
@@ -44,9 +45,9 @@ posixTest.each([
 
 posixTest("missing delete_repo prevents creation", async () => {
   fakeGh(`case "$*" in
-    "api -i user") echo "X-OAuth-Scopes: repo" ;;
-    "api user"*) echo owner ;;
-    "repo create"*) : > "$0.created"; exit 1 ;;
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: repo" ;;
+    "api --hostname github.com user"*) echo owner ;;
+    "api --hostname github.com -X POST user/repos "*) : > "$0.created"; exit 1 ;;
   esac`);
   await expect(createTempGithubRepo({ category: "test" })).rejects.toThrow(/delete_repo/);
   expect(existsSync(path.join(bin, "gh.created"))).toBe(false);
@@ -54,11 +55,12 @@ posixTest("missing delete_repo prevents creation", async () => {
 
 posixTest("reports both setup and deletion errors", async () => {
   fakeGh(`case "$*" in
-    "api -i user") echo "X-OAuth-Scopes: delete_repo" ;;
-    "api user"*) echo owner ;;
-    "repo create"*) exit 0 ;;
-    "auth token") echo "setup failed" >&2; exit 1 ;;
-    "repo delete"*) echo "deletion denied" >&2; exit 1 ;;
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo" ;;
+    "api --hostname github.com user"*) echo owner ;;
+    "api --hostname github.com -X POST user/repos "*) exit 0 ;;
+    "auth token --hostname github.com") echo "setup failed" >&2; exit 1 ;;
+    "repo delete github.com/owner/paseotmp-"*" --yes") echo "deletion denied" >&2; exit 1 ;;
+    *) exit 1 ;;
   esac`);
   await expect(createTempGithubRepo({ category: "test" })).rejects.toThrow(
     /setup failed[\s\S]*owner\/paseotmp-test-[\s\S]*deletion denied/,
@@ -71,10 +73,23 @@ posixTest("missing gh denies creation", () => {
 
 posixTest("reports deletion failure after successful setup", async () => {
   fakeGh(`case "$*" in
-    "api -i user") echo "X-OAuth-Scopes: delete_repo" ;;
-    "api user"*) echo owner ;;
-    "repo delete"*) echo "deletion denied"; exit 1 ;;
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo" ;;
+    "api --hostname github.com user"*) echo owner ;;
+    "repo delete github.com/owner/paseotmp-"*" --yes") echo "deletion denied"; exit 1 ;;
   esac`);
   const repo = await createTempGithubRepo({ category: "test" });
   await expect(repo.cleanup()).rejects.toThrow(/owner\/paseotmp-test-[\s\S]*deletion denied/);
+});
+
+posixTest("a rejected POST does not delete an existing repository", async () => {
+  fakeGh(`case "$*" in
+    "api --hostname github.com -i user") echo "X-OAuth-Scopes: delete_repo" ;;
+    "api --hostname github.com user --jq .login") echo owner ;;
+    "api --hostname github.com -X POST user/repos "*) echo "HTTP 422: already exists" >&2; exit 1 ;;
+    "repo delete "*) : > "$0.deleted" ;;
+  esac`);
+  await expect(createTempGithubRepo({ category: "test" })).rejects.toThrow(
+    /HTTP 422: already exists/,
+  );
+  expect(existsSync(path.join(bin, "gh.deleted"))).toBe(false);
 });
