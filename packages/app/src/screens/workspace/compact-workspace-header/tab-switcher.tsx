@@ -1,3 +1,4 @@
+import { archiveFromMenu } from "@/hooks/use-archive-agent";
 import { workspaceTabSwitcherPopoverLayout } from "../workspace-tab-layout";
 import { memo, useCallback, useMemo, useRef, useState, type ReactElement } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
@@ -254,6 +255,7 @@ function MobileWorkspaceTabOption({
   );
   const menuTestIDBase = `workspace-tab-menu-${tab.tabId}`;
   const menuEntries = buildWorkspaceTabMenuEntries({
+    onArchiveAgent: (agentId) => archiveFromMenu(workspace.serverId, agentId),
     surface: "mobile",
     tab,
     index: tabIndex,

@@ -29,7 +29,10 @@ export function addArchiveOptions(cmd: Command): Command {
   return cmd
     .description("Archive an agent (soft-delete)")
     .argument("<id>", "Agent ID, prefix, or name")
-    .option("--force", "Force archive running agent (interrupts active run first)");
+    .option(
+      "--force",
+      "Stop a running worker and archive it only if all archive checks pass, without transferring ledger items.",
+    );
 }
 
 export interface AgentArchiveOptions extends CommandOptions {
@@ -93,18 +96,16 @@ export async function archiveAgent(
       throw error;
     }
 
-    // Check if agent is running and reject unless --force is set
     if (agent.status === "running" && !options.force) {
       const error: CommandError = {
         code: "AGENT_RUNNING",
         message: `Agent ${agentId.slice(0, 7)} is currently running`,
-        details:
-          "Use --force to archive a running agent (it will interrupt the active run), or stop it first with: paseo agent stop. Use paseo agent delete to hard-delete it.",
+        details: "Use --force to stop and archive the agent if all archive checks pass.",
       };
       throw error;
     }
 
-    // Archive the agent
+    // The daemon checks protection before interrupting a running agent.
     const result = await client.archiveAgent(agentId);
 
     await client.close();
@@ -121,6 +122,17 @@ export async function archiveAgent(
   } catch (err) {
     await client.close().catch(() => {});
 
+    if (err instanceof Error && err.message.includes("owns open ledger item")) {
+      const reason =
+        "userMessage" in err && typeof err.userMessage === "string" ? err.userMessage : err.message;
+      const refusal: CommandError = {
+        code: "ARCHIVE_FAILED",
+        message:
+          reason +
+          " Use archive_agent with transferLedgerOwnership in the lead's own MCP session, or transfer the rows with ledger set before archiving.",
+      };
+      throw refusal;
+    }
     // Re-throw CommandError as-is
     if (err && typeof err === "object" && "code" in err) {
       throw err;

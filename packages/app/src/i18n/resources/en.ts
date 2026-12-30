@@ -2,6 +2,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  archiveGuard: {
+    title: "Protected session",
+    archive: "Archive session",
+    restore: "Restore session",
+    cancel: "Cancel",
+    dismiss: "Keep session",
+    resolve: "Resolve the items above before you try again.",
+    stop: "Archiving stops this session and removes its timers. Restoring the session will not restore its timers.",
+    resume: "Restore this session to the active list?",
+  },
   schedules: {
     title: "Schedules",
     active: "Active",

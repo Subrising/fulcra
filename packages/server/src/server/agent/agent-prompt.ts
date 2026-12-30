@@ -337,16 +337,12 @@ async function startAgentRunInner(
   return { disposition: "turn_started", started: promptStart.started };
 }
 
-/**
- * Clear the archived flag from a stored agent record.
- * Shared across Session (app/WS), MCP, and CLI so every surface that acts on
- * an archived agent unarchives it the same way.
- */
+/** Explicit restore only. Sending a message cannot restore an archived receiver. */
 export async function unarchiveAgentState(
   _agentStorage: AgentStorage,
   agentManager: AgentUnarchiveController,
   agentId: string,
-  updates?: { workspaceId?: string; labels?: Record<string, string | null> },
+  updates?: { workspaceId?: string; labels?: Record<string, string | null>; confirmed?: boolean },
 ): Promise<boolean> {
   const unarchived = await agentManager.unarchiveSnapshot(agentId, updates);
   if (!unarchived) return false;
@@ -377,11 +373,7 @@ export interface SendPromptToAgentParams {
   runOptions?: AgentRunOptions;
   /** Optional mode to set on the agent before the run starts. */
   sessionMode?: string;
-  /**
-   * Default true. When false, archived agents are skipped instead of being
-   * unarchived. Use false for system-injected prompts (chat mentions,
-   * schedule fires, notify-on-finish).
-   */
+  /** Retained for callers. No message may restore an archived recipient. */
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
@@ -493,7 +485,7 @@ async function resolvePromptSource(
 }
 
 /**
- * Full send-prompt orchestration: (optional unarchive) → load → (optional
+ * Full send-prompt orchestration: check receiver → load → (optional
  * mode change) → start run.
  *
  * Every surface that sends a prompt to an agent (Session/WS, MCP, CLI-through-MCP,
@@ -503,8 +495,7 @@ async function resolvePromptSource(
  * The prompt does not wait in the agent's message queue and does not sweep queued messages:
  * existing queued items stay in the queue until the turn settles or are explicitly promoted.
  *
- * When `unarchive` is false and the agent is archived, the call is a silent
- * no-op (returns the normal turn-start disposition) — the agent is not run.
+ * Reject an archived receiver before acknowledging delivery.
  */
 export async function sendPromptToAgent(
   params: SendDirectPromptParams,
@@ -547,7 +538,9 @@ export async function assertReceiverNotArchived(
   agentId: string,
 ): Promise<void> {
   if ((await storage.get(agentId))?.archivedAt) {
-    throw new Error("The receiver is archived. Restore it first.");
+    throw Object.assign(new Error("The receiver is archived. Restore it first."), {
+      code: "QUEUED_RECEIVER_CLOSED",
+    });
   }
 }
 
@@ -555,16 +548,7 @@ export async function assertReceiverNotArchived(
 export async function sendPreparedPromptToAgent(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
 ): Promise<PromptDispatchResult> {
-  // FULCRA(orchestration): a send never restores an archived chat (as Fulcra 0.2.48). A chat that only
-  // sleeps (closed, not archived) is loaded below and takes the send. `unarchive: false` stays silent.
-  if (params.unarchive === false) {
-    if ((await params.agentStorage.get(params.agentId))?.archivedAt) {
-      return { disposition: "turn_started", started: Promise.resolve() };
-    }
-  } else {
-    await assertReceiverNotArchived(params.agentStorage, params.agentId);
-  }
-
+  await assertReceiverNotArchived(params.agentStorage, params.agentId);
   await ensureAgentLoaded(params.agentId, {
     agentManager: params.agentManager,
     agentStorage: params.agentStorage,

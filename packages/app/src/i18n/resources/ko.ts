@@ -3,6 +3,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  archiveGuard: {
+    title: "보호된 세션",
+    archive: "세션 보관",
+    restore: "세션 복원",
+    cancel: "취소",
+    dismiss: "세션 유지",
+    resolve: "위의 문제를 해결한 후 다시 시도하세요.",
+    stop: "세션을 보관하면 이 세션이 중지되고 타이머가 삭제됩니다. 세션을 복원해도 타이머는 복원되지 않습니다.",
+    resume: "이 세션을 활성 세션 목록에 다시 추가할까요?",
+  },
   schedules: {
     title: "예약 작업",
     active: "활성",

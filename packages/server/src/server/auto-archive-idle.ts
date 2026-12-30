@@ -1,8 +1,8 @@
+import { ArchiveRefusal, readArchiveLedger } from "./agent/archive-guard.js";
 import type { Logger } from "pino";
 import type { AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
-import { defaultLedgerDir, readOpenLedgerRows } from "./ledger-items.js";
-import { stat } from "node:fs/promises";
+
 import {
   MAIN_ASSISTANT_ROLE,
   PARENT_AGENT_ID_LABEL,
@@ -186,6 +186,7 @@ export async function runAutoArchivePass(deps: AutoArchiveIdleDeps): Promise<str
       );
       return candidate.id;
     } catch (error) {
+      if (error instanceof ArchiveRefusal) continue;
       refused.set(candidate.id, stamps.get(candidate.id) ?? "");
       deps.logger.warn(
         { err: error, agentId: candidate.id },
@@ -202,8 +203,11 @@ export function startAutoArchiveIdle(deps: AutoArchiveIdleDeps): () => void {
   const timer = setInterval(() => {
     if (running) return;
     running = true;
-    void runAutoArchivePass(withRefused)
-      .catch((error) => deps.logger.warn({ err: error }, "Auto-archive pass failed"))
+    return runAutoArchivePass(withRefused)
+      .catch((error) => {
+        if (!(error instanceof ArchiveRefusal))
+          deps.logger.warn({ err: error }, "Auto-archive pass failed");
+      })
       .finally(() => {
         running = false;
       });
@@ -261,11 +265,7 @@ export function watchFinishedWorkers(input: {
   const { manager, storage } = input;
   const last = new Map<string, string>();
   const turns = new Map<string, string>();
-  const ledger = async () => {
-    const dir = defaultLedgerDir();
-    if (!(await stat(dir)).isDirectory()) throw new Error("Missing ledger directory");
-    return readOpenLedgerRows(dir, true);
-  };
+  const ledger = () => readArchiveLedger((message) => input.logger.warn(message), true);
   const lifecycleOf = (id: string) => manager.getAgent(id)?.lifecycle ?? null;
   const read = async () => {
     const records = await storage.listActive();

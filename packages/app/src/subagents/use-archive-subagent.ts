@@ -1,3 +1,4 @@
+import { archiveNoticeShown } from "@/utils/confirm-protected-archive";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { useCallback } from "react";
 import { useToast } from "@/contexts/toast-context";
@@ -28,7 +29,7 @@ export function useArchiveSubagent(): (address: AgentAddress) => void {
           confirm: confirmDialog,
           archiveAgent,
           reportError: (error) => {
-            toast.error(toErrorMessage(error));
+            if (!archiveNoticeShown(error)) toast.error(toErrorMessage(error));
           },
         },
       );

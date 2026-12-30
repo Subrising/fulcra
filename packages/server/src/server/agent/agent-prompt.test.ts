@@ -330,6 +330,19 @@ test("a send to an archived chat is refused and leaves it archived; a sleeping c
   try {
     await agentManager.archiveAgent(snapshot.id);
     await expect(send()).rejects.toThrow("The receiver is archived. Restore it first.");
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: snapshot.id,
+        prompt: "timer",
+        logger,
+        unarchive: false,
+      }),
+    ).rejects.toMatchObject({
+      code: "QUEUED_RECEIVER_CLOSED",
+      message: "The receiver is archived. Restore it first.",
+    });
     expect((await agentStorage.get(snapshot.id))?.archivedAt).toBeTruthy();
     expect(agentManager.getAgent(snapshot.id)).toBeNull();
 

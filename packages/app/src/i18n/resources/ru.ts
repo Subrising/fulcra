@@ -3,6 +3,16 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  archiveGuard: {
+    title: "Защищённый сеанс",
+    archive: "Архивировать сеанс",
+    restore: "Восстановить сеанс",
+    cancel: "Отмена",
+    dismiss: "Оставить сеанс",
+    resolve: "Устраните указанные выше проблемы и повторите попытку.",
+    stop: "При архивации сеанс остановится, а его таймеры будут удалены. Восстановление сеанса не вернёт таймеры.",
+    resume: "Вернуть этот сеанс в список активных сеансов?",
+  },
   schedules: {
     title: "Расписания",
     active: "Активные",

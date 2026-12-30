@@ -1260,3 +1260,36 @@ describe("WorkspaceArchive safety engine", () => {
     expect(spies.scheduleRefreshForCwd).not.toHaveBeenCalled();
   });
 });
+
+test("archive repair keeps a live lead without a stored record", async () => {
+  const { repoDir, paseoHome } = createGitRepo();
+  const live = {
+    id: "lead",
+    title: "Live lead",
+    labels: { "fulcra.role": "lead" },
+    workspaceId: "one",
+    lifecycle: "idle",
+  };
+  const { deps, spies } = createDeps({
+    paseoHome,
+    activeWorkspaces: [
+      {
+        workspaceId: "one",
+        cwd: repoDir,
+        kind: "directory",
+        worktreeRoot: null,
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: null,
+      },
+    ],
+    liveAgents: [live],
+  });
+  await expect(
+    createWorkspaceArchive(deps).archive({
+      requestId: "live",
+      force: true,
+      scope: { kind: "workspace", workspaceId: "one" },
+    }),
+  ).rejects.toThrow(/Live lead.*lead or owner/);
+  expect(spies.archiveAgent).not.toHaveBeenCalled();
+});

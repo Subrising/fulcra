@@ -8884,3 +8884,100 @@ describe("session agent_update and agent_stream ordering", () => {
     }
   });
 });
+
+test("archive guard resume refuses archived handles before restoring", async () => {
+  const messages: unknown[] = [];
+  const handle = { provider: "codex" as const, sessionId: "old" };
+  const restore = vi.fn(async () => false);
+  const session = createSessionForTest({
+    messages,
+    agentManager: { unarchiveSnapshot: restore },
+    agentStorage: {
+      listByProviderSession: async () => [
+        { id: "old", archivedAt: "2026-01-01", persistence: handle },
+      ],
+    },
+  });
+  try {
+    await session.handleMessage({ type: "resume_agent_request", handle, requestId: "resume" });
+    expect(restore).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ error: expect.stringContaining("Agent is archived.") }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
+  }
+});
+test.each(["cli", "browser", "mobile", "mcp", "hub"] as const)(
+  "archive guard restores a lead with confirmation only from app connections (%s)",
+  async (clientType) => {
+    const messages: unknown[] = [];
+    const record = { id: "lead", archivedAt: "2026-01-01", labels: { "fulcra.role": "lead" } };
+    const session = createSessionForTest({
+      messages,
+      agentStorage: { get: async () => record },
+      agentManager: {
+        getAgent: () => null,
+        unarchiveSnapshot: async (_: string, options: { confirmed?: boolean }) => {
+          if (!options.confirmed)
+            throw new Error(
+              "Restore refused: This session is a lead or owner. Confirm in the app.",
+            );
+          return false;
+        },
+      },
+    });
+    Object.assign(session, {
+      archiveClients: () => ({ sessions: [{ isCurrentSession: true, clientType }] }),
+    });
+    try {
+      await session.handleMessage({
+        type: "agent.unarchive.request",
+        agentId: "lead",
+        requestId: "r",
+        confirmed: true,
+      });
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          type: "agent.unarchive.response",
+          payload: expect.objectContaining({
+            error: ["mobile", "browser"].includes(clientType)
+              ? null
+              : expect.stringContaining("Restore refused"),
+          }),
+        }),
+      );
+    } finally {
+      await session.cleanup();
+    }
+  },
+);
+
+test("archive transfer proof ignores a real lead id supplied by a WebSocket client", async () => {
+  const messages: unknown[] = [];
+  const archiveAgentForClient = vi.fn(async () => ({ archivedAt: new Date().toISOString() }));
+  const session = createSessionForTest({ messages, agentManager: { archiveAgentForClient } });
+  try {
+    await session.handleMessage({
+      type: "archive_agent_request",
+      requestId: "forged",
+      agentId: "worker",
+      actorAgentId: "real-lead",
+      transferLedgerOwnership: true,
+    });
+    expect(archiveAgentForClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({
+          error: expect.stringContaining("Archive transfer requires this worker's current lead."),
+        }),
+      }),
+    );
+  } finally {
+    await session.cleanup();
+  }
+});

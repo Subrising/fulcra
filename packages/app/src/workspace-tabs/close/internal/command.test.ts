@@ -1227,6 +1227,7 @@ describe("closed-tab recovery and archive undo toast", () => {
       e.target.kind === "agent" ? e.target.agentId : e.target.kind,
     );
     expect(remainingIds).toEqual(["bulk-ok"]);
+    expect(openTabIds()).toContain(tFail);
   });
 
   it("caps utility-only bulk closes to the 10-entry stack without tagging Undo batches", async () => {
@@ -1263,4 +1264,149 @@ describe("closed-tab recovery and archive undo toast", () => {
     });
     expect(mainTabIds()).toEqual([keepTab, agentTab]);
   });
+});
+
+it("protected tab closes without archive or a prompt for running leads", async () => {
+  const { closeTab, daemon, dialog, closedTabs, toasts } = setup();
+  seedAgent("lead", { status: "running", labels: { "fulcra.role": "lead" } });
+  const id = open({ kind: "agent", agentId: "lead" });
+  await closeTab(WORKSPACE_KEY, id);
+  expect(dialog.prompts).toEqual([]);
+  expect(daemon.requests).toEqual([]);
+  expect(openTabIds()).not.toContain(id);
+  expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only");
+  expect(toasts).toEqual([]);
+});
+it("protected tab refused by host stays closed without an error toast", async () => {
+  const { closeTab, daemon, errors, closedTabs } = setup();
+  seedAgent("worker");
+  const id = open({ kind: "agent", agentId: "worker" });
+  daemon.archivePromiseFactory = async () => {
+    throw new Error("Archive refused: FU-1");
+  };
+  await closeTab(WORKSPACE_KEY, id);
+  await vi.waitFor(() =>
+    expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only"),
+  );
+  expect(errors).toEqual([]);
+  expect(openTabIds()).not.toContain(id);
+  expect(
+    useSessionStore.getState().sessions[SERVER_ID]?.agents.get("worker")?.archivedAt,
+  ).toBeNull();
+});
+it("repair guard closes immediately through a 30 second refusal", async () => {
+  const { closeTab, daemon, dialog, closedTabs, errors } = setup();
+  vi.useFakeTimers();
+  const fetchAgent = vi.fn(() => new Promise(() => {}));
+  Object.assign(daemon, { fetchAgent });
+  try {
+    seedAgent("worker");
+    const id = open({ kind: "agent", agentId: "worker" });
+    daemon.archivePromiseFactory = () =>
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("Archive refused: FU-1")), 30000),
+      );
+    const closing = closeTab(WORKSPACE_KEY, id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(openTabIds()).not.toContain(id);
+    expect(fetchAgent).not.toHaveBeenCalled();
+    await closing;
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only");
+    expect(errors).toEqual([]);
+    expect(dialog.prompts).toEqual([]);
+    expect(
+      useSessionStore.getState().sessions[SERVER_ID]?.agents.get("worker")?.archivedAt,
+    ).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("repair guard close other tabs retains structured refusals as layout only", async ({
+  onTestFinished,
+}) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  onTestFinished(() => warn.mockRestore());
+  const { closeTabs, daemon, dialog, closedTabs, errors } = setup();
+  seedAgent("lead");
+  open({ kind: "file", path: "stay" });
+  const id = open({ kind: "agent", agentId: "lead" });
+  dialog.answer(true);
+  Object.assign(daemon, {
+    closeItems: async () => ({
+      agents: [],
+      failedAgents: [{ agentId: "lead", error: "Cannot archive", reasons: ["Live workers"] }],
+    }),
+  });
+  await closeTabs(WORKSPACE_KEY, [id], "others");
+  await vi.waitFor(() =>
+    expect(closedTabs.getState()[WORKSPACE_KEY]?.[0]?.closeKind).toBe("layout-only"),
+  );
+  expect(openTabIds()).not.toContain(id);
+  expect(errors).toEqual([]);
+  expect(dialog.prompts).toHaveLength(1);
+  expect(warn).not.toHaveBeenCalledWith(
+    expect.stringContaining("Failed to bulk close"),
+    expect.anything(),
+  );
+  expect(useSessionStore.getState().sessions[SERVER_ID]?.agents.get("lead")?.archivedAt).toBeNull();
+});
+it("repair guard groups finished subagent refusals and marks the reported errors", async () => {
+  const { daemon, reconciler } = setup();
+  const { archiveNoticeShown } = await import("@/utils/confirm-protected-archive");
+  const show = vi
+    .spyOn(await import("@/utils/confirm-dialog"), "confirmDialog")
+    .mockResolvedValue(false);
+  try {
+    const errors: unknown[] = [];
+    const ids = ["a", "b"];
+    for (const id of ids) seedAgent(id, { title: "Worker " + id });
+    Object.assign(daemon, {
+      closeItems: async () => ({
+        agents: [],
+        failedAgents: ids.map((agentId) => ({
+          agentId,
+          error: "Archive refused: item " + agentId,
+          reasons: ["item " + agentId],
+        })),
+      }),
+    });
+    reconciler.setDesiredBatch(
+      ids.map((agentId) => ({
+        agentId,
+        serverId: SERVER_ID,
+        desired: "archived",
+        onError: (e: unknown) => errors.push(e),
+      })),
+      { immediate: true },
+    );
+    await Promise.all(ids.map((id) => reconciler.whenSettled(SERVER_ID, id)));
+    expect(show).toHaveBeenCalledTimes(1);
+    for (const id of ids) {
+      expect(show.mock.calls[0]![0].message).toContain("Worker " + id);
+      expect(show.mock.calls[0]![0].message).toContain("item " + id);
+    }
+    expect(errors.map(archiveNoticeShown)).toEqual([true, true]);
+  } finally {
+    show.mockRestore();
+  }
+});
+it("protected tab undo shows a refusal only once", async () => {
+  const { closeTab, reopenClosedTab, daemon, errors } = setup();
+  const show = vi
+    .spyOn(await import("@/utils/confirm-dialog"), "confirmDialog")
+    .mockResolvedValue(false);
+  try {
+    daemon.supportsUnarchiveAgent = true;
+    seedAgent("worker");
+    const id = open({ kind: "agent", agentId: "worker" });
+    await closeTab(WORKSPACE_KEY, id);
+    seedAgent("worker", { archivedAt: new Date() });
+    daemon.refreshErrors.set("worker", "Restore refused: FU-1");
+    reopenClosedTab(WORKSPACE_KEY);
+    await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+    expect(errors).toEqual([]);
+  } finally {
+    show.mockRestore();
+  }
 });
