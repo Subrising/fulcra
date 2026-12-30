@@ -157,6 +157,44 @@ describe("AgentStorage", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  test("startup completes a delete interrupted after retention", async () => {
+    const { openTestTimelineDatabase } = await import("./timeline/testing.js");
+    const { createStoredAgentTimeline } = await import("./timeline/index.js");
+    const file = path.join(tmpDir, "paseo.db");
+    const id = "removed";
+    for (const key of [id, "active"]) await storage.applySnapshot(createManagedAgent({ id: key }));
+    const recordFile = findRecordFile(storagePath, id);
+    const db = openTestTimelineDatabase(file);
+    const timeline = createStoredAgentTimeline(db);
+    await timeline.create({ agentId: id });
+    await timeline.append({ agentId: id }, [{ item: { type: "user_message", text: "keep" } }]);
+    await timeline.retainDeleted({
+      id,
+      title: null,
+      provider: "codex",
+      providerSessionId: null,
+      cwd: tmpDir,
+      createdAt: new Date().toISOString(),
+      labels: {},
+      workspaceId: null,
+      projectId: null,
+      parentId: null,
+    });
+    db.close();
+    const reopened = openTestTimelineDatabase(file);
+    try {
+      const next = createStoredAgentTimeline(reopened);
+      const restarted = new AgentStorage(storagePath, logger);
+      await restarted.initialize(next);
+      expect(existsSync(recordFile)).toBe(false);
+      expect((await restarted.listAll()).map((record) => record.id)).toEqual(["active"]);
+      expect(await next.readRows({ agentId: id })).toHaveLength(1);
+      expect(next.isRetained(id)).toBe(true);
+    } finally {
+      reopened.close();
+    }
+  });
+
   test("Fulcra migration keeps costs, notices and interruption markers across a fresh snapshot", async () => {
     const id = "worker";
     const now = new Date().toISOString();

@@ -1,3 +1,4 @@
+import { deletedPlacement } from "./agent/deleted-history.js";
 import { checkWorkspaces } from "./workspace-archive/protection.js";
 import {
   ArchiveRefusal,
@@ -4643,25 +4644,48 @@ export class Session {
 
     try {
       try {
-        await closeAgentCommand({ agentManager: this.agentManager }, agentId);
-      } catch (error) {
-        this.sessionLogger.warn(
-          { err: error, agentId },
-          `Failed to close agent ${agentId} during delete`,
-        );
-      }
-
-      // Drain queued persistence from the just-closed agent before removing its
-      // durable snapshot, otherwise an in-flight background write can recreate it.
-      await this.agentManager.flush();
-
-      // History goes before the record: if it cannot be removed, the request fails and the record
-      // stays, so the user still sees the agent, can keep using it, and can delete it again.
-      try {
-        await this.agentManager.deleteAgentState(agentId);
+        const placement =
+          knownAgent && !knownAgent.internal
+            ? await deletedPlacement(knownAgent, this.workspaceRegistry)
+            : null;
+        try {
+          await closeAgentCommand({ agentManager: this.agentManager }, agentId);
+        } catch (error) {
+          this.sessionLogger.warn(
+            { err: error, agentId },
+            `Failed to close agent ${agentId} during delete`,
+          );
+        }
+        await this.agentManager.flush();
+        // Closing can fail after the manager has already released the session.
+        if (this.agentManager.getAgent(agentId)) {
+          abandonAgentDeleteIfSupported(this.agentStorage, agentId);
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: "delete_agent_request",
+              error: "The agent was not deleted because it is still running. Try again.",
+              code: "agent_still_running",
+            },
+          });
+          return;
+        }
+        if (placement) await this.agentManager.retainDeletedAgent(placement);
+        else if (knownAgent?.internal) await this.agentManager.deleteAgentState(agentId);
       } catch (error) {
         abandonAgentDeleteIfSupported(this.agentStorage, agentId);
-        throw error;
+        this.sessionLogger.error({ err: error, agentId }, "Failed to retain history");
+        this.emit({
+          type: "rpc_error",
+          payload: {
+            requestId,
+            requestType: "delete_agent_request",
+            error: "The agent was not deleted because its history could not be saved. Try again.",
+            code: "agent_history_retention_failed",
+          },
+        });
+        return;
       }
       await this.agentStorage.remove(agentId);
       // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.

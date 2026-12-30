@@ -1,3 +1,4 @@
+import { type DeletedPlacement } from "../../deleted-history.js";
 import { TimelineDeliveryHistory, type TimelineDelivery } from "../../timeline-delivery.js";
 import { randomUUID } from "node:crypto";
 import type {
@@ -214,6 +215,19 @@ export class AgentTimeline {
     private readonly backend: AgentTimelineBackend = new MemoryTimelineBackend(),
     private readonly memory: AgentTimelineBackend = new MemoryTimelineBackend(),
   ) {}
+
+  isRetained(id: string): boolean {
+    return this.backend.retention?.has(id) ?? false;
+  }
+
+  retainDeleted(placement: DeletedPlacement): Promise<void> {
+    const scope = { agentId: placement.id };
+    return this.run(scope, () => {
+      const retention = this.backendFor(scope).retention;
+      if (!retention) throw new Error("Durable history is unavailable");
+      return retention.save(placement);
+    });
+  }
 
   /** Keep the old epoch, sequence numbers and receipts. Never replace a concurrent writer. */
   importJournal(

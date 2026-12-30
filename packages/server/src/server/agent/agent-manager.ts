@@ -1,3 +1,4 @@
+import type { DeletedPlacement } from "./deleted-history.js";
 import {
   archiveChild,
   assertFreshArchiveOwnership,
@@ -3742,6 +3743,7 @@ export class AgentManager {
    * running keeps its plugin tools.
    */
   private async launchAgent<T>(agentId: string, launch: () => Promise<T>): Promise<T> {
+    if (this.timeline.isRetained(agentId)) throw new Error("Agent id is retained");
     this.launchingAgents.add(agentId);
     try {
       return await launch();
@@ -3948,6 +3950,7 @@ export class AgentManager {
 
   /** Whether the timeline holds the agent's history, so reads need no provider session. */
   async hasStoredHistory(agentId: string): Promise<boolean> {
+    if (this.timeline.isRetained(agentId)) return false;
     return (await this.timeline.describe({ agentId })) !== null;
   }
 
@@ -7342,6 +7345,18 @@ export class AgentManager {
     return submittedRow.providerMessageId;
   }
 
+  async retainDeletedAgent(placement: DeletedPlacement): Promise<void> {
+    const id = placement.id;
+    await this.runLifecycleMutation(id, async () => {
+      await this.preflightArchiveDescendants(id);
+      if (this.agents.has(id) || this.launchingAgents.has(id))
+        throw new Error("Agent is still running");
+      await this.importLegacyHistory(id);
+      await this.timeline.retainDeleted(placement);
+      this.discardRuntimeState(id);
+    });
+  }
+
   async deleteAgentState(agentId: string): Promise<void> {
     await this.preflightArchiveDescendants(agentId);
     await this.discardRetainedAgentState(agentId);
@@ -7382,6 +7397,7 @@ export class AgentManager {
   }
 
   async getLastAssistantMessage(agentId: string, turnId?: string): Promise<string | null> {
+    if (this.timeline.isRetained(agentId)) return null;
     const scope: TimelineScope = { agentId };
     if (!(await this.timeline.describe(scope))) {
       return null;
@@ -10328,6 +10344,7 @@ export class AgentManager {
     id: string,
   ): Promise<Pick<AgentTimeline, "readRows" | "fetch" | "readPrompts">> {
     const normalizedId = validateAgentId(id, "requireHistory");
+    if (this.timeline.isRetained(normalizedId)) throw new AgentNotFoundError(normalizedId);
     if (this.agents.has(normalizedId) || (await this.timeline.describe({ agentId: normalizedId })))
       return this.timeline;
     if (this.archivedJournalDir && (await this.hasArchivedJournal(normalizedId))) {
@@ -10355,6 +10372,7 @@ export class AgentManager {
    * read from what is stored. A loaded parent must be public.
    */
   private requirePublicParent(id: string): void {
+    if (this.timeline.isRetained(id)) throw new AgentNotFoundError(id);
     if (this.agents.has(id)) this.requirePublicAgent(id);
   }
 

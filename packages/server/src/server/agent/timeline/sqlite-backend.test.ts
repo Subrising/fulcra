@@ -566,3 +566,58 @@ describe("SQLite timeline reads", () => {
     database.close();
   });
 });
+
+describe("deleted chat retention", () => {
+  const placement = {
+    id: scope.agentId,
+    title: "test",
+    provider: "codex",
+    providerSessionId: null,
+    cwd: ".",
+    labels: {},
+    parentId: null,
+    workspaceId: null,
+    projectId: null,
+    createdAt: TIMESTAMP,
+  };
+  it("keeps parent and child rows after restart and refuses id reuse and removal", async () => {
+    const file = nextTestDatabasePath();
+    const database = openTestTimelineDatabase(file);
+    const timeline = new AgentTimeline(new SqliteTimelineBackend(database));
+    await timeline.create(scope, { epoch: "e" });
+    await timeline.append(scope, [entry({ type: "user_message", text: "question" })]);
+    const child = { ...scope, subagentId: "child" };
+    await timeline.recordChild(child, () => descriptor("child", null));
+    await timeline.recordChildEntries(child, [
+      entry({ type: "assistant_message", text: "answer" }),
+    ]);
+    const before = dumpTables(database);
+    await timeline.retainDeleted(placement);
+    await timeline.retainDeleted(placement);
+    database.close();
+    const reopened = openTestTimelineDatabase(file);
+    const next = new AgentTimeline(new SqliteTimelineBackend(reopened));
+    expect(next.isRetained(scope.agentId)).toBe(true);
+    await expect(next.delete(scope)).rejects.toThrow(/retained/);
+    await expect(next.create(scope, { epoch: "new" })).rejects.toThrow(/retained/);
+    expect(dumpTables(reopened)).toEqual(before);
+    expect(reopened.read((sql) => sql.all("SELECT agent_id FROM retained_agents"))).toEqual([
+      { agent_id: scope.agentId },
+    ]);
+  });
+
+  it("rolls back on a failed save and leaves history writable", async () => {
+    const db = openTestTimelineDatabase();
+    const timeline = new AgentTimeline(new SqliteTimelineBackend(db));
+    await timeline.create(scope, { epoch: "e" });
+    db.write((sql) =>
+      sql.exec(
+        "CREATE TRIGGER refuse AFTER INSERT ON retained_agents BEGIN SELECT RAISE(ABORT,'full'); END",
+      ),
+    );
+    await expect(timeline.retainDeleted(placement)).rejects.toThrow("full");
+    expect(timeline.isRetained(scope.agentId)).toBe(false);
+    await timeline.append(scope, [entry({ type: "assistant_message", text: "retry" })]);
+    expect(await timeline.readRows(scope)).toHaveLength(1);
+  });
+});

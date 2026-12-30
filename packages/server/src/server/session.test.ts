@@ -318,6 +318,7 @@ vi.mock("./worktree-bootstrap.js", async (importOriginal) => {
 });
 
 interface SessionForTestOptions {
+  realAgents?: Pick<SessionOptions, "agentManager" | "agentStorage">;
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
@@ -493,6 +494,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
   };
+  Object.assign(sessionOptions, options.realAgents);
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
 }
@@ -8883,6 +8885,208 @@ describe("session agent_update and agent_stream ordering", () => {
       await session.cleanup();
     }
   });
+});
+
+test.each([
+  "archived",
+  "running",
+  "retry",
+  "close failed after release",
+  "close failed while running",
+])("delete request retains saved rows for %s", async (state) => {
+  const { AgentManager } = await import("./agent/agent-manager.js");
+  const { AgentStorage } = await import("./agent/agent-storage.js");
+  const { MockLoadTestAgentClient } = await import("./agent/providers/mock-load-test-agent.js");
+  const { createStoredAgentTimeline } = await import("./agent/timeline/index.js");
+  const { openTestTimelineDatabase } = await import("./agent/timeline/testing.js");
+  const home = mkdtempSync(join(tmpdir(), "delete-request-"));
+  const logger = pino({ level: "silent" });
+  const agentStorage = new AgentStorage(join(home, "agents"), logger);
+  const db = openTestTimelineDatabase(join(home, "paseo.db"));
+  const timeline = createStoredAgentTimeline(db);
+  const agentManager = new AgentManager({
+    clients: { mock: new MockLoadTestAgentClient() },
+    registry: agentStorage,
+    timeline,
+    logger,
+  });
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    paseoHome: home,
+    realAgents: { agentStorage, agentManager },
+    messages,
+  });
+  try {
+    const agent = await agentManager.createAgent({ provider: "mock", cwd: home }, undefined, {
+      workspaceId: undefined,
+    });
+    const scope = { agentId: agent.id };
+    await timeline.append(scope, [{ item: { type: "user_message", text: "keep" } }]);
+    if (state === "archived") await agentManager.archiveAgent(agent.id);
+    const stream =
+      state === "running" || state === "close failed while running"
+        ? agentManager.streamAgent(agent.id, "Hold a running shell tool call for 30000ms")
+        : null;
+    if (stream) {
+      let event = await stream.next();
+      while (
+        !event.done &&
+        !(event.value.type === "timeline" && event.value.item.type === "tool_call")
+      )
+        event = await stream.next();
+      expect(agentManager.getAgent(agent.id)?.lifecycle).toBe("running");
+    }
+    await agentManager.flush();
+    const before = await timeline.readRows(scope);
+    const request = {
+      type: "delete_agent_request" as const,
+      agentId: agent.id,
+      requestId: "remove",
+    };
+    if (state === "close failed after release") {
+      const close = agentManager.closeAgent.bind(agentManager);
+      vi.spyOn(agentManager, "closeAgent").mockImplementationOnce(async (id) => {
+        await close(id);
+        throw new Error("Final snapshot failed");
+      });
+    }
+    if (state === "close failed while running") {
+      vi.spyOn(agentManager, "closeAgent").mockRejectedValueOnce(new Error("Close failed"));
+      await session.handleMessage({ ...request, requestId: "busy" });
+      expect(messages).toContainEqual({
+        type: "rpc_error",
+        payload: {
+          requestId: "busy",
+          requestType: request.type,
+          code: "agent_still_running",
+          error: "The agent was not deleted because it is still running. Try again.",
+        },
+      });
+      expect(agentManager.getAgent(agent.id)?.lifecycle).toBe("running");
+      expect(timeline.isRetained(agent.id)).toBe(false);
+      await agentStorage.setTitle(agent.id, "Still open");
+      expect((await agentStorage.get(agent.id))?.title).toBe("Still open");
+    }
+    if (state === "retry") {
+      db.write((sql) =>
+        sql.exec(
+          "CREATE TRIGGER deny_save AFTER INSERT ON retained_agents BEGIN SELECT RAISE(ABORT,'full'); END",
+        ),
+      );
+      await session.handleMessage({ ...request, requestId: "failed" });
+      expect(messages).toContainEqual({
+        type: "rpc_error",
+        payload: {
+          requestId: "failed",
+          requestType: request.type,
+          code: "agent_history_retention_failed",
+          error: "The agent was not deleted because its history could not be saved. Try again.",
+        },
+      });
+      await agentStorage.setTitle(agent.id, "Retry");
+      expect((await new AgentStorage(join(home, "agents"), logger).get(agent.id))?.title).toBe(
+        "Retry",
+      );
+      expect(await agentManager.getTimelineRows(agent.id)).toEqual(before);
+      db.write((sql) => sql.exec("DROP TRIGGER deny_save"));
+    }
+    await session.handleMessage(request);
+    expect(messages).toContainEqual({
+      type: "agent_deleted",
+      payload: { agentId: agent.id, requestId: "remove" },
+    });
+    await stream?.return(undefined);
+    expect(await agentStorage.get(agent.id)).toBeNull();
+    expect(await timeline.readRows(scope)).toEqual(before);
+    await session.handleMessage({ ...request, requestId: "again" });
+    expect(messages).toContainEqual({
+      type: "agent_deleted",
+      payload: { agentId: agent.id, requestId: "again" },
+    });
+    expect(await timeline.readRows(scope)).toEqual(before);
+  } finally {
+    await session.cleanup();
+    await agentManager.flush();
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("deleting a lead chat is refused at both looks and keeps its record and history", async () => {
+  const { AgentManager } = await import("./agent/agent-manager.js");
+  const { AgentStorage } = await import("./agent/agent-storage.js");
+  const { MockLoadTestAgentClient } = await import("./agent/providers/mock-load-test-agent.js");
+  const { createStoredAgentTimeline } = await import("./agent/timeline/index.js");
+  const { openTestTimelineDatabase } = await import("./agent/timeline/testing.js");
+  const home = mkdtempSync(join(tmpdir(), "delete-lead-"));
+  const logger = pino({ level: "silent" });
+  const agentStorage = new AgentStorage(join(home, "agents"), logger);
+  const db = openTestTimelineDatabase(join(home, "paseo.db"));
+  const timeline = createStoredAgentTimeline(db);
+  const agentManager = new AgentManager({
+    clients: { mock: new MockLoadTestAgentClient() },
+    registry: agentStorage,
+    timeline,
+    logger,
+  });
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    paseoHome: home,
+    realAgents: { agentStorage, agentManager },
+    messages,
+  });
+  try {
+    const { id } = await agentManager.createAgent({ provider: "mock", cwd: home }, undefined, {
+      workspaceId: undefined,
+      labels: { "fulcra.role": "lead" },
+    });
+    await timeline.append({ agentId: id }, [{ item: { type: "user_message", text: "keep" } }]);
+    await agentManager.flush();
+    const rows = await timeline.readRows({ agentId: id });
+    const expectKept = async () => {
+      expect(await agentStorage.get(id)).toMatchObject({ id });
+      expect(timeline.isRetained(id)).toBe(false);
+      expect(await timeline.readRows({ agentId: id })).toEqual(rows);
+    };
+
+    // First look: the request stops before the chat is closed.
+    await session.handleMessage({ type: "delete_agent_request", agentId: id, requestId: "lead" });
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({
+          requestId: "lead",
+          error: expect.stringContaining("Archive refused"),
+        }),
+      }),
+    );
+    expect(agentManager.getAgent(id)).not.toBeNull();
+    await expectKept();
+
+    // Second look: the chat became protected while it closed.
+    await agentManager.closeAgent(id);
+    await agentManager.flush();
+    await expect(
+      agentManager.retainDeletedAgent({
+        id,
+        title: null,
+        provider: "mock",
+        providerSessionId: null,
+        labels: {},
+        cwd: home,
+        workspaceId: null,
+        projectId: null,
+        createdAt: new Date().toISOString(),
+        parentId: null,
+      }),
+    ).rejects.toThrow("Archive refused");
+    await expectKept();
+  } finally {
+    await session.cleanup();
+    await agentManager.flush();
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("archive guard resume refuses archived handles before restoring", async () => {

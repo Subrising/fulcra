@@ -1327,7 +1327,7 @@ async function assemblePaseoDaemon({
     agentManager,
     agentStorage,
   );
-  await agentStorage.initialize();
+  await agentStorage.initialize(timeline);
   await agentManager.workAcceptance?.recover(async (id) =>
     Boolean((await agentStorage.get(id))?.archivedAt),
   );
