@@ -9012,6 +9012,83 @@ test.each([
   }
 });
 
+test("deleting a lead chat is refused at both looks and keeps its record and history", async () => {
+  const { AgentManager } = await import("./agent/agent-manager.js");
+  const { AgentStorage } = await import("./agent/agent-storage.js");
+  const { MockLoadTestAgentClient } = await import("./agent/providers/mock-load-test-agent.js");
+  const { createStoredAgentTimeline } = await import("./agent/timeline/index.js");
+  const { openTestTimelineDatabase } = await import("./agent/timeline/testing.js");
+  const home = mkdtempSync(join(tmpdir(), "delete-lead-"));
+  const logger = pino({ level: "silent" });
+  const agentStorage = new AgentStorage(join(home, "agents"), logger);
+  const db = openTestTimelineDatabase(join(home, "paseo.db"));
+  const timeline = createStoredAgentTimeline(db);
+  const agentManager = new AgentManager({
+    clients: { mock: new MockLoadTestAgentClient() },
+    registry: agentStorage,
+    timeline,
+    logger,
+  });
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    paseoHome: home,
+    realAgents: { agentStorage, agentManager },
+    messages,
+  });
+  try {
+    const { id } = await agentManager.createAgent({ provider: "mock", cwd: home }, undefined, {
+      workspaceId: undefined,
+      labels: { "fulcra.role": "lead" },
+    });
+    await timeline.append({ agentId: id }, [{ item: { type: "user_message", text: "keep" } }]);
+    await agentManager.flush();
+    const rows = await timeline.readRows({ agentId: id });
+    const expectKept = async () => {
+      expect(await agentStorage.get(id)).toMatchObject({ id });
+      expect(timeline.isRetained(id)).toBe(false);
+      expect(await timeline.readRows({ agentId: id })).toEqual(rows);
+    };
+
+    // First look: the request stops before the chat is closed.
+    await session.handleMessage({ type: "delete_agent_request", agentId: id, requestId: "lead" });
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({
+          requestId: "lead",
+          error: expect.stringContaining("Archive refused"),
+        }),
+      }),
+    );
+    expect(agentManager.getAgent(id)).not.toBeNull();
+    await expectKept();
+
+    // Second look: the chat became protected while it closed.
+    await agentManager.closeAgent(id);
+    await agentManager.flush();
+    await expect(
+      agentManager.retainDeletedAgent({
+        id,
+        title: null,
+        provider: "mock",
+        providerSessionId: null,
+        labels: {},
+        cwd: home,
+        workspaceId: null,
+        projectId: null,
+        createdAt: new Date().toISOString(),
+        parentId: null,
+      }),
+    ).rejects.toThrow("Archive refused");
+    await expectKept();
+  } finally {
+    await session.cleanup();
+    await agentManager.flush();
+    db.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("archive guard resume refuses archived handles before restoring", async () => {
   const messages: unknown[] = [];
   const handle = { provider: "codex" as const, sessionId: "old" };
