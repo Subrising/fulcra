@@ -6,7 +6,7 @@ import { dirname, join, resolve, relative } from "node:path";
 import { parseArgs } from "node:util";
 
 export const source = (file) => /\.[cm]?[jt]sx?$/.test(file);
-export const isTest = (file) => /\.(test|spec)\.|(^|\/)e2e\//.test(file);
+import { isTest } from "./paths.mjs";
 export function context() {
   const {
     values: { repo, base, head, kind, out },
@@ -23,12 +23,26 @@ export function context() {
       maxBuffer: 64e6,
       stdio: ["ignore", "pipe", "pipe"],
     });
-  const files = git("diff", "--name-only", "--no-renames", "--diff-filter=AM", "-z", base, head)
-    .split("\0")
-    .filter(Boolean);
+  const diff = (...args) => git("diff", "--text", "--no-ext-diff", "--no-textconv", "-M", ...args);
+  const entries = diff("--name-status", "-z", base, head).split("\0");
+  const files = [],
+    removed = [],
+    renames = new Map();
+  for (let i = 0; entries[i]; ) {
+    const status = entries[i++],
+      from = entries[i++];
+    const file = status.startsWith("R") ? entries[i++] : from;
+    if (file !== from) renames.set(file, from);
+    if (status === "D") removed.push(file);
+    else files.push(file);
+  }
+  const original = (file) => renames.get(file) ?? file;
   const tracked = new Set(git("ls-tree", "-rz", "--name-only", base).split("\0"));
+  const existed = (file) => tracked.has(original(file));
   const read = (ref, file) =>
-    ref === base && !tracked.has(file) ? "" : git("show", ref + ":" + file);
+    ref === base && !existed(file)
+      ? ""
+      : git("show", ref + ":" + (ref === base ? original(file) : file));
   const tools = process.env.PR_TOOLS_ROOT || root;
   const ts = createRequire(join(tools, "package.json"))("typescript");
   function parse(file, text, visit = () => {}) {
@@ -48,20 +62,54 @@ export function context() {
     walk(ast, "");
     return functions;
   }
-  return { root, base, head, kind, out, git, files, read, parse, ts, tools, tracked };
+  return {
+    root,
+    base,
+    head,
+    kind,
+    out,
+    git,
+    files,
+    read,
+    parse,
+    ts,
+    tools,
+    existed,
+    original,
+    removed,
+    diff,
+  };
 }
 
-function checkCatch(ts, n, report, line, lines) {
-  if (ts.isCallExpression(n) && n.expression.name?.text === "catch") {
-    const fn = n.arguments[0],
-      body = fn?.body;
-    if (
-      body &&
-      (body.getText() === "undefined" || body.statements?.length === 0) &&
-      !/(?:\/\/|\/\*)\s*\w/.test(fn.getFullText() + lines[line - 1])
-    )
-      report(line, "Explain the empty catch or handle the error.");
+function checkHandler(ts, n, report, ast, file) {
+  const line = (node) => ast.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+  if (
+    ts.isPropertyAccessExpression(n) &&
+    n.name.text === "only" &&
+    (isTest(file) || /(^|\/)e2e\//.test(file)) &&
+    /^(?:test(?:\.describe)?|it|describe)$/.test(n.expression.getText())
+  )
+    report(line(n.name), "no-focused-tests: remove .only");
+  checkCatch(ts, n, report, line);
+}
+function checkCatch(ts, n, report, line) {
+  const clause = ts.isCatchClause(n);
+  if (!clause && !(ts.isCallExpression(n) && n.expression.name?.text === "catch")) return;
+  const handler = clause ? n.block : n.arguments[0];
+  const body = clause ? handler : handler?.body;
+  if (!body || /\/\*\s*\w|\/\/\s*\w/.test(handler.getText())) return;
+  let value = body;
+  if (ts.isBlock(body)) {
+    if (body.statements.length > 1) return;
+    const statement = body.statements[0];
+    if (statement && !ts.isReturnStatement(statement)) return;
+    value = statement?.expression;
   }
+  if (!value || ["undefined", "null"].includes(value.getText()))
+    report(
+      line(clause ? n : n.expression.name),
+      "no-empty: explain the empty catch or handle the error.",
+    );
 }
 function prepare(dir, ctx, errors) {
   const { base, head, git, files, read, parse, ts } = ctx;
@@ -70,15 +118,9 @@ function prepare(dir, ctx, errors) {
   const info = new Map();
   for (const file of changed) {
     const added = new Set();
-    for (const [, start, count] of git(
-      "diff",
-      "--no-renames",
-      "-U0",
-      base,
-      head,
-      "--",
-      file,
-    ).matchAll(/^@@ .*?\+(\d+)(?:,(\d+))? @@/gm)) {
+    for (const [, start, count] of ctx
+      .diff("-U0", base, head, "--", ctx.original(file), file)
+      .matchAll(/^@@ .*?\+(\d+)(?:,(\d+))? @@/gm)) {
       for (let i = 0; i < Number(count ?? 1); i++) added.add(Number(start) + i);
     }
     const text = read(head, file),
@@ -101,7 +143,7 @@ function prepare(dir, ctx, errors) {
     let manifest;
     const current = parse(file, text, (n, ast) => {
       const line = ast.getLineAndCharacterOfPosition(n.getStart()).line + 1;
-      checkCatch(ts, n, report, line, lines);
+      checkHandler(ts, n, report, ast, file);
       const spec =
         n.moduleSpecifier?.text ??
         (ts.isCallExpression(n) && ["require", "import"].includes(n.expression.getText())
@@ -135,8 +177,7 @@ function prepare(dir, ctx, errors) {
     ]) {
       const path = join(dir, tree, file);
       mkdirSync(dirname(path), { recursive: true });
-      // Oxlint recognises Vitest imports. Keep Playwright calls on their original lines.
-      writeFileSync(path, code.replace(/(from\s*["'])@playwright\/test(["'])/g, "$1vitest$2"));
+      writeFileSync(path, code);
     }
   }
   return info;

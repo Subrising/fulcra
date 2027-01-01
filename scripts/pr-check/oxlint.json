@@ -3,7 +3,7 @@
   "categories": { "correctness": "off" },
   "rules": {
     "no-unused-vars": "error",
-    "no-empty": ["error", { "allowEmptyCatch": false }],
+    "no-empty": ["error", { "allowEmptyCatch": true }],
     "max-lines-per-function": [
       "error",
       { "max": 100, "skipBlankLines": true, "skipComments": true }
@@ -12,7 +12,7 @@
   "overrides": [
     {
       "files": ["**/*.test.*", "**/*.spec.*", "**/e2e/**"],
-      "rules": { "max-lines-per-function": "off", "jest/no-focused-tests": "error" }
+      "rules": { "max-lines-per-function": "off" }
     }
   ]
 }

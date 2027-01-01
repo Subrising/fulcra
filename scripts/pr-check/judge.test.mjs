@@ -89,7 +89,7 @@ test("a repair and direct importers by name and relative path", (t) => {
 });
 test("empty blast radius, placeholders, template, order and repeated parts", (t) => {
   const { facts } = repo(t, {}, { [path]: good });
-  for (const value of ["", "<!-- server -->", "-", "none", "N/A", "todo", "### server"])
+  for (const value of ["", "<!-- server -->", "-", "none", "N/A", "todo", "## server"])
     assert.match(check(facts, body.replace(/server and cli.*/, value)), /Blast radius/);
   for (const placeholder of ["- TODO", "**None**", "N/A", "<!-- words -->", "---"]) {
     assert.match(check(facts, body.replace("The wire format.", placeholder)), /Not changed/);
@@ -338,13 +338,13 @@ esac`,
         GH_REPO: "Subrising/fulcra",
         GITHUB_STEP_SUMMARY: join(cwd, "summary"),
         PASS_REASON: reason,
-        FULCRA_PRIVATE_PATTERNS: "private-text",
+        FULCRA_PRIVATE_PATTERNS: 'private-text\nraw & "quoted"',
       },
     });
   }
   const temp = join(cwd, "temp");
   mkdirSync(temp);
-  for (const file of ["judge.mjs", "facts.mjs", "body.mjs", "paths.json"])
+  for (const file of ["judge.mjs", "facts.mjs", "body.mjs", "paths.mjs", "paths.json"])
     put("temp/pr-check/" + file, readFileSync(new URL(file, import.meta.url)));
   put(
     "temp/check-machine-data.mjs",
@@ -354,6 +354,8 @@ esac`,
   const reason = "Reviewed the stop $(touch unsafe)";
   assert.notEqual(call(body + " private-text", reason).status, 0);
   assert.notEqual(call(body, reason + " private-text").status, 0);
+  put("temp/pr-check/paths.json", JSON.stringify({ parser: 'raw & "quoted"' }));
+  assert.equal(call(body, reason).status, 2);
   put("temp/pr-check/paths.json", JSON.stringify({ parser: "private-text" }));
   assert.equal(call(body, reason).status, 2);
   put("temp/pr-check/paths.json", readFileSync(new URL("paths.json", import.meta.url)));
@@ -379,7 +381,16 @@ esac`,
   );
   put(
     "proof.json",
-    JSON.stringify({ base, head, kind: "tests", strength: "green", repeats: 20, verdict: "pass" }),
+    JSON.stringify({
+      base,
+      head,
+      kind: "tests",
+      strength: "green",
+      repeats: 20,
+      verdict: "pass",
+      alreadyRed: [{ file: path, name: "prior failure" }],
+      notes: ["still failing"],
+    }),
   );
   execFileSync("zip", ["-q", "report.zip", "proof.json"], { cwd });
   assert.equal(call(testsBody).status, 0);
@@ -387,6 +398,7 @@ esac`,
     read("summary"),
     /Proof: green before and after, never seen red\nRepeated runs: 20 green in a row/,
   );
+  assert.match(read("summary"), /Already red on main: 1.*prior failure.*still failing/s);
   put("runs", '{"workflow_runs":[]}');
   assert.equal(call(body).status, 1);
   assert.equal(call(body, reason).status, 0);
@@ -454,8 +466,8 @@ test("a pull request of the kind tests that also changes one line of product cod
 });
 test("tests checks both sides of renames", (t) => {
   for (const [from, to] of [
-    ["product.ts", "support.ts"],
-    ["support.ts", "product.ts"],
+    ["product.ts", "testing.ts"],
+    ["testing.ts", "product.ts"],
   ]) {
     const { facts } = repo(t, { [from]: good }, { [from]: null, [to]: good });
     assert.match(check(facts, testsBody, green), /Use tests only.*product\.ts/);
@@ -508,7 +520,9 @@ test("test limits include removed lines and helpers but ignore comments, strings
     "maxWorkers",
     "workerCount",
   ];
-  const limits = Object.fromEntries(names.map((name, i) => ["support/" + i + ".ts", name + "(1)"]));
+  const limits = Object.fromEntries(
+    names.map((name, i) => ["test-support/" + i + ".ts", name + "(1)"]),
+  );
   const { facts } = repo(
     t,
     { [helper]: "timeout(3)\n", [path]: "limit(1)\n/*\nold\n*/\n" + good },
@@ -545,4 +559,133 @@ test("a changed test and its helper", (t) => {
   assert.match(markdown(result), /parser.test.ts \(1 to 2\)/);
   assert.match(markdown(result), /Proof: green before and after, never seen red/);
   assert.match(markdown(result), /Repeated runs: 5 green in a row/);
+});
+
+test("review shared helpers and product reach through an unchanged helper", async (t) => {
+  const { isTest, testHelpers } = await import("./paths.mjs");
+  const folder = "packages/website/src/";
+  const a = folder + "test-utils/a.ts",
+    b = folder + "test-fixtures/b.ts";
+  const files = [
+    b,
+    "tests/x.ts",
+    "test/x.ts",
+    "test-support/x.ts",
+    "test-stubs/x.ts",
+    "fixtures/x.json",
+    "e2e/util.ts",
+    "a-fixture.ts",
+    "a-fixtures.js",
+    "fixtures.ts",
+    "testing.ts",
+    "a-test-utils.ts",
+    "vitest-setup.ts",
+  ];
+  assert.ok(isTest("a.test.ts") && isTest("a.spec.js"));
+  for (const reached of [false, true]) {
+    const ctx = repo(
+      t,
+      {
+        [a]: 'export * from "../test-fixtures/b"',
+        [folder + (reached ? "page.ts" : "page.test.ts")]: 'import "~/test-utils/a"',
+        [b]: "old",
+      },
+      { [b]: "new" },
+    );
+    assert.deepEqual(
+      testHelpers({ ...ctx, files: [...files, "support/a.ts", "product.ts"] }),
+      new Set(files.slice(Number(reached))),
+    );
+  }
+});
+test("review remove, rename and move titles", (t) => {
+  const other = "packages/server/other.test.ts";
+  const one = good.replace("empty", "one"),
+    two = good.replace("empty", "two");
+  const { facts } = repo(
+    t,
+    { [path]: good + "\n" + one, [other]: two },
+    { [path]: two + "\n" + one, [other]: one },
+  );
+  assert.match(check(facts, testsBody.replace("low", "high"), green), /parser.test.ts.*empty/);
+  assert.match(markdown({ facts }), /parser.test.ts.*empty/);
+  assert.doesNotMatch(check(facts, testsBody, green), /other.test.ts/);
+});
+test("review skip forms and multiline each", (t) => {
+  const skips = [
+    "test.fixme",
+    "it.fixme",
+    "test.describe.skip",
+    "test.describe.fixme",
+    "describe.skip",
+    "test.fail",
+  ];
+  const source = skips
+    .map((x) => good.replace("test", x))
+    .concat(good.replace("expect", "ctx.skip();expect"), 'test.each([\n[1],\n])("silent",()=>{})');
+  const { tests } = repo(t, {}, { [path]: source.join("\n") }).facts;
+  assert.equal(tests.skipped.length, 7);
+  assert.equal(tests.noAssertion.length, 1);
+});
+test("review documents cannot rename away product", (t) => {
+  const { facts } = repo(
+    t,
+    {},
+    { "packages/server/parser.ts": null, "packages/server/info.md": "old" },
+  );
+  assert.match(check(facts, body.replace("Kind: fix", "Kind: documents")), /documents only/);
+  assert.equal(facts.files[0].oldPath, "packages/server/parser.ts");
+});
+test("review guard changes need a pass", (t) => {
+  const files = [
+    "scripts/check-machine-data.mjs",
+    "scripts/check-commit-identity.mjs",
+    ".github/scripts/ci-check.mjs",
+    "scripts/oxlint/rules.mjs",
+    ".gitattributes",
+  ];
+  const { facts } = repo(t, {}, Object.fromEntries(files.map((f) => [f, ""])));
+  assert.equal(facts.riskReasons.filter((r) => r.reason === "changes its own judge").length, 5);
+});
+test("review heading levels and fences", (t) => {
+  const { facts } = repo(t, {}, { [path]: good });
+  assert.equal(check(facts, body + "\n### rollback\n```sh\n# comment\n## Impacted\n```"), "");
+});
+test("review bounded comment and summary", (t) => {
+  const { facts } = repo(t, {}, { [path]: good });
+  facts.files = Array(12000).fill({ path: "x".repeat(100), status: "M", added: 1, removed: 0 });
+  const result = {
+    facts: { ...facts, proof: "passed" },
+    stops: ["Review code"],
+    reason: "Reviewed changes",
+  };
+  const comment = markdown(result, 60000),
+    summary = markdown(result, 900000);
+  assert.ok(comment.length < 60000 && summary.length < 900000 && summary.length > comment.length);
+  assert.match(
+    comment,
+    /Risk:.*Stops:.*Proof:.*Pass reason:.*Packages:.*Direct importers:.*\d+ more lines are in the run summary/s,
+  );
+});
+test("review neutralize mentions", (t) => {
+  const { facts } = repo(t, {}, { ["scripts/@team.ts"]: "x" });
+  assert.doesNotMatch(markdown({ facts, stops: [], reason: "ask @team" }), /@team/);
+});
+test("review already red and notes do not stop", (t) => {
+  const { facts } = repo(t, {}, { [path]: good });
+  const result = judge({
+    facts,
+    body,
+    ...ids,
+    run: {
+      ...proof(),
+      alreadyRed: [{ file: path, name: "old failure" }],
+      notes: ["existing issue"],
+    },
+  });
+  assert.ok(result.pass);
+  assert.match(
+    markdown(result),
+    /Already red on main: 1.*parser.test.ts.*old failure.*existing issue/s,
+  );
 });

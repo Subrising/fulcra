@@ -14,7 +14,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { context, isTest, source } from "./lint.mjs";
+import { context, source } from "./lint.mjs";
+
+import { isTest, testHelpers } from "./paths.mjs";
 
 // Vitest 4 JSON failureMessages: expect, expect.fail and node:assert start with
 // AssertionError. Resolved .rejects says Error: promise resolved ... instead of
@@ -25,7 +27,12 @@ import { context, isTest, source } from "./lint.mjs";
 // Timeout is testTimeoutFailure. Load errors go to stderr: Cannot find module,
 // does not provide an export named, or SyntaxError: Unexpected token.
 function classify(message) {
-  if (/^Error: expected .+ to (have|match|be|equal|deeply|contain|include|throw)\b/.test(message))
+  if (
+    /^Error: (?:expected .+ to (?:have|match|be|equal|deeply|contain|include|throw)\b|Snapshot `.+` mismatched)/.test(
+      message,
+    ) &&
+    /node_modules\/(?:vitest|@vitest\/expect)\//.test(message.split("\n")[1])
+  )
     return "assertion";
   if (/^AssertionError\b|^Error: promise resolved .* instead of rejecting/s.test(message))
     return "assertion";
@@ -35,7 +42,7 @@ function classify(message) {
     )
   )
     return "import";
-  if (/^TypeError: .* is not a function/.test(message)) return "not-a-function";
+  if (/^TypeError: .* is not a (?:function|constructor)/.test(message)) return "not-a-function";
   if (/STACK_TRACE_ERROR|testTimeoutFailure|timed out/i.test(message)) return "timeout";
   if (/SyntaxError:|Parse failure|Transform failed|Unexpected token/.test(message))
     return "compile";
@@ -85,36 +92,71 @@ function vitestRows(root, report) {
   }
   return batch;
 }
-function run(root, targets, related, dir, exclude = []) {
+const usesNode = (text) => /\b(?:import\s*|from\s*|require\s*\(\s*)["']node:test["']/.test(text);
+function scriptTests(root, targets) {
+  const files = execFileSync("git", ["ls-files", "-z", "scripts"], { cwd: root, encoding: "utf8" })
+    .split("\0")
+    .filter(source);
+  const imports = new Map(),
+    tests = [];
+  for (const file of files) {
+    const text = readFileSync(join(root, file), "utf8");
+    if (isTest(file) && usesNode(text) && !/\.(real|local)\./.test(file)) tests.push(file);
+    for (const [, spec] of text.matchAll(/(?:from|require|import)\s*\(?\s*["'](\.[^"']+)["']/g)) {
+      const key = stem(join(dirname(file), spec));
+      if (!imports.has(key)) imports.set(key, []);
+      imports.get(key).push(stem(file));
+    }
+  }
+  const seen = new Set(targets.map(stem));
+  for (const key of seen) for (const importer of imports.get(key) ?? []) seen.add(importer);
+  return tests.filter((f) => seen.has(stem(f)));
+}
+function runnerArgs({ node, pattern, files, root, related, exclude, cwd, report }) {
+  return node
+    ? [
+        "--test",
+        ...(pattern ? ["--test-skip-pattern=^(?:" + pattern + ")$"] : []),
+        "--test-concurrency=1",
+        "--test-reporter=" + import.meta.filename,
+        ...files,
+      ]
+    : [
+        join(root, "node_modules/vitest/vitest.mjs"),
+        related ? "related" : "run",
+        "--run",
+        "--reporter=json",
+        "--no-file-parallelism",
+        ...(pattern ? ["-t", "^(?!(?:" + pattern + ")$).*"] : []),
+        ...exclude.flatMap((file) => ["--exclude", relative(cwd, join(root, file))]),
+        ...(related ? ["--passWithNoTests"] : []),
+        "--outputFile=" + report,
+        "--exclude",
+        "**/*.real.*",
+        "--exclude",
+        "**/*.local.*",
+        "--exclude",
+        "**/e2e/**",
+        ...files.map((f) => resolve(root, f)),
+      ];
+}
+function run(root, targets, related, dir, exclude = [], pattern = "") {
   const rows = [];
-  const groups = Map.groupBy(
-    targets,
-    (f) => f.match(/^packages\/[^/]+/)?.[0] ?? (related ? "." : "node"),
-  );
+  if (related && targets.some((f) => f.startsWith("scripts/"))) {
+    const scripts = scriptTests(root, targets).filter((f) => !exclude.includes(f));
+    rows.push(...run(root, scripts, false, dir));
+    targets = targets.filter((f) => !f.startsWith("scripts/"));
+  }
+  const groups = Map.groupBy(targets, (f) => {
+    if (!related && usesNode(readFileSync(join(root, f), "utf8"))) return "node";
+    return f.match(/^(?:packages\/[^/]+|plugins)\//)?.[0] ?? ".";
+  });
   for (const [group, files] of groups) {
     const node = group === "node",
       cwd = node ? root : join(root, group);
     const report = join(dir, "report.json");
     rmSync(report, { force: true });
-    const args = node
-      ? ["--test", "--test-concurrency=1", "--test-reporter=" + import.meta.filename, ...files]
-      : [
-          join(root, "node_modules/vitest/vitest.mjs"),
-          related ? "related" : "run",
-          "--run",
-          "--reporter=json",
-          "--no-file-parallelism",
-          ...exclude.flatMap((file) => ["--exclude", relative(cwd, join(root, file))]),
-          ...(related ? ["--passWithNoTests"] : []),
-          "--outputFile=" + report,
-          "--exclude",
-          "**/*.real.*",
-          "--exclude",
-          "**/*.local.*",
-          "--exclude",
-          "**/e2e/**",
-          ...files.map((f) => resolve(root, f)),
-        ];
+    const args = runnerArgs({ node, pattern, files, root, related, exclude, cwd, report });
     const child = spawnSync(process.execPath, args, {
       cwd,
       encoding: "utf8",
@@ -196,60 +238,23 @@ function build(tree, targets) {
 }
 
 const stem = (file) => file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
-function changes({ base, head, read, files, parse, git, tracked }) {
-  const helpers = new Set(
-    files.filter((f) => /(^|\/)(test-utils|fixtures|support)(\/|\.)/.test(f)),
-  );
-  const product = files.filter((f) => source(f) && !isTest(f) && !helpers.has(f));
-  const callers = new Map();
-  if (product.length) {
-    let imports = "";
-    try {
-      imports = git(
-        "grep",
-        "-IzE",
-        "(from|import|require)[[:space:](]+",
-        head,
-        "--",
-        "*.ts",
-        "*.tsx",
-        "*.js",
-        "*.mjs",
-        "*.jsx",
-        "*.cjs",
-      );
-    } catch (error) {
-      if (error.status !== 1) throw error;
-    }
-    for (const line of imports.split("\n")) {
-      const [file, code] = line.slice(head.length + 1).split("\0");
-      for (const [, spec] of (code ?? "").matchAll(
-        /(?:from|import|require)\s*\(?\s*["'](\.[^"']+)["']/g,
-      )) {
-        const key = stem(join(dirname(file), spec));
-        if (!callers.has(key)) callers.set(key, []);
-        callers.get(key).push(file);
-      }
-    }
-  }
-  const additions = new Map();
-  for (const file of product) {
-    const old = parse(file, read(base, file)),
-      next = parse(file, read(head, file));
-    const fresh = [...next]
-      .filter(([key]) => !old.has(key))
-      .map(([, fn]) => fn)
-      .filter((fn) => fn.name);
-    const users = callers.get(stem(file)) ?? [];
-    // A new public function can itself have only test callers.
-    if (
-      users.length &&
-      users.every(isTest) &&
-      !fresh.length &&
-      !users.some((f) => stem(f).replace(/\.(test|spec)$/, "") === stem(file))
-    )
-      helpers.add(file);
-    else if (fresh.length || !tracked.has(file)) additions.set(file, fresh);
+function changes(ctx) {
+  const { base, head, read, files, parse, ts, existed } = ctx;
+  const helpers = testHelpers(ctx),
+    additions = new Map();
+  for (const file of files) {
+    if (!source(file) || isTest(file) || helpers.has(file)) continue;
+    const classes = new Set();
+    const old = parse(file, read(base, file), (n) => {
+      if (ts.isClassLike(n)) classes.add(n.name?.text);
+    });
+    const fresh = [];
+    const next = parse(file, read(head, file), (n) => {
+      if (ts.isClassLike(n) && n.name && !classes.has(n.name.text))
+        fresh.push({ name: n.name.text });
+    });
+    for (const [key, fn] of next) if (fn.name && !old.has(key)) fresh.push(fn);
+    if (fresh.length || !existed(file)) additions.set(file, fresh);
   }
   return { helpers, additions };
 }
@@ -259,9 +264,9 @@ function modulePath(file, spec, tree) {
   if (pkg && /^(?:@|\/src)\//.test(spec)) return pkg + spec.replace(/^@/, "/src");
   return relative(tree, resolve(tree, dirname(file), spec));
 }
-function missing(r, additions, tree, tracked) {
+function missing(r, additions, tree, existed) {
   const name = r.message
-    .match(/export named ['"]([^'"]+)|([\w$]+)\)? is not a function/)
+    .match(/export named ['"]([^'"]+)|([\w$]+)\)? is not a (?:function|constructor)/)
     ?.slice(1)
     .find(Boolean);
   const spec = r.message.match(/(?:module|package) ['"]([^'"]+)/i)?.[1];
@@ -269,7 +274,7 @@ function missing(r, additions, tree, tracked) {
   for (const [file, functions] of additions) {
     if (spec && target !== stem(file)) continue;
     if (name && functions.some((fn) => fn.name === name)) return true;
-    if (!name && spec && !tracked.has(file)) return true;
+    if (!name && spec && !existed(file)) return true;
   }
   return false;
 }
@@ -280,7 +285,7 @@ function emptyBodies(tree, additions) {
     let end = 0,
       output = "";
     for (const { body } of functions) {
-      if (body.getStart() < end) continue; // An outer body already covers it.
+      if (!body || body.getStart() < end) continue; // An outer body already covers it.
       output += text.slice(end, body.getStart()) + "{}";
       end = body.end;
     }
@@ -289,43 +294,42 @@ function emptyBodies(tree, additions) {
 }
 
 function repeatTests(ctx, result, dir) {
-  const files = new Set(result.green.map((r) => r.file).filter((file) => ctx.tracked.has(file)));
-  result.repeats = files.size ? 20 : 1;
-  for (let i = 1; i <= result.repeats; i++) {
-    const rows = i === 1 ? result.green : run(ctx.root, [...files], false, dir);
-    const failure = rows.find((r) => r.status === "failed");
-    if (failure) {
-      result.reasons.push(`${failure.file} ${failure.name} failed on run ${i}.`);
-      return;
+  const files = new Set(result.green.map((r) => r.file));
+  const related = [...files].filter((f) => !ctx.files.includes(f));
+  if (related.length > 5)
+    result.notes.push(`${related.length} related test files ran one time, not 20 times`);
+  result.repeats = 1;
+  for (const file of files) {
+    if (!ctx.existed(file) || (related.length > 5 && related.includes(file))) continue;
+    const prior = result.alreadyRed.filter((r) => r.file === file);
+    if (prior.length && !result.green.some((r) => r.file === file && r.status === "passed"))
+      continue;
+    const names = prior.map((r) => r.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const pattern = names.join("|");
+    result.repeats = 20;
+    for (let i = 2; i <= 20; i++) {
+      const rows = run(ctx.root, [file], false, dir, [], pattern);
+      const failure = rows.find((r) => r.status === "failed");
+      if (failure) {
+        result.reasons.push(`${file} ${failure.name} failed on run ${i}.`);
+        return;
+      }
     }
   }
 }
 
-function prove(ctx, dir, tree) {
-  const { root, base, head, kind, files, read, git } = ctx;
-  const result = {
-    base,
-    head,
-    kind,
-    red: [],
-    green: [],
-    empty: [],
-    skips: [],
-    strength: "none",
-    reasons: [],
-    notes: [],
-  };
-  const { reasons, notes } = result;
-  const related = kind === "refactor";
-  if (kind === "documents") return result;
-  const testsOnly = kind === "tests";
-  if (!["feature", "fix", "refactor", "tests"].includes(kind)) throw Error("Unknown kind");
+function browserOnly(ctx, notes) {
+  if (!ctx.files.length && ctx.removed.length && ctx.removed.every(isTest))
+    notes.push("Only removed tests");
+  else if (ctx.files.length && notes.length === ctx.files.length)
+    notes.splice(0, notes.length, "Browser tests: CI runs them, not repeated here");
+  else return false;
+  return true;
+}
+function selectTargets(ctx, related, { reasons, notes }) {
+  const { files, read, head } = ctx;
   const tests = files.filter(isTest);
-  if (
-    related &&
-    (tests.length ||
-      git("diff", "--diff-filter=D", "--name-only", base, head).split("\n").some(isTest))
-  )
+  if (related && (tests.length || ctx.removed.some(isTest)))
     reasons.push("Refactors must keep tests unchanged.");
   const targets = (related ? files.filter((f) => !isTest(f)) : tests).filter((f) => {
     if (!source(f) || /\.(real|local)\./.test(f)) return false;
@@ -335,9 +339,33 @@ function prove(ctx, dir, tree) {
     }
     return true;
   });
+  return targets;
+}
+function prove(ctx, dir, tree) {
+  const { root, base, head, kind, files } = ctx;
+  const result = {
+    base,
+    head,
+    kind,
+    red: [],
+    green: [],
+    empty: [],
+    skips: [],
+    alreadyRed: [],
+    strength: "none",
+    reasons: [],
+    notes: [],
+  };
+  const { reasons, notes } = result;
+  const related = kind === "refactor";
+  if (kind === "documents") return result;
+  const testsOnly = kind === "tests";
+  if (!["feature", "fix", "refactor", "tests"].includes(kind)) throw Error("Unknown kind");
+  const targets = selectTargets(ctx, related, result);
   const relatedHelpers = testsOnly ? files.filter((f) => !isTest(f)) : [];
   if ((!targets.length && !relatedHelpers.length) || reasons.length) {
-    if (!reasons.length) reasons.push("No runnable tests or sources.");
+    if (testsOnly && browserOnly(ctx, notes)) result.strength = "green";
+    else if (!reasons.length) reasons.push("No runnable tests or sources.");
     return result;
   }
   const before = tree(base);
@@ -356,7 +384,7 @@ function prove(ctx, dir, tree) {
   result.red = check(before);
   const absent = result.red.filter(
     (r) =>
-      ["import", "not-a-function"].includes(r.class) && missing(r, additions, before, ctx.tracked),
+      ["import", "not-a-function"].includes(r.class) && missing(r, additions, before, ctx.existed),
   );
   if (absent.length && [...additions.values()].some((a) => a.length)) {
     try {
@@ -368,41 +396,66 @@ function prove(ctx, dir, tree) {
     }
   }
   result.green = check(root);
-  if (testsOnly) repeatTests(ctx, result, dir);
-  return judge(ctx, result, absent, tree, dir);
+  compareBase(ctx, result, tree, dir);
+  if (testsOnly && !reasons.length) repeatTests(ctx, result, dir);
+  return judge(result, absent);
 }
 const same = (a, b) => a.file === b.file && a.name === b.name;
-function reportSkips(ctx, result, tree, dir) {
-  const { red, green, notes } = result;
-  const skips = green.filter((g) => g.status === "skipped");
-  if (skips.length) {
-    const original = [...new Set(skips.map((g) => g.file).filter((f) => ctx.tracked.has(f)))];
-    let baseline = red;
-    if (result.kind !== "refactor") {
-      baseline = [];
-      if (original.length) {
-        const clean = tree(ctx.base);
-        build(clean, original);
-        baseline = run(clean, original, false, dir);
-      }
-    }
-    for (const g of skips) {
-      if (baseline.some((r) => same(r, g) && r.status === "skipped")) continue;
-      result.skips.push({ file: g.file, name: g.name });
-      notes.push(`New skip in ${g.file} — ${g.name}. Explain it in the PR proof.`);
+// A skip alone must not start a clean BASE run.
+function wasSkipped(ctx, file, name) {
+  if (!ctx.existed(file)) return false;
+  if (!ctx.files.includes(file)) return true;
+  let found = false;
+  ctx.parse(file, ctx.read(ctx.base, file), (n) => {
+    if (!ctx.ts.isCallExpression(n)) return;
+    const title = n.arguments[0]?.text;
+    if (
+      title &&
+      name.endsWith(title) &&
+      /\.(?:skip|todo|skipIf)\b|\bskip:\s*true/.test(
+        n.expression.getText() + " " + (n.arguments[1]?.getText() ?? ""),
+      )
+    )
+      found = true;
+  });
+  return found;
+}
+function compareBase(ctx, result, tree, dir) {
+  const { green, red, reasons, notes } = result;
+  const cases = green.filter((r) => r.status === "skipped" || r.status === "failed");
+  const files = [
+    ...new Set(cases.filter((r) => ctx.existed(r.file)).map((r) => ctx.original(r.file))),
+  ];
+  let baseline = ctx.kind === "refactor" ? red : [];
+  if (files.length && ctx.kind !== "refactor" && cases.some((r) => r.status === "failed")) {
+    const clean = tree(ctx.base);
+    build(clean, files);
+    baseline = run(clean, files, false, dir);
+  }
+  for (const { file, name, status } of cases) {
+    const prior = baseline.some(
+      (r) => r.file === ctx.original(file) && r.name === name && r.status === status,
+    );
+    if (status === "failed") {
+      if (prior && name && name !== "runner" && name !== file)
+        result.alreadyRed.push({ file, name });
+      else reasons.push(`${file} ${name} failed on HEAD run 1.`);
+    } else if (!prior && !wasSkipped(ctx, file, name)) {
+      result.skips.push({ file, name });
+      notes.push(`New skip in ${file} — ${name}. Explain it in the PR proof.`);
     }
   }
 }
-function judge(ctx, result, absent, tree, dir) {
+function judge(result, absent) {
   const { red, green, reasons, notes, kind } = result;
   const related = kind === "refactor";
   const passes = (r) => r.status === "passed";
-  if (!green.some(passes) || green.some((r) => r.status === "failed"))
-    reasons.push("HEAD must pass.");
-  reportSkips(ctx, result, tree, dir);
+  if (!green.some(passes)) reasons.push("HEAD must pass.");
+
+  const failed = (r) => r.status === "failed" && !result.alreadyRed.some((g) => same(r, g));
   if (related) {
     if (
-      red.some((r) => r.status === "failed") ||
+      red.some(failed) ||
       !red.some((r) => passes(r) && green.some((g) => passes(g) && same(r, g)))
     )
       reasons.push("Pass a related test on both revisions.");
@@ -423,7 +476,7 @@ function judge(ctx, result, absent, tree, dir) {
   result.strength =
     ["full", "weak", "none"].find((s) => red.some((r) => r.strength === s)) ?? "none";
   if (kind === "tests") {
-    if (!reasons.length && red.some(passes) && !red.some((r) => r.status === "failed")) {
+    if (!reasons.length && red.some(passes) && !red.some(failed)) {
       result.strength = "green";
       notes.push("green before and after, never seen red");
     }

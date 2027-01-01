@@ -36,6 +36,10 @@ function proof(t, before, after, kind = "fix", temp = tmpdir()) {
   symlinkSync(join(repo, "packages/lib"), join(repo, "node_modules/@getpaseo/lib"));
   function commit(files) {
     for (const [name, code] of Object.entries(files)) {
+      if (code === null) {
+        git("rm", name);
+        continue;
+      }
       mkdirSync(dirname(join(repo, name)), { recursive: true });
       writeFileSync(join(repo, name), code);
       git("add", name);
@@ -217,8 +221,8 @@ test("Vitest wait and rejection assertions reported as Error", (t) => {
     { [file]: good.replace("2", "1") },
     {
       [file]: good,
-      "packages/a/lib.test.mjs": `import {test} from "vitest";import {value} from "./lib.mjs";
-for(const message of ["expected [ …(3) ] to have a length of 4 but got 3","expected Error: … to match object { … }"]) test(message,()=>{if(value()!==2) throw Error(message)})`,
+      "packages/a/lib.test.mjs": `import {test,expect} from "vitest";import {value} from "./lib.mjs";
+for(const message of ["expected [ …(3) ] to have a length of 4 but got 3","expected Error: … to match object { … }"]) test(message,()=>{return expect(Promise.reject(Error(String(value())))).rejects.toMatchObject({message:"2"})})`,
     },
   );
   assert.deepEqual(
@@ -227,7 +231,7 @@ for(const message of ["expected [ …(3) ] to have a length of 4 but got 3","exp
   );
 });
 test("a changed test helper is present on BASE", (t) => {
-  const helper = "scripts/extra.mjs";
+  const helper = "scripts/test-utils/extra.mjs";
   const result = proof(
     t,
     { [lib]: good.replace("2", "1"), [helper]: "export function expected(){return 1}" },
@@ -235,7 +239,8 @@ test("a changed test helper is present on BASE", (t) => {
       [lib]: good,
       [helper]: "export function expected(){return 2}",
       [spec]:
-        'import {expected} from "./extra.mjs";' + call.replace("value(),2", "value(),expected()"),
+        'import {expected} from "./test-utils/extra.mjs";' +
+        call.replace("value(),2", "value(),expected()"),
     },
   );
   assert.equal(result.verdict, "pass");
@@ -382,4 +387,133 @@ test("tests: an assertion on BASE keeps full strength", (t) => {
   const result = proof(t, { README: "start" }, { [spec]: testCode }, "tests");
   assert.equal(result.strength, "full");
   assert.equal(result.verdict, "pass");
+});
+test("node runner in packages and product entry point stays on BASE", (t) => {
+  const f = "packages/a/lib.mjs";
+  assert.equal(
+    proof(t, { [f]: good.replace("2", "1") }, { [f]: good, "packages/a/entry.test.mjs": call })
+      .strength,
+    "full",
+  );
+});
+test("plugin Vitest loads plugins config", (t) => {
+  const f = "plugins/a/lib.mjs";
+  const result = proof(
+    t,
+    {
+      [f]: good.replace("2", "1"),
+      "plugins/vitest.config.mjs": "export default {test:{globals:true}}",
+    },
+    { [f]: good, "plugins/a/x.test.mjs": call.replace(pre, "") },
+  );
+  assert.equal(result.strength, "full");
+});
+test("scripts refactor follows indirect node imports", (t) => {
+  assert.equal(
+    proof(
+      t,
+      {
+        [lib]: good,
+        "scripts/mid.mjs": 'export * from "./lib.mjs"',
+        [spec]: call.replace("./lib", "./mid"),
+      },
+      { [lib]: good + "\n" },
+      "refactor",
+    ).verdict,
+    "pass",
+  );
+});
+test("browser and removal notes", (t) => {
+  for (const [after, note] of [
+    [{ "scripts/e2e/a.spec.ts": "test()" }, "Browser tests: CI runs them, not repeated here"],
+    [{ [spec]: null }, "Only removed tests"],
+  ]) {
+    const r = proof(t, { [spec]: call }, after, "tests");
+    assert.equal(r.strength, "green");
+    assert.ok(r.notes.includes(note));
+  }
+});
+test("a moved function gives no red", (t) => {
+  assert.equal(
+    proof(
+      t,
+      { [lib]: good },
+      { [lib]: null, "scripts/new.mjs": good, [spec]: call.replace("./lib", "./new") },
+    ).verdict,
+    "fail",
+  );
+});
+test("a changed renamed test repeats", (t) => {
+  assert.equal(
+    proof(
+      t,
+      { [lib]: good, [spec]: call },
+      { [spec]: null, "scripts/new.test.mjs": call + "\n// changed" },
+      "tests",
+    ).repeats,
+    20,
+  );
+});
+test("constructor, snapshot and product error", (t) => {
+  const f = "packages/a/lib.mjs";
+  const result = proof(
+    t,
+    { [f]: 'export function value(){throw Error("expected x to be y")}' },
+    {
+      [f]: good + ";export class Box{get(){return 2}}",
+      "packages/a/lib.test.mjs":
+        'import {test,expect} from "vitest";import {Box,value} from "./lib.mjs";test("box",()=>expect(new Box().get()).toBe(2));test("product",()=>value());test("snap",()=>expect(typeof Box).toMatchInlineSnapshot(\x60"function"\x60))',
+    },
+  );
+  assert.deepEqual(
+    result.red.map((r) => r.class),
+    ["not-a-function", "other", "assertion"],
+  );
+  assert.equal(result.red[0].strength, "full");
+});
+test("clean BASE excuses only existing failures", (t) => {
+  const old = ';test("prior",()=>assert.fail())';
+  const r = proof(
+    t,
+    { [lib]: good.replace("2", "1"), [spec]: call + old },
+    { [lib]: good, [spec]: call + old + "\n" },
+  );
+  assert.deepEqual(r.alreadyRed, [{ file: spec, name: "prior" }]);
+  assert.equal(r.verdict, "pass");
+});
+test("six related files run once", (t) => {
+  const helper = "packages/a/test-utils/lib.mjs";
+  const files = Object.fromEntries(
+    Array.from({ length: 6 }, (_, i) => [
+      "packages/a/" + i + ".test.mjs",
+      call.replace(pre, 'import {test,assert} from "vitest";').replace("./lib", "./test-utils/lib"),
+    ]),
+  );
+  const r = proof(t, { ...files, [helper]: good }, { [helper]: good + "\n" }, "tests");
+  assert.ok(r.notes.includes("6 related test files ran one time, not 20 times"));
+});
+test("a new failure and a previously green case both stop", (t) => {
+  const prior = ';test("prior",()=>assert.ok(true))';
+  const result = proof(
+    t,
+    { [lib]: good.replace("2", "1"), [spec]: call + prior },
+    {
+      [lib]: good,
+      [spec]: call + prior.replace("true", "false") + ';test("new",()=>assert.fail())',
+    },
+  );
+  assert.equal(result.verdict, "fail");
+  assert.deepEqual(result.alreadyRed, []);
+  assert.equal(result.reasons.length, 2);
+});
+test("a known failure is excluded from the other case's repeats", (t) => {
+  const prior = ';test("prior",()=>assert.fail())';
+  const result = proof(
+    t,
+    { [lib]: good, [spec]: call + prior },
+    { [spec]: count.replace("n,7", "n,21") + prior },
+    "tests",
+  );
+  assert.equal(result.verdict, "pass");
+  assert.deepEqual(result.alreadyRed, [{ file: spec, name: "prior" }]);
 });

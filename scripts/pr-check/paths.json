@@ -1,5 +1,5 @@
 {
-  "^scripts/pr-check/|^\\.github/workflows/(pr-proof|merge-pr)\\.yml$|(^|/)(\\.?([a-z]*lint)(rc|\\.config)?([.-]|$)|biome\\.json)": "changes its own judge",
+  "^scripts/(check-machine-data|check-commit-identity)\\.mjs$|^\\.github/scripts/ci-check\\.mjs$|^scripts/oxlint/|(^|/)\\.gitattributes$|^scripts/pr-check/|^\\.github/workflows/(pr-proof|merge-pr)\\.yml$|(^|/)(\\.?([a-z]*lint)(rc|\\.config)?([.-]|$)|biome\\.json)": "changes its own judge",
   "^\\.github/": "repository automation",
   "(^|/)(package(-lock)?\\.json$|patches/)": "dependencies",
   "(vitest|jest|playwright|cypress|maestro)[.-](workspace|config|setup|projects)|tests?[._-]?(list|config|manifest|suite|matrix|plan)|(^|/)(run-)?tests?\\.(json|txt|ya?ml|sh|mjs)$": "test selection",

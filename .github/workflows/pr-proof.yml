@@ -65,7 +65,7 @@ jobs:
         working-directory: main
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          cp scripts/pr-check/{lint.mjs,oxlint.json,proof.mjs} "$RUNNER_TEMP/"
+          cp -R scripts/pr-check "$RUNNER_TEMP/"
           npm ci --ignore-scripts
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -88,7 +88,7 @@ jobs:
         env:
           PR_TOOLS_ROOT: ${{ github.workspace }}/main
         run: |
-          node "$RUNNER_TEMP/lint.mjs" --repo . --base "$GITHUB_SHA" --head "$SHA"
+          node "$RUNNER_TEMP/pr-check/lint.mjs" --repo . --base "$GITHUB_SHA" --head "$SHA"
 
       - name: Install candidate packages
         working-directory: candidate
@@ -96,7 +96,7 @@ jobs:
       - name: Build test dependencies per revision and run proof
         working-directory: candidate
         run: |
-          node "$RUNNER_TEMP/proof.mjs" --repo . --base "$GITHUB_SHA" --head "$SHA" \
+          node "$RUNNER_TEMP/pr-check/proof.mjs" --repo . --base "$GITHUB_SHA" --head "$SHA" \
             --kind "$KIND" --out "$RUNNER_TEMP/proof.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()

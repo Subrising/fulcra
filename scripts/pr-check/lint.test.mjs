@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-function lint(t, code, old = "", file = "packages/a/lib.ts") {
+function lint(t, code, old = "", file = "packages/a/lib.ts", previous = file, attrs = false) {
   const repo = mkdtempSync(join(tmpdir(), "lint-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args) =>
@@ -16,9 +16,15 @@ function lint(t, code, old = "", file = "packages/a/lib.ts") {
   git("init", "-q");
   mkdirSync(join(repo, file, ".."), { recursive: true });
   symlinkSync(resolve(import.meta.dirname, "../../node_modules"), join(repo, "node_modules"));
-  function commit(text) {
-    writeFileSync(join(repo, file), text);
-    git("add", file);
+  function commit(text, path) {
+    if (path === file && previous !== file) git("rm", previous);
+    if (attrs) {
+      writeFileSync(join(repo, ".gitattributes"), "*.ts -diff\n");
+      git("add", ".gitattributes");
+    }
+    mkdirSync(join(repo, path, ".."), { recursive: true });
+    writeFileSync(join(repo, path), text);
+    git("add", path);
     git(
       "-c",
       "user.name=test",
@@ -37,9 +43,9 @@ function lint(t, code, old = "", file = "packages/a/lib.ts") {
       "--repo",
       repo,
       "--base",
-      commit(old),
+      commit(old, previous),
       "--head",
-      commit(code),
+      commit(code, file),
     ],
     { encoding: "utf8" },
   );
@@ -93,3 +99,28 @@ test("Playwright and explained empty handlers", (t) => {
 });
 test("a long anonymous callback", (t) =>
   assert.match(lint(t, "run(()=>{\n" + "go();\n".repeat(101) + "})"), /max-lines-per-function/));
+test("catch location and handler comments", (t) => {
+  const out = lint(
+    t,
+    'run()\n.catch(()=>{})\nfetch("https://example.org").catch(()=>null)\ntry{run()}catch{return undefined}\nrun().catch(()=>{return;})\nrun().catch(()=>{/* optional */ return null})',
+    "run()\n",
+  );
+  for (const n of [2, 3, 4, 5]) assert.ok(out.includes(":" + n + " "), out);
+  assert.ok(!out.includes(":6 "));
+});
+test("focused fixture tests", (t) => {
+  const out = lint(
+    t,
+    'import {test,it,describe} from "./fixtures";\ntest.only();\nit.only();\ndescribe.only();\ntest.describe.only();',
+    "",
+    "packages/a/a.spec.ts",
+  );
+  assert.equal(out.match(/no-focused-tests/g)?.length, 4);
+});
+test("renames retain old limits", (t) =>
+  assert.equal(lint(t, long, long, "packages/a/new.ts", "packages/a/old.ts"), ""));
+test("attributes cannot hide lines", (t) =>
+  assert.match(
+    lint(t, "const unused=1", "", "packages/a/x.ts", "packages/a/x.ts", true),
+    /unused-vars/,
+  ));

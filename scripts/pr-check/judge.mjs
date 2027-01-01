@@ -31,7 +31,12 @@ export function judge({ facts, body, template = "", run, reason = "", ...ids }) 
     stops.push("Use tests only when test files and test helpers change. " + facts.firstProductFile);
   if (kind === "refactor" && (updates || removed.length))
     stops.push("Keep tests unchanged for a refactor.");
-  if (kind === "documents" && facts.files.some((f) => !/\.(mdx?|txt|rst|adoc)$/i.test(f.path)))
+  if (
+    kind === "documents" &&
+    facts.files.some((f) =>
+      [f.path, f.oldPath].some((path) => path && !/\.(mdx?|txt|rst|adoc)$/i.test(path)),
+    )
+  )
     stops.push("Use documents only for document changes.");
   if (facts.riskReasons.some((r) => r.reason === "changes its own judge"))
     stops.push("The PR changes its own judge. Give a pass reason of at least 20 characters.");
@@ -57,10 +62,10 @@ function withSkips(facts, skips) {
   };
 }
 
-function proofFacts({ strength, repeats }) {
+function proofFacts({ strength, repeats, alreadyRed = [], notes = [] }) {
   const proof =
     { weak: "red, weak", green: "green before and after, never seen red" }[strength] ?? "passed";
-  return { proof, repeats };
+  return { proof, repeats, alreadyRed, notes };
 }
 
 // Keep filenames and the pass reason literal in both GitHub renderers.
@@ -68,30 +73,68 @@ const literal = (s) =>
   String(s)
     .replace(/[\r\n]/g, " ")
     .replace(/[&<>]/g, (c) => "&#" + c.charCodeAt(0) + ";");
-export function markdown({ facts, stops, reason }) {
-  const { files, packages, importers, risk, riskReasons, tests, proof } = facts;
-  const lines = [
-    `Packages: ${packages.join(", ")}`,
-    `Direct importers: ${importers.join(", ") || "none"}`,
-    `Risk: ${risk}`,
-  ];
+function plainLines({ facts, stops, reason }) {
+  const {
+    files,
+    packages,
+    importers,
+    risk,
+    riskReasons,
+    tests,
+    proof,
+    alreadyRed = [],
+    notes = [],
+  } = facts;
+  const lines = [`Risk: ${risk}`];
+  if (stops) lines.push("Stops: " + (stops.length || "none"), ...stops);
   if (proof) lines.push("Proof: " + proof);
   if (typeof facts.repeats === "number")
     lines.push("Repeated runs: " + facts.repeats + " green in a row");
+  if (stops) lines.push("Pass reason: " + (reason || "none"));
+  lines.push(
+    "Packages: " + packages.join(", "),
+    "Direct importers: " + (importers.join(", ") || "none"),
+  );
+  if (alreadyRed.length) lines.push("Already red on main: " + alreadyRed.length);
+  for (const { file, name } of alreadyRed) lines.push(file + " — " + name);
+  for (const note of notes) lines.push(note);
   for (const r of riskReasons) lines.push(r.path + " — " + r.reason);
-  for (const f of files) lines.push(`${f.status} ${f.path} (+${f.added} -${f.removed})`);
-  for (const [key, items] of Object.entries(tests))
-    for (const item of items)
-      lines.push(
-        `${key === "assertions" ? "Assertions" : "Test " + key}: ${item.path ?? item}${item.line ? ":" + item.line : ""}${item.before !== undefined ? ` (${item.before} to ${item.after})` : ""}`,
-      );
-  if (stops)
+  for (const f of files)
     lines.push(
-      "Stops: " + (stops.length || "none"),
-      ...stops,
-      "Pass reason: " + (reason || "none"),
+      `${f.status} ${f.oldPath ? f.oldPath + " → " : ""}${f.path} (+${f.added} -${f.removed})`,
     );
-  return "### Pull request facts\n\n<pre>" + lines.map(literal).join("\n") + "</pre>";
+  for (const [key, items] of Object.entries(tests))
+    for (const item of items) {
+      lines.push(testLine(key, item));
+    }
+  return lines;
+}
+
+function testLine(key, item) {
+  const label = key === "assertions" ? "Assertions" : "Test " + key;
+  const location = (item.path ?? item) + (item.line ? ":" + item.line : "");
+  let detail = item.title ? " — " + item.title : "";
+  if (item.before !== undefined) detail = ` (${item.before} to ${item.after})`;
+  return label + ": " + location + detail;
+}
+
+function render(lines, limit) {
+  let out = "### Pull request facts\n\n<pre>";
+  for (const [i, line] of lines.entries()) {
+    const encoded = literal(line).replaceAll("@", "@\u200b");
+    if (out.length + encoded.length + 80 >= limit) {
+      out +=
+        lines.length -
+        i +
+        (limit === 60000 ? " more lines are in the run summary" : " more lines omitted");
+      break;
+    }
+    out += encoded + "\n";
+  }
+  return out + "</pre>";
+}
+export function markdown(result, limit = Infinity) {
+  return render(plainLines(result), limit);
 }
 
 const options = { encoding: "utf8", maxBuffer: 128 * 1024 * 1024, stdio: "pipe" };
@@ -179,6 +222,8 @@ function latestProof(ids, api) {
       ...run,
       kind: report.kind,
       repeats: report.repeats,
+      alreadyRed: report.alreadyRed,
+      notes: report.notes,
       skips: report.skips ?? [],
       strength: weak ? "weak" : report.strength,
     };
@@ -214,13 +259,14 @@ export function mergeCheck({ findInText, genericRules, parsePrivateRules }) {
     run,
     template: readTemplate(main),
   });
-  const comment = markdown(result);
+  const lines = plainLines(result);
   const rules = [...genericRules, ...parsePrivateRules(FULCRA_PRIVATE_PATTERNS)];
-  for (const text of [body ?? "", reason, JSON.stringify(facts), comment]) {
+  for (const text of [body ?? "", reason, lines.join("\n")]) {
     if (findInText(text, rules, "pull request").length)
       throw new Error("Remove machine data before posting.");
   }
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, comment + "\n");
+  const comment = render(lines, 60000);
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, render(lines, 900000) + "\n");
   execFileSync(
     "gh",
     ["api", `repos/${repo}/issues/${pr}/comments`, "--method", "POST", "--input", "-"],

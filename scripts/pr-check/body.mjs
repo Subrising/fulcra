@@ -7,12 +7,19 @@ const titles = [
   "Risk and way back",
 ];
 function parts(text) {
-  return text
+  const result = [];
+  let fence = "";
+  for (const line of text
     .replace(/\r/g, "")
     .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
-    .split(/^#{1,6}[ \t]+(.+?)[ \t]*$/m)
-    .slice(1)
-    .map((s) => s.trim());
+    .split("\n")) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (!fence && line.startsWith("## ")) result.push(line.slice(3).trim(), "");
+    else if (result.length) result[result.length - 1] += line + "\n";
+    if (marker && !fence) fence = marker;
+    else if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+  }
+  return result.map((part) => part.trim());
 }
 const real = (text) =>
   /[\p{L}\p{N}]/u.test(text) && !/^\W*(none|n\/?a|todo|nothing)\W*$/i.test(text);
@@ -56,6 +63,7 @@ export function checkBody(body, template, facts, stops) {
   const kind = field(proof, "Kind", ["fix", "feature", "refactor", "documents", "tests"], stops);
   const labels = {
     removed: "the removal",
+    removedCases: "the removed test",
     skipped: "the skip",
     noAssertion: "the missing assertion",
     fewerAssertions: "the lower assertion count",
@@ -82,6 +90,7 @@ export function checkBody(body, template, facts, stops) {
             labels[key] +
             " in Proof for " +
             path +
+            (item.title ? " — " + item.title : "") +
             (item.line ? ":" + item.line : "") +
             ".",
         );

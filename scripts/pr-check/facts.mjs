@@ -1,136 +1,17 @@
 import { readFileSync } from "node:fs";
-import { posix } from "node:path";
+import { owner, helper, isTest, testHelpers } from "./paths.mjs";
 
 const patterns = Object.entries(
   JSON.parse(readFileSync(new URL("paths.json", import.meta.url))),
 ).map(([pattern, reason]) => [new RegExp(pattern, "i"), reason]);
-const owner = (path) => /^(?:packages|plugins)\/([^/]+)(?:\/|$)/.exec(path)?.[1] ?? "repository";
-
 const split = (text) => text.split("\0").filter(Boolean);
-
-const testName = (path) => /\.(test|spec)\.[^/]+$/.test(path);
-const isTest = (path) => testName(path) || /(^|\/)e2e\//.test(path);
-const helper = (path) =>
-  /(^|\/)(test-utils|fixtures|support|e2e)[/.]/.test(path) && /\.[cm]?[jt]sx?$/.test(path);
-const modulePath = (path) =>
-  path.replace(/(?:\.(?:native|web|ios|android))?\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
-
-function imports(git, head, packages, helpers, product) {
-  if (!packages.length) return [];
-  const names = new Map();
-  for (const file of split(
-    git("ls-tree", "-rz", "--name-only", head, "--", "packages", "plugins"),
-  )) {
-    if (!/^(packages|plugins)\/[^/]+\/package\.json$/.test(file) || !packages.includes(owner(file)))
-      continue;
-    const manifest = JSON.parse(git("show", head + ":" + file));
-    if (manifest.name) names.set(manifest.name, { root: posix.dirname(file), manifest });
-  }
-  const targets = new Map();
-  for (const file of helpers) {
-    const key = modulePath(file);
-    if (!targets.has(key)) targets.set(key, []);
-    targets.get(key).push(file);
-  }
-  function mark(path) {
-    for (const file of targets.get(modulePath(path)) ?? []) product.add(file);
-  }
-  let lines;
-  try {
-    lines = git(
-      "grep",
-      "-IzE",
-      "-A1",
-      "(from|import|require)",
-      head,
-      "--",
-      "*.[jt]s",
-      "*.[jt]sx",
-      "*.[cm][jt]s",
-      "*.[cm][jt]sx",
-    );
-  } catch (error) {
-    if (error.status === 1) return [];
-    throw error;
-  }
-  const found = new Set();
-  for (const [file, code] of importLines(lines, head)) {
-    if (!code || isTest(file) || /^\s*(\/\/|\*)/.test(code)) continue;
-    for (const [, source] of code.matchAll(
-      /\b(?:from|import|require)\s*\(?\s*["'`]([^"'`]+)["'`]/g,
-    )) {
-      const root = resolveImport(file, source, names, mark);
-      if (!root) continue;
-      const pkg = owner(root);
-      if (pkg !== owner(file) && packages.includes(pkg) && owner(file) !== "repository")
-        found.add(owner(file));
-    }
-  }
-  return [...found].sort();
-}
-
-// Git grep includes one context line for imports split before the module name.
-function* importLines(lines, head) {
-  let pending;
-  for (const line of lines.split("\n")) {
-    const [file, text] = line.slice(head.length + 1).split("\0");
-    if (!text) continue;
-    const code = pending?.file === file ? pending.code + " " + text : text;
-    pending = /\b(?:from|import|require)\s*\(?\s*$/.test(text) ? { file, code: text } : null;
-    yield [file, code];
-  }
-}
-
-function resolveImport(file, source, names, mark) {
-  let root;
-  if (source.startsWith(".")) {
-    root = posix.join(posix.dirname(file), source);
-    mark(root);
-  } else {
-    const alias = source.startsWith("@/");
-    const name = source
-      .split("/")
-      .slice(0, source.startsWith("@") ? 2 : 1)
-      .join("/");
-    const workspace = names.get(name);
-    if (!alias && !workspace) return null;
-    root = alias ? (file.match(/^(?:packages|plugins)\/[^/]+/)?.[0] ?? ".") : workspace.root;
-    const sub = source.slice(alias ? 2 : name.length + 1);
-    mark(posix.join(root, sub));
-    mark(posix.join(root, "src", sub.replace(/^dist\//, "")));
-    if (workspace) markExports(workspace, sub, mark);
-  }
-  return root;
-}
-
-function markExports({ root, manifest }, sub, mark) {
-  const entries = manifest.exports ?? {};
-  function visit(value, match = "") {
-    if (typeof value === "string")
-      mark(posix.join(root, value.replace("*", () => match).replace(/^(\.\/)?dist\//, "src/")));
-    else if (value && typeof value === "object")
-      Object.values(value).forEach((item) => visit(item, match));
-  }
-  for (const [key, value] of Object.entries(entries)) {
-    const [prefix, suffix] = key.split("*");
-    const request = "./" + sub;
-    if (suffix !== undefined && request.startsWith(prefix) && request.endsWith(suffix))
-      visit(value, request.slice(prefix.length, request.length - suffix.length));
-  }
-  if (!sub) visit([manifest.main, manifest.module, manifest.types]);
-  visit(
-    entries[sub ? "./" + sub : "."] ??
-      (!sub && !Object.keys(entries).some((k) => k.startsWith(".")) ? entries : null),
-  );
-}
-
 function strip(code) {
   return code.replace(
     /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
     (s) => s.replace(/[^\n]/g, " "),
   );
 }
-function inspect(code, path, tests, previous) {
+function inspect(code, path, tests, previous, titles) {
   const clean = strip(code);
   const helpers = new Set();
   const count = (text) =>
@@ -145,9 +26,12 @@ function inspect(code, path, tests, previous) {
   );
   const cases = [
     ...clean.matchAll(
-      /(?<![\w.])(x?(?:it|test|describe|suite))(?:(?:\.skipIf|\.each)\([^\n;]*?\)\s*|\.(?:skip|only|todo|concurrent))*\(/g,
+      /(?<![\w.])(x?(?:it|test|describe|suite))(?:\.describe)?(?:\.(?:skip|only|todo|fixme|fail|concurrent))*(?:\.(?:skipIf|each)\([^;]*?\)\s*)?\(/g,
     ),
-  ].filter((m) => !m[0].endsWith(".skip(") || /^\s*["'`]/.test(code.slice(m.index + m[0].length)));
+  ].filter(
+    (m) =>
+      !m[0].match(/\.(skip|fixme|fail)\($/) || /^\s*["'`]/.test(code.slice(m.index + m[0].length)),
+  );
   if (aliases.size) {
     for (const call of clean.matchAll(/\b(\w+)\s*\(/g)) if (aliases.has(call[1])) cases.push(call);
     cases.sort((a, b) => a.index - b.index);
@@ -159,6 +43,8 @@ function inspect(code, path, tests, previous) {
         .slice(m.index + m[0].length)
         .trimStart()
         .match(/^(["'`])((?:\\.|(?!\1)[^\\])*)\1/)?.[2] ?? "";
+    const suite = /describe|suite/.test(m[0]);
+    if (!suite && title) titles.push({ path, title });
     // Consume one previous finding per title, independently for each rule.
     function report(rule) {
       const key = rule + ":" + title;
@@ -169,11 +55,11 @@ function inspect(code, path, tests, previous) {
     }
     if (
       aliases.has(m[1]) ||
-      /^x|\.skip|\.todo/.test(m[0]) ||
-      /\bskip\s*:\s*true|\b(?:test|it|t)\.skip\(/.test(block)
+      /^x|\.(skip|todo|fixme|fail)/.test(m[0]) ||
+      /\bskip\s*:\s*true|\b(?:test|it|t|ctx)\.(?:skip|fixme|fail)\(/.test(block)
     )
       report("skipped");
-    if (!/describe|suite/.test(m[1]) && !count(block)) report("noAssertion");
+    if (!suite && !count(block)) report("noAssertion");
   }
   return count(clean);
 }
@@ -194,7 +80,7 @@ function testLimits(git, left, right, before, after) {
   return false;
 }
 
-function checkFile({ git, base, head }, { path, status }, old, tests, riskReasons) {
+function checkFile({ git, base, head }, { path, status }, old, tests, riskReasons, titles) {
   const left = status === "A" ? null : base + ":" + old;
   const right = status === "D" ? null : head + ":" + path;
   const before = left ? git("show", left) : "";
@@ -207,8 +93,8 @@ function checkFile({ git, base, head }, { path, status }, old, tests, riskReason
   const previous = new Map();
   const counts = {
     path: now ? path : old,
-    before: was ? inspect(before, old, null, previous) : 0,
-    after: now ? inspect(after, path, tests, previous) : 0,
+    before: was ? inspect(before, old, null, previous, titles.before) : 0,
+    after: now ? inspect(after, path, tests, previous, titles.after) : 0,
   };
   tests.assertions.push(counts);
   if (!now) tests.removed.push(old);
@@ -226,6 +112,7 @@ export function calculateFacts({ base, head, git }) {
     riskReasons = [],
     owners = new Set();
   const paths = new Set();
+  const titles = { before: [], after: [] };
   const tests = {
     assertions: [],
     added: [],
@@ -257,27 +144,53 @@ export function calculateFacts({ base, head, git }) {
       j += 2;
       risk(old);
     }
-    files.push({ path, status: type, added: lineCount(added), removed: lineCount(removed) });
+    files.push({
+      path,
+      ...(type === "R" ? { oldPath: old } : {}),
+      status: type,
+      added: lineCount(added),
+      removed: lineCount(removed),
+    });
     risk(path);
     if ([old, path].some((p) => isTest(p) || helper(p)))
-      checkFile({ git, base, head }, files.at(-1), old, tests, riskReasons);
+      checkFile({ git, base, head }, files.at(-1), old, tests, riskReasons, titles);
   }
-  for (const key of ["removed", "skipped", "noAssertion", "fewerAssertions"]) {
+  tests.removedCases = missingTitles(titles);
+  for (const key of ["removedCases", "removed", "skipped", "noAssertion", "fewerAssertions"]) {
     for (const issue of tests[key])
       riskReasons.push({ path: issue.path ?? issue, reason: "test: " + key });
   }
   const packages = [...owners].sort();
-  const helpers = [...paths].filter((p) => helper(p) && !testName(p));
-  const product = new Set([...paths].filter((p) => !testName(p) && !helper(p)));
-  if (helpers.length) imports(git, base, packages, helpers, product);
-  const importers = imports(git, head, packages, helpers, product);
+  const found = new Set();
+  const helpers = testHelpers({ git, base, head, files: paths, importers: found });
   return {
     files,
-    firstProductFile: [...paths].find((p) => product.has(p)),
+    firstProductFile: [...paths].find((p) => !isTest(p) && !helpers.has(p)),
     packages,
-    importers,
+    importers: [...found].sort(),
     risk: riskReasons.length ? "high" : "low",
     riskReasons,
     tests,
   };
+}
+
+// Match within each file first, then match moves between files.
+function missingTitles({ before, after }) {
+  function unmatched(items, others, key) {
+    const counts = new Map();
+    for (const item of others) counts.set(key(item), (counts.get(key(item)) ?? 0) + 1);
+    return items.filter((item) => {
+      const id = key(item),
+        n = counts.get(id);
+      if (!n) return true;
+      counts.set(id, n - 1);
+      return false;
+    });
+  }
+  const local = (item) => item.path + "\0" + item.title;
+  return unmatched(
+    unmatched(before, after, local),
+    unmatched(after, before, local),
+    (item) => item.title,
+  );
 }
