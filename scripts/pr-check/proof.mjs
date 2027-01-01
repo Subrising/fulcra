@@ -1,0 +1,482 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  appendFileSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
+import { context, isTest, source } from "./lint.mjs";
+
+// Vitest 4 JSON failureMessages: expect, expect.fail and node:assert start with
+// AssertionError. Resolved .rejects says Error: promise resolved ... instead of
+// rejecting. Timeout says Error: STACK_TRACE_ERROR. Product throws say Error.
+// A missing local export called through Vite says TypeError: (...name) is not
+// a function. Suite message says Cannot find module or Parse failure.
+// node --test: cause.name is AssertionError (also .rejects), TypeError or Error.
+// Timeout is testTimeoutFailure. Load errors go to stderr: Cannot find module,
+// does not provide an export named, or SyntaxError: Unexpected token.
+function classify(message) {
+  if (/^Error: expected .+ to (have|match|be|equal|deeply|contain|include|throw)\b/.test(message))
+    return "assertion";
+  if (/^AssertionError\b|^Error: promise resolved .* instead of rejecting/s.test(message))
+    return "assertion";
+  if (
+    /does not provide an export|Cannot find (module|package)|Failed to resolve import|Missing .* export/.test(
+      message,
+    )
+  )
+    return "import";
+  if (/^TypeError: .* is not a function/.test(message)) return "not-a-function";
+  if (/STACK_TRACE_ERROR|testTimeoutFailure|timed out/i.test(message)) return "timeout";
+  if (/SyntaxError:|Parse failure|Transform failed|Unexpected token/.test(message))
+    return "compile";
+  return "other";
+}
+function row(file, name, status, message = "") {
+  return {
+    file,
+    name,
+    status,
+    strength: "none",
+    ...(status === "failed" && { class: classify(message), message: message.split("\n")[0] }),
+  };
+}
+// Node's reporter receives structured errors before TAP formatting loses the cause.
+export default async function* reporter(events) {
+  let stderr = "";
+  for await (const { type, data } of events) {
+    if (type === "test:stderr") stderr += data.message;
+    if (type !== "test:pass" && type !== "test:fail") continue;
+    const error = data.details.error,
+      cause = error?.cause;
+    if (error?.failureType === "subtestsFailed" || data.details.type === "suite") continue;
+    const message = cause?.name
+      ? cause.name + ": " + cause.message
+      : stderr.split("\n").find((s) => /^(SyntaxError|Error)/.test(s)) || error?.failureType;
+    const status = error ? "failed" : "passed";
+    const file = relative(process.cwd(), data.file ?? data.name);
+    const result = row(file, data.name, data.skip || data.todo ? "skipped" : status, message);
+    yield JSON.stringify(result) + "\n";
+    stderr = "";
+  }
+}
+
+const env = { ...process.env, CI: "true", NODE_TEST_CONTEXT: undefined };
+function vitestRows(root, report) {
+  const batch = [];
+  const json = JSON.parse(readFileSync(report));
+  for (const suite of json.testResults) {
+    const file = relative(root, suite.name);
+    for (const a of suite.assertionResults) {
+      const skipped = ["pending", "todo", "skipped"].includes(a.status);
+      batch.push(row(file, a.fullName, skipped ? "skipped" : a.status, a.failureMessages[0]));
+    }
+    if (suite.status === "failed" && !suite.assertionResults.some((a) => a.status === "failed"))
+      batch.push(row(file, "", "failed", suite.message));
+  }
+  return batch;
+}
+function run(root, targets, related, dir, exclude = []) {
+  const rows = [];
+  const groups = Map.groupBy(
+    targets,
+    (f) => f.match(/^packages\/[^/]+/)?.[0] ?? (related ? "." : "node"),
+  );
+  for (const [group, files] of groups) {
+    const node = group === "node",
+      cwd = node ? root : join(root, group);
+    const report = join(dir, "report.json");
+    rmSync(report, { force: true });
+    const args = node
+      ? ["--test", "--test-concurrency=1", "--test-reporter=" + import.meta.filename, ...files]
+      : [
+          join(root, "node_modules/vitest/vitest.mjs"),
+          related ? "related" : "run",
+          "--run",
+          "--reporter=json",
+          "--no-file-parallelism",
+          ...exclude.flatMap((file) => ["--exclude", relative(cwd, join(root, file))]),
+          ...(related ? ["--passWithNoTests"] : []),
+          "--outputFile=" + report,
+          "--exclude",
+          "**/*.real.*",
+          "--exclude",
+          "**/*.local.*",
+          "--exclude",
+          "**/e2e/**",
+          ...files.map((f) => resolve(root, f)),
+        ];
+    const child = spawnSync(process.execPath, args, {
+      cwd,
+      encoding: "utf8",
+      env,
+      maxBuffer: 64e6,
+    });
+    if (![0, 1].includes(child.status)) throw child.error ?? Error(child.stderr);
+    const batch = [];
+    if (node) {
+      for (const line of child.stdout.trim().split("\n").filter(Boolean))
+        batch.push(JSON.parse(line));
+    } else {
+      if (!existsSync(report)) throw Error(child.stderr || "No Vitest report");
+      batch.push(...vitestRows(root, report));
+    }
+    if (child.status && !batch.some((r) => r.status === "failed"))
+      batch.push(row(group, "runner", "failed", child.stderr || "Runner failed"));
+    if (!related)
+      for (const file of files)
+        if (!batch.some((r) => r.file === file))
+          batch.push(row(file, "runner", "failed", "Test file was not run"));
+    rows.push(...batch);
+  }
+  return rows;
+}
+
+// Share installed dependencies, but point workspace imports at this tree's dist.
+function link(root, tree, sub = "node_modules") {
+  const from = join(root, sub),
+    to = join(tree, sub);
+  if (!existsSync(from)) return;
+  mkdirSync(to, { recursive: true });
+  for (const item of readdirSync(from, { withFileTypes: true })) {
+    const path = join(sub, item.name);
+    if (item.name === "@getpaseo") link(root, tree, path);
+    else {
+      const local = join(tree, "packages", item.name);
+      symlinkSync(
+        sub.endsWith("@getpaseo") && existsSync(local) ? local : join(root, path),
+        join(tree, path),
+      );
+    }
+  }
+}
+function build(tree, targets) {
+  const built = new Set();
+  function dependencies(pkg) {
+    for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }))
+      if (dep.startsWith("@getpaseo/")) dependency(dep.split("/")[1]);
+  }
+  function dependency(name) {
+    if (built.has(name)) return;
+    built.add(name);
+    const folder = join(tree, "packages", name),
+      path = join(folder, "package.json");
+    if (!existsSync(path)) return;
+    const pkg = JSON.parse(readFileSync(path));
+    dependencies(pkg);
+    if (pkg.scripts?.build && !["app", "website", "desktop"].includes(name)) {
+      console.log("Build", name);
+      execFileSync("npm", ["run", pkg.scripts["build:only"] ? "build:only" : "build"], {
+        cwd: folder,
+        env,
+        stdio: "inherit",
+      });
+    }
+  }
+  for (const file of targets) {
+    const path = join(tree, dirname(file).split("/").slice(0, 2).join("/"), "package.json");
+    if (file.startsWith("packages/") && existsSync(path)) {
+      dependencies(JSON.parse(readFileSync(path)));
+    }
+    if (existsSync(join(tree, file)))
+      for (const [, name] of readFileSync(join(tree, file), "utf8").matchAll(
+        /["']@getpaseo\/([\w-]+)/g,
+      ))
+        dependency(name);
+  }
+}
+
+const stem = (file) => file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
+function changes({ base, head, read, files, parse, git, tracked }) {
+  const helpers = new Set(
+    files.filter((f) => /(^|\/)(test-utils|fixtures|support)(\/|\.)/.test(f)),
+  );
+  const product = files.filter((f) => source(f) && !isTest(f) && !helpers.has(f));
+  const callers = new Map();
+  if (product.length) {
+    let imports = "";
+    try {
+      imports = git(
+        "grep",
+        "-IzE",
+        "(from|import|require)[[:space:](]+",
+        head,
+        "--",
+        "*.ts",
+        "*.tsx",
+        "*.js",
+        "*.mjs",
+        "*.jsx",
+        "*.cjs",
+      );
+    } catch (error) {
+      if (error.status !== 1) throw error;
+    }
+    for (const line of imports.split("\n")) {
+      const [file, code] = line.slice(head.length + 1).split("\0");
+      for (const [, spec] of (code ?? "").matchAll(
+        /(?:from|import|require)\s*\(?\s*["'](\.[^"']+)["']/g,
+      )) {
+        const key = stem(join(dirname(file), spec));
+        if (!callers.has(key)) callers.set(key, []);
+        callers.get(key).push(file);
+      }
+    }
+  }
+  const additions = new Map();
+  for (const file of product) {
+    const old = parse(file, read(base, file)),
+      next = parse(file, read(head, file));
+    const fresh = [...next]
+      .filter(([key]) => !old.has(key))
+      .map(([, fn]) => fn)
+      .filter((fn) => fn.name);
+    const users = callers.get(stem(file)) ?? [];
+    // A new public function can itself have only test callers.
+    if (
+      users.length &&
+      users.every(isTest) &&
+      !fresh.length &&
+      !users.some((f) => stem(f).replace(/\.(test|spec)$/, "") === stem(file))
+    )
+      helpers.add(file);
+    else if (fresh.length || !tracked.has(file)) additions.set(file, fresh);
+  }
+  return { helpers, additions };
+}
+
+function modulePath(file, spec, tree) {
+  const pkg = file.match(/^packages\/[^/]+/)?.[0];
+  if (pkg && /^(?:@|\/src)\//.test(spec)) return pkg + spec.replace(/^@/, "/src");
+  return relative(tree, resolve(tree, dirname(file), spec));
+}
+function missing(r, additions, tree, tracked) {
+  const name = r.message
+    .match(/export named ['"]([^'"]+)|([\w$]+)\)? is not a function/)
+    ?.slice(1)
+    .find(Boolean);
+  const spec = r.message.match(/(?:module|package) ['"]([^'"]+)/i)?.[1];
+  const target = spec && stem(modulePath(r.file, spec, tree));
+  for (const [file, functions] of additions) {
+    if (spec && target !== stem(file)) continue;
+    if (name && functions.some((fn) => fn.name === name)) return true;
+    if (!name && spec && !tracked.has(file)) return true;
+  }
+  return false;
+}
+function emptyBodies(tree, additions) {
+  for (const [file, functions] of additions) {
+    const path = join(tree, file);
+    const text = readFileSync(path, "utf8");
+    let end = 0,
+      output = "";
+    for (const { body } of functions) {
+      if (body.getStart() < end) continue; // An outer body already covers it.
+      output += text.slice(end, body.getStart()) + "{}";
+      end = body.end;
+    }
+    writeFileSync(path, output + text.slice(end));
+  }
+}
+
+function repeatTests(ctx, result, dir) {
+  const files = new Set(result.green.map((r) => r.file).filter((file) => ctx.tracked.has(file)));
+  result.repeats = files.size ? 20 : 1;
+  for (let i = 1; i <= result.repeats; i++) {
+    const rows = i === 1 ? result.green : run(ctx.root, [...files], false, dir);
+    const failure = rows.find((r) => r.status === "failed");
+    if (failure) {
+      result.reasons.push(`${failure.file} ${failure.name} failed on run ${i}.`);
+      return;
+    }
+  }
+}
+
+function prove(ctx, dir, tree) {
+  const { root, base, head, kind, files, read, git } = ctx;
+  const result = {
+    base,
+    head,
+    kind,
+    red: [],
+    green: [],
+    empty: [],
+    skips: [],
+    strength: "none",
+    reasons: [],
+    notes: [],
+  };
+  const { reasons, notes } = result;
+  const related = kind === "refactor";
+  if (kind === "documents") return result;
+  const testsOnly = kind === "tests";
+  if (!["feature", "fix", "refactor", "tests"].includes(kind)) throw Error("Unknown kind");
+  const tests = files.filter(isTest);
+  if (
+    related &&
+    (tests.length ||
+      git("diff", "--diff-filter=D", "--name-only", base, head).split("\n").some(isTest))
+  )
+    reasons.push("Refactors must keep tests unchanged.");
+  const targets = (related ? files.filter((f) => !isTest(f)) : tests).filter((f) => {
+    if (!source(f) || /\.(real|local)\./.test(f)) return false;
+    if (/(^|\/)e2e\//.test(f) || /from ["']@playwright\/test/.test(read(head, f))) {
+      notes.push(f + " not run here: CI runs them");
+      return false;
+    }
+    return true;
+  });
+  const relatedHelpers = testsOnly ? files.filter((f) => !isTest(f)) : [];
+  if ((!targets.length && !relatedHelpers.length) || reasons.length) {
+    if (!reasons.length) reasons.push("No runnable tests or sources.");
+    return result;
+  }
+  const before = tree(base);
+  const { helpers, additions } =
+    related || testsOnly ? { helpers: relatedHelpers, additions: new Map() } : changes(ctx);
+  for (const file of [...helpers, ...(related ? [] : targets)]) {
+    mkdirSync(dirname(join(before, file)), { recursive: true });
+    copyFileSync(join(root, file), join(before, file));
+  }
+  function check(folder) {
+    build(folder, [...targets, ...relatedHelpers]);
+    const rows = run(folder, targets, related, dir);
+    if (relatedHelpers.length) rows.push(...run(folder, relatedHelpers, true, dir, targets));
+    return rows;
+  }
+  result.red = check(before);
+  const absent = result.red.filter(
+    (r) =>
+      ["import", "not-a-function"].includes(r.class) && missing(r, additions, before, ctx.tracked),
+  );
+  if (absent.length && [...additions.values()].some((a) => a.length)) {
+    try {
+      const empty = tree(head);
+      emptyBodies(empty, additions);
+      result.empty = check(empty);
+    } catch {
+      notes.push("Could not build or run the empty functions.");
+    }
+  }
+  result.green = check(root);
+  if (testsOnly) repeatTests(ctx, result, dir);
+  return judge(ctx, result, absent, tree, dir);
+}
+const same = (a, b) => a.file === b.file && a.name === b.name;
+function reportSkips(ctx, result, tree, dir) {
+  const { red, green, notes } = result;
+  const skips = green.filter((g) => g.status === "skipped");
+  if (skips.length) {
+    const original = [...new Set(skips.map((g) => g.file).filter((f) => ctx.tracked.has(f)))];
+    let baseline = red;
+    if (result.kind !== "refactor") {
+      baseline = [];
+      if (original.length) {
+        const clean = tree(ctx.base);
+        build(clean, original);
+        baseline = run(clean, original, false, dir);
+      }
+    }
+    for (const g of skips) {
+      if (baseline.some((r) => same(r, g) && r.status === "skipped")) continue;
+      result.skips.push({ file: g.file, name: g.name });
+      notes.push(`New skip in ${g.file} — ${g.name}. Explain it in the PR proof.`);
+    }
+  }
+}
+function judge(ctx, result, absent, tree, dir) {
+  const { red, green, reasons, notes, kind } = result;
+  const related = kind === "refactor";
+  const passes = (r) => r.status === "passed";
+  if (!green.some(passes) || green.some((r) => r.status === "failed"))
+    reasons.push("HEAD must pass.");
+  reportSkips(ctx, result, tree, dir);
+  if (related) {
+    if (
+      red.some((r) => r.status === "failed") ||
+      !red.some((r) => passes(r) && green.some((g) => passes(g) && same(r, g)))
+    )
+      reasons.push("Pass a related test on both revisions.");
+    return result;
+  }
+  for (const r of red) {
+    const matches = (g) => r.file === g.file && (!r.name || r.name === r.file || same(r, g));
+    if (!green.some((g) => passes(g) && matches(g))) continue;
+    if (r.class === "assertion") r.strength = "full";
+    if (absent.includes(r)) {
+      r.strength = result.empty.some((e) => matches(e) && e.class === "assertion")
+        ? "full"
+        : "weak";
+      if (r.strength === "weak")
+        notes.push(r.file + " red, weak: no assertion failure with empty functions.");
+    }
+  }
+  result.strength =
+    ["full", "weak", "none"].find((s) => red.some((r) => r.strength === s)) ?? "none";
+  if (kind === "tests") {
+    if (!reasons.length && red.some(passes) && !red.some((r) => r.status === "failed")) {
+      result.strength = "green";
+      notes.push("green before and after, never seen red");
+    }
+    return result;
+  }
+  if (result.strength === "none")
+    reasons.push("Show an assertion failure on BASE or a missing addition.");
+  return result;
+}
+
+if (process.argv[1] === import.meta.filename) {
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "proof-")),
+    trees = [];
+  try {
+    const ctx = context();
+    ctx.root = realpathSync(ctx.root);
+    const result = prove(ctx, dir, (ref) => {
+      const path = join(dir, String(trees.length));
+      ctx.git("worktree", "add", "--detach", "-q", path, ref);
+      trees.push(path);
+      link(ctx.root, path);
+      for (const name of existsSync(join(path, "packages"))
+        ? readdirSync(join(path, "packages"))
+        : [])
+        link(ctx.root, path, "packages/" + name + "/node_modules");
+      return path;
+    });
+    result.verdict = result.reasons.length ? "fail" : "pass";
+    writeFileSync(ctx.out, JSON.stringify(result, null, 2));
+    const summary =
+      [
+        "## PR proof — " + result.verdict + " (" + result.kind + ", " + result.strength + ")",
+        ...result.reasons,
+        ...result.notes,
+        ...["red", "empty", "green"].flatMap((k) =>
+          [k + ": " + result[k].length + " results"].concat(
+            result[k]
+              .filter((r) => r.class)
+              .map(
+                (r) => "    " + r.file + " " + r.name + " — " + r.class + " (" + r.strength + ")",
+              ),
+          ),
+        ),
+      ].join("\n\n") + "\n";
+    console.log(summary);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+    process.exitCode = Number(result.verdict === "fail");
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 2;
+  } finally {
+    for (const path of trees)
+      execFileSync("git", ["worktree", "remove", "--force", path], { cwd: path, stdio: "pipe" });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

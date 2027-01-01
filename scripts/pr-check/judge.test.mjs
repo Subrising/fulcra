@@ -1,0 +1,548 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { calculateFacts } from "./facts.mjs";
+import { checkProofRun, judge, markdown } from "./judge.mjs";
+
+const body = `## What and why
+Repair the parser for empty records.
+## Blast radius
+server and cli can read empty records.
+## Impacted
+Command line users.
+## Not changed
+The wire format.
+## Proof: red, then green
+Kind: fix
+Empty records failed before and pass now.
+## Risk and way back
+Risk: low
+Revert the parser change.`;
+const ids = { pr: "7", main: "a".repeat(40), head: "b".repeat(40) };
+function proof({ main, head, pr } = ids) {
+  return {
+    id: 123,
+    path: ".github/workflows/pr-proof.yml",
+    event: "workflow_dispatch",
+    head_branch: "main",
+    head_sha: main,
+    display_title: `PR proof ${pr} at ${head}`,
+    status: "completed",
+    conclusion: "success",
+    repository: { full_name: "Subrising/fulcra" },
+  };
+}
+const path = "packages/server/parser.test.ts";
+const good = 'test("empty", () => { expect(parse("")).toEqual([]) })';
+function repo(t, initial, changes) {
+  const cwd = mkdtempSync(join(tmpdir(), "judge-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  function put(file, text) {
+    const name = join(cwd, file);
+    mkdirSync(dirname(name), { recursive: true });
+    if (text === null) rmSync(name);
+    else writeFileSync(name, text);
+  }
+  const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
+  git("init", "-q");
+  function commit(files) {
+    for (const [file, text] of Object.entries(files)) put(file, text);
+    git("add", "-A");
+    git(
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD").trim();
+  }
+  const base = commit({ "packages/server/parser.ts": "old", ...initial });
+  const head = commit(changes);
+  return { cwd, put, git, base, head, facts: calculateFacts({ base, head, git }) };
+}
+function check(facts, text = body, run = proof(), reason = "", template = "") {
+  return judge({ facts, body: text, run, ...ids, reason, template }).stops.join("\n");
+}
+test("a repair and direct importers by name and relative path", (t) => {
+  const { facts } = repo(
+    t,
+    {
+      "packages/server/package.json": '{"name":"@scope/server"}',
+      "packages/cli/x.ts": 'export * from "@scope/server/sub"',
+      "plugins/helper/x.js": 'require("../../packages/server/parser")',
+      "packages/app/a.spec.js": 'import "@scope/server"',
+      "packages/client/a.ts": 'import "../../plugins/helper/x"',
+    },
+    { [path]: good, "packages/server/parser.ts": "new" },
+  );
+  assert.deepEqual(facts.importers.sort(), ["cli", "helper"]);
+  assert.match(check(facts), /helper/);
+  assert.equal(check(facts, body.replace("cli", "cli helper")), "");
+});
+test("empty blast radius, placeholders, template, order and repeated parts", (t) => {
+  const { facts } = repo(t, {}, { [path]: good });
+  for (const value of ["", "<!-- server -->", "-", "none", "N/A", "todo", "### server"])
+    assert.match(check(facts, body.replace(/server and cli.*/, value)), /Blast radius/);
+  for (const placeholder of ["- TODO", "**None**", "N/A", "<!-- words -->", "---"]) {
+    assert.match(check(facts, body.replace("The wire format.", placeholder)), /Not changed/);
+  }
+  for (const title of body.match(/^## .*/gm)) {
+    assert.ok(check(facts, body.replace(title, "")));
+    assert.ok(check(facts, body + "\n" + title + "\nExtra"));
+  }
+  assert.ok(
+    check(
+      facts,
+      body
+        .replace("Impacted", "TEMP")
+        .replace("Not changed", "Impacted")
+        .replace("TEMP", "Not changed"),
+    ),
+  );
+  assert.ok(check(facts, body, proof(), "", body));
+  for (const part of ["Command line users.", "The wire format."]) {
+    assert.ok(check(facts, body.replace(part, "Nothing because isolated")));
+    assert.equal(check(facts, body.replace(part, "Nothing because this only affects parsing")), "");
+  }
+  for (const field of ["Kind: fix", "Risk: low"])
+    for (const replacement of ["", field + "\n" + field, "invalid"])
+      assert.ok(check(facts, body.replace(field, replacement)));
+});
+test("blast radius that leaves out a touched package", (t) => {
+  assert.match(
+    check(
+      repo(t, {}, { [path]: good, "plugins/tool/a.js": "x" }).facts,
+      body.replace("cli", "toolbox"),
+    ),
+    /tool/,
+  );
+});
+for (const [name, value, key] of [
+  ["a skipped test", good.replace("test", "test.skip"), "skipped"],
+  ["node test with skip option", good.replace("() =>", "{skip:true}, () =>"), "skipped"],
+  ["a test without an assertion", good + '\nit("silent",()=>{})', "noAssertion"],
+  ["a removed test without a reason", null, "removed"],
+  ["fewer assertions", good, "fewerAssertions"],
+]) {
+  test(name, (t) => {
+    const { facts } = repo(
+      t,
+      { [path]: key === "fewerAssertions" ? good + "\n" + good : good },
+      { [path]: value, "packages/server/new.spec.ts": good + "\n" },
+    );
+    assert.equal(facts.tests[key].length, 1);
+    assert.equal(facts.risk, "high");
+    const high = body.replace("low", "high");
+    assert.match(check(facts, high), /parser.test.ts/);
+    const explain = (why) => high.replace("Kind: fix", "Kind: fix\n" + path + " " + why);
+    assert.ok(check(facts, explain("")));
+    assert.equal(check(facts, explain("because the old API was removed")), "");
+  });
+}
+test("unchanged rename below e2e is not removal", (t) => {
+  const { facts } = repo(t, { "e2e/old.js": good }, { "e2e/old.js": null, "e2e/new.js": good });
+  assert.deepEqual(facts.tests.removed, []);
+});
+test("a high-risk path with Risk: low", (t) => {
+  const paths = [
+    "sign-in",
+    "accounts",
+    "pairing",
+    "relay",
+    "ssh",
+    "token",
+    "secrets",
+    "storage",
+    "migration",
+    "archive",
+    "delete",
+    "retention",
+    "guard",
+    "timeout",
+    "limits",
+    "installer",
+    "vitest.config",
+    "test-list",
+  ]
+    .map((x) => "packages/server/" + x + ".ts")
+    .concat([
+      ".github/a",
+      "package.json",
+      "package-lock.json",
+      "patches/a",
+      "scripts/release.sh",
+      "scripts/ci.mjs",
+      "scripts/publish.js",
+      "scripts/merge.sh",
+      "packages/website/a",
+    ]);
+  const { facts } = repo(t, {}, Object.fromEntries(paths.map((p) => [p, "{}"])));
+  for (const p of paths)
+    assert.ok(
+      facts.riskReasons.some((r) => r.path === p),
+      p,
+    );
+  assert.match(check(facts), /Risk: high/);
+});
+for (const file of [
+  "scripts/pr-check/judge.mjs",
+  ".github/workflows/pr-proof.yml",
+  ".github/workflows/merge-pr.yml",
+  ".oxlintrc.json",
+  "eslint.config.js",
+]) {
+  test("a change of the judge, proof or lint config itself: " + file, (t) => {
+    const { facts } = repo(t, {}, { [file]: "{}", [path]: good });
+    const high = body.replace("cli", "repository").replace("low", "high");
+    assert.match(check(facts, high), /changes its own judge/);
+    for (const n of [19, 20]) {
+      const result = judge({ facts, body: high, run: proof(), ...ids, reason: "x".repeat(n) });
+      assert.equal(result.pass, n === 20);
+      assert.ok(result.stops.length);
+    }
+  });
+}
+for (const [name, patch] of Object.entries({
+  "a proof run of an older commit": { display_title: "PR proof 7 at old" },
+  "a proof run of an older main": { head_sha: "old" },
+  pr: { display_title: "PR proof 8 at " + ids.head },
+  repository: { repository: null },
+  branch: { head_branch: "other" },
+  status: { status: "queued" },
+  conclusion: { conclusion: "failure" },
+  event: { event: "push" },
+  path: { path: "other" },
+})) {
+  test(name, () => assert.equal(checkProofRun({ ...proof(), ...patch }, ids), false));
+}
+test("a refactor without a new test, fix and feature require tests, documents only", (t) => {
+  const { facts } = repo(t, {}, { "packages/server/a.ts": "new" });
+  const kind = (k) => body.replace("Kind: fix", "Kind: " + k);
+  assert.equal(check(facts, kind("refactor")), "");
+  for (const k of ["fix", "feature", "documents"]) assert.ok(check(facts, kind(k)));
+  const changed = repo(t, { [path]: good }, { [path]: good + "\n" }).facts;
+  assert.ok(check(changed, kind("refactor")));
+  assert.equal(check(changed, kind("feature")), "");
+  assert.equal(
+    check(
+      repo(t, {}, { "docs/a.md": "words" }).facts,
+      kind("documents").replace("cli", "repository"),
+    ),
+    "",
+  );
+  assert.match(check(changed, body, null), /proof/i);
+  assert.ok(check(changed, body, { ...proof(), kind: "documents" }));
+  const weak = { ...proof(), strength: "weak" };
+  assert.equal(check(changed, body, weak), "");
+  assert.match(markdown(judge({ facts: changed, body, run: weak, ...ids })), /red, weak/);
+});
+test("a large pull request (60 files, 3,000 lines) with good proof", (t) => {
+  const { facts } = repo(
+    t,
+    {},
+    Object.fromEntries(
+      Array.from({ length: 60 }, (_, i) => [
+        i ? "packages/server/" + i + ".ts" : path,
+        ((i ? "code" : good) + "\n").repeat(50),
+      ]),
+    ),
+  );
+  assert.equal(facts.files.length, 60);
+  assert.equal(
+    facts.files.reduce((n, f) => n + f.added, 0),
+    3000,
+  );
+  assert.equal(check(facts), "");
+});
+test("CLI facts only, JSON, missing proof and errors", (t) => {
+  const { cwd, put, base, head } = repo(t, {}, { [path]: good });
+  put("body", body);
+  put("proof", JSON.stringify(proof({ ...ids, main: base, head })));
+  const cli = (...args) =>
+    spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "judge.mjs"), "--base", base, "--head", head, ...args],
+      { cwd, encoding: "utf8", env: { ...process.env, PR: "7" } },
+    );
+  const facts = cli("--facts");
+  assert.equal(facts.status, 0, facts.stderr);
+  assert.match(facts.stdout, /parser.test.ts/);
+  assert.doesNotMatch(facts.stdout, /Stops|Pass reason/);
+  assert.equal(cli("--body", "body").status, 1);
+  assert.equal(cli("--body", "body", "--pass-reason", "Reviewed the missing proof").status, 0);
+  assert.equal(cli("--body", "absent").status, 2);
+  const json = cli("--body", "body", "--proof", "proof", "--json");
+  assert.equal(json.status, 0, json.stderr);
+  assert.equal(JSON.parse(json.stdout).pass, true);
+});
+
+test("Merge PR scans before publishing, selects the newest good proof and logs overrides", (t) => {
+  const workflow = readFileSync(
+    new URL("../../.github/workflows/merge-pr.yml", import.meta.url),
+    "utf8",
+  );
+  const step = "Judge the pull request";
+  assert.ok(workflow.indexOf(step) > workflow.indexOf("Check candidate commit identities"));
+  assert.ok(workflow.indexOf(step) < workflow.indexOf("Merge with the workflow token"));
+  assert.match(workflow, /cp -R scripts\/pr-check/);
+  const script = workflow
+    .split("- name: " + step)[1]
+    .split("        run: |\n")[1]
+    .split("\n      - ")[0]
+    .replace(/^          /gm, "");
+  assert.doesNotMatch(script, /\$\{\{/);
+  const { cwd, put, base, head, git } = repo(t, {}, { [path]: good });
+  git("update-ref", "refs/remotes/origin/main", base);
+  const run = proof({ ...ids, main: base, head });
+  put(
+    "runs",
+    JSON.stringify({
+      workflow_runs: [{ ...run, id: 125, conclusion: "failure" }, { ...run, id: 124 }, run],
+    }),
+  );
+  put("proof.json", JSON.stringify({ base, head, kind: "fix", strength: "weak", verdict: "pass" }));
+  execFileSync("zip", ["-q", "report.zip", "proof.json"], { cwd });
+  put(
+    "gh",
+    `#!/bin/sh
+case "$2" in
+*/workflows/pr-proof.yml/runs*) cat runs;;
+*/runs/124/artifacts*) echo '{"artifacts":[{"id":41,"name":"other"},{"id":42,"name":"pr-proof"}]}';;
+*/artifacts/42/zip) cat report.zip;;
+*/issues/7/comments) cat >> comments;;
+*) exit 9;;
+esac`,
+  );
+  execFileSync("chmod", ["+x", "gh"], { cwd });
+  put("comments", "");
+  put("summary", "");
+  function call(text, reason = "") {
+    put("temp/pr.json", JSON.stringify({ body: text, title: "$(exit 3)" }));
+    return spawnSync("bash", ["-c", script], {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: cwd + ":" + process.env.PATH,
+        RUNNER_TEMP: join(cwd, "temp"),
+        SHA: head,
+        PR: "7",
+        GH_REPO: "Subrising/fulcra",
+        GITHUB_STEP_SUMMARY: join(cwd, "summary"),
+        PASS_REASON: reason,
+        FULCRA_PRIVATE_PATTERNS: "private-text",
+      },
+    });
+  }
+  const temp = join(cwd, "temp");
+  mkdirSync(temp);
+  for (const file of ["judge.mjs", "facts.mjs", "body.mjs", "paths.json"])
+    put("temp/pr-check/" + file, readFileSync(new URL(file, import.meta.url)));
+  put(
+    "temp/check-machine-data.mjs",
+    readFileSync(new URL("../check-machine-data.mjs", import.meta.url)),
+  );
+  const read = (file) => readFileSync(join(cwd, file), "utf8");
+  const reason = "Reviewed the stop $(touch unsafe)";
+  assert.notEqual(call(body + " private-text", reason).status, 0);
+  assert.notEqual(call(body, reason + " private-text").status, 0);
+  put("temp/pr-check/paths.json", JSON.stringify({ parser: "private-text" }));
+  assert.equal(call(body, reason).status, 2);
+  put("temp/pr-check/paths.json", readFileSync(new URL("paths.json", import.meta.url)));
+  assert.equal(read("comments") + read("summary"), "");
+  const ok = call(body);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(read("summary"), /red, weak/);
+  assert.equal(JSON.parse(read("comments")).body.trim(), read("summary").trim());
+  const skips = ["dynamic one", "dynamic two"].map((name) => ({ file: path, name }));
+  put("proof.json", JSON.stringify({ base, head, kind: "fix", verdict: "pass", skips }));
+  execFileSync("zip", ["-q", "report.zip", "proof.json"], { cwd });
+  const high = body.replace("Risk: low", "Risk: high");
+  assert.equal(call(high).status, 1);
+  assert.equal(
+    read("summary").match(/Explain the skip in Proof for packages\/server\/parser.test.ts/g)
+      ?.length,
+    1,
+  );
+  assert.equal(
+    call(high.replace("Kind: fix", "Kind: fix\n" + path + " requires an unavailable browser"))
+      .status,
+    0,
+  );
+  put(
+    "proof.json",
+    JSON.stringify({ base, head, kind: "tests", strength: "green", repeats: 20, verdict: "pass" }),
+  );
+  execFileSync("zip", ["-q", "report.zip", "proof.json"], { cwd });
+  assert.equal(call(testsBody).status, 0);
+  assert.match(
+    read("summary"),
+    /Proof: green before and after, never seen red\nRepeated runs: 20 green in a row/,
+  );
+  put("runs", '{"workflow_runs":[]}');
+  assert.equal(call(body).status, 1);
+  assert.equal(call(body, reason).status, 0);
+  assert.match(read("comments"), /Reviewed the stop/);
+  assert.throws(() => read("unsafe"));
+});
+
+test("old skips and missing assertions survive a line shift and edited rename", (t) => {
+  const next = "packages/server/renamed.test.ts";
+  const old = 'test.skipIf(platform("other"))("old",()=>{})\n' + good + "\n";
+  const { tests } = repo(t, { [path]: old }, { [path]: null, [next]: "// moved\n" + old }).facts;
+  assert.deepEqual(tests.skipped, []);
+  assert.deepEqual(tests.noAssertion, []);
+  assert.deepEqual(tests.changed, [next]);
+});
+test("a new skip with the same title counts once alongside an old skip", (t) => {
+  const skipped = good.replace("test", "test.skip");
+  const { tests } = repo(t, { [path]: skipped }, { [path]: [skipped, skipped].join("\n") }).facts;
+  assert.deepEqual(tests.skipped, [{ path, line: 2 }]);
+});
+test("an old test loses its last assertion while an empty test stays empty", (t) => {
+  const old = 'it("old",()=>{})\n';
+  const { tests } = repo(t, { [path]: old + good }, { [path]: old + 'test("empty",()=>{})' }).facts;
+  assert.deepEqual(tests.noAssertion, [{ path, line: 2 }]);
+  assert.deepEqual(tests.fewerAssertions, [{ path, before: 1, after: 0 }]);
+});
+test("changing the title of an old skip reports the new case", (t) => {
+  const old = 'test.skip("old",()=>{})';
+  const { tests } = repo(t, { [path]: old }, { [path]: old.replace("old", "new") }).facts;
+  assert.deepEqual(tests.skipped, [{ path, line: 1 }]);
+  assert.deepEqual(tests.noAssertion, [{ path, line: 1 }]);
+});
+test("a simple local helper counts at its call site", (t) => {
+  const source = 'function verify() { expect(true).toBe(true) }\nit("check",()=>verify())';
+  const { tests } = repo(t, {}, { [path]: source }).facts;
+  assert.deepEqual(tests.noAssertion, []);
+});
+
+test("an inline skip belongs to its enclosing title and does not split the assertion", (t) => {
+  const inline = good.replace("expect", "test.skip(!ready(), reason); expect");
+  const { tests } = repo(t, { [path]: good }, { [path]: inline }).facts;
+  assert.equal(tests.skipped.length, 1);
+  assert.deepEqual(tests.noAssertion, []);
+});
+
+test("a conditional test.skip alias and skipIf share the same title", (t) => {
+  const old = "const gated = ready() ? test : test.skip;\n" + good.replace("test", "gated");
+  const { tests } = repo(
+    t,
+    { [path]: old },
+    { [path]: good.replace("test", "test.skipIf(!ready())") },
+  ).facts;
+  assert.deepEqual(tests.skipped, []);
+});
+
+const testsBody = body.replace("Kind: fix", "Kind: tests");
+const helper = "packages/server/src/fixtures/data.ts";
+const green = { ...proof(), kind: "tests", strength: "green", repeats: 5 };
+test("a pull request of the kind tests that also changes one line of product code", (t) => {
+  const { facts } = repo(t, {}, { [path]: good, "packages/server/parser.ts": "new" });
+  assert.match(
+    check(facts, testsBody, green),
+    /Use tests only when test files and test helpers change\. .*parser\.ts/,
+  );
+});
+test("tests checks both sides of renames", (t) => {
+  for (const [from, to] of [
+    ["product.ts", "support.ts"],
+    ["support.ts", "product.ts"],
+  ]) {
+    const { facts } = repo(t, { [from]: good }, { [from]: null, [to]: good });
+    assert.match(check(facts, testsBody, green), /Use tests only.*product\.ts/);
+  }
+});
+test("a helper that product code imports", (t) => {
+  for (const [file, source, remove] of [
+    ["packages/server/src/index.ts", 'import "./fixtures/data.js"', true],
+    ["packages/server/src/index.ts", 'export * from "@/fixtures/data"', false],
+    ["packages/cli/main.ts", 'require("@scope/server/fixtures/data")', false],
+    ["main.ts", 'import("./packages/server/src/fixtures/data")', true],
+    ["main.ts", 'import(\n "./packages/server/src/fixtures/data"\n)', false],
+    ["packages/cli/main.ts", 'import "@scope/server/public/data"', true],
+  ]) {
+    const { facts } = repo(
+      t,
+      {
+        "packages/server/package.json":
+          '{"name":"@scope/server","exports":{"./public/*":"./dist/fixtures/*.js"}}',
+        [file]: source,
+        ...(remove ? { [helper]: "old" } : {}),
+      },
+      { [helper]: remove ? null : "new" },
+    );
+    assert.match(check(facts, testsBody, green), /Use tests only.*fixtures\/data\.ts/);
+  }
+});
+test("a changed timeout in a test with Risk: low", (t) => {
+  const { facts } = repo(
+    t,
+    { [path]: good + "\nsetTimeout(fn, 10)" },
+    { [path]: good + "\nsetTimeout(fn, 20)" },
+  );
+  assert.ok(facts.riskReasons.some((r) => r.reason === "test limits"));
+  assert.match(check(facts, testsBody, green), /Risk: high/);
+  assert.equal(check(facts, testsBody.replace("low", "high"), green), "");
+  assert.match(check(facts), /Risk: high/);
+});
+test("test limits include removed lines and helpers but ignore comments, strings and unchanged lines", (t) => {
+  const names = [
+    "limit",
+    "retry",
+    "retries",
+    "repeats",
+    "skip",
+    "skipIf",
+    "runIf",
+    "todo",
+    "only",
+    "maxWorkers",
+    "workerCount",
+  ];
+  const limits = Object.fromEntries(names.map((name, i) => ["support/" + i + ".ts", name + "(1)"]));
+  const { facts } = repo(
+    t,
+    { [helper]: "timeout(3)\n", [path]: "limit(1)\n/*\nold\n*/\n" + good },
+    {
+      [helper]: "",
+      [path]: "limit(1)\n/*\nonly\n*/\n" + good + '\n// skip\nconst msg="retries"',
+      ...limits,
+    },
+  );
+  assert.deepEqual(
+    facts.riskReasons
+      .filter((r) => r.reason === "test limits")
+      .map((r) => r.path)
+      .sort(),
+    [helper, ...Object.keys(limits)].sort(),
+  );
+});
+test("tests kind rejects a removed test without a reason and shows assertion counts", (t) => {
+  const extra = "packages/server/extra.test.ts";
+  const { facts } = repo(t, { [path]: good }, { [path]: null, [extra]: good + "\n" + good });
+  assert.match(check(facts, testsBody.replace("low", "high"), green), /Explain the removal/);
+  const output = markdown({ facts });
+  assert.match(output, /parser.test.ts \(1 to 0\)/);
+  assert.match(output, /extra.test.ts \(0 to 2\)/);
+});
+test("a changed test and its helper", (t) => {
+  const { facts } = repo(
+    t,
+    { [path]: good, [helper]: "old" },
+    { [path]: 'import "./src/fixtures/data"\n' + good + "\n" + good, [helper]: "new" },
+  );
+  const result = judge({ facts, body: testsBody, run: green, ...ids });
+  assert.deepEqual(result.stops, []);
+  assert.match(markdown(result), /parser.test.ts \(1 to 2\)/);
+  assert.match(markdown(result), /Proof: green before and after, never seen red/);
+  assert.match(markdown(result), /Repeated runs: 5 green in a row/);
+});

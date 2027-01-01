@@ -268,7 +268,7 @@ test("merge workflow rejects unsafe callers, PRs, CI results, and identities", (
   try {
     const bin = join(root, "bin");
     mkdirSync(bin);
-    mkdirSync(join(root, "scripts"));
+    mkdirSync(join(root, "scripts/pr-check"), { recursive: true });
     mkdirSync(join(root, ".github", "scripts"), { recursive: true });
     writeFileSync(
       join(root, ".github", "scripts", "ci-check.mjs"),

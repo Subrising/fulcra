@@ -1,0 +1,11 @@
+{
+  "^scripts/pr-check/|^\\.github/workflows/(pr-proof|merge-pr)\\.yml$|(^|/)(\\.?([a-z]*lint)(rc|\\.config)?([.-]|$)|biome\\.json)": "changes its own judge",
+  "^\\.github/": "repository automation",
+  "(^|/)(package(-lock)?\\.json$|patches/)": "dependencies",
+  "(vitest|jest|playwright|cypress|maestro)[.-](workspace|config|setup|projects)|tests?[._-]?(list|config|manifest|suite|matrix|plan)|(^|/)(run-)?tests?\\.(json|txt|ya?ml|sh|mjs)$": "test selection",
+  "(^|/)scripts/.*(release|publish|merge|\\bci\\b|ci-)|(^|/)ci/": "release or CI",
+  "sign[-_]?in|log[-_]?in|auth|account|pairing|relay|ssh|token|secret|credential": "access or credentials",
+  "storage|persist|migrat|database|sqlite|archive|delet|retention|(^|[-/])stores?[./-]": "stored data",
+  "guard|time[-_]?out|limit": "runtime protection",
+  "(^|/)website/|install|electron-builder|\\.nsis?$": "distribution"
+}

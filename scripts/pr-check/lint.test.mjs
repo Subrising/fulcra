@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+function lint(t, code, old = "", file = "packages/a/lib.ts") {
+  const repo = mkdtempSync(join(tmpdir(), "lint-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync("git", args, {
+      cwd: repo,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  git("init", "-q");
+  mkdirSync(join(repo, file, ".."), { recursive: true });
+  symlinkSync(resolve(import.meta.dirname, "../../node_modules"), join(repo, "node_modules"));
+  function commit(text) {
+    writeFileSync(join(repo, file), text);
+    git("add", file);
+    git(
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "fixture",
+    );
+    return git("rev-parse", "HEAD");
+  }
+  const child = spawnSync(
+    process.execPath,
+    [
+      join(import.meta.dirname, "lint.mjs"),
+      "--repo",
+      repo,
+      "--base",
+      commit(old),
+      "--head",
+      commit(code),
+    ],
+    { encoding: "utf8" },
+  );
+  assert.ok([0, 1].includes(child.status), child.stderr);
+  if (child.status) assert.ok(child.stdout, child.stderr);
+  return child.status === 0 ? "" : child.stdout;
+}
+const long = "export function fn(){\n" + "run();\n".repeat(101) + "}";
+test("bad: a swallowed error", (t) => assert.match(lint(t, "run().catch(()=>undefined)"), /catch/));
+test("bad: a very long new function", (t) => assert.match(lint(t, long), /max-lines-per-function/));
+test("bad: an import across packages", (t) => assert.match(lint(t, 'import "../b/lib"'), /import/));
+test("good: an old long function that the change only touches in one line", (t) =>
+  assert.equal(lint(t, long.replace("run", "walk"), long), ""));
+test("growth inside an old long function is allowed", (t) =>
+  assert.equal(lint(t, long.replace("run();", "walk();\nrun();"), long), ""));
+test("crossing the function limit stops", (t) =>
+  assert.match(lint(t, long, long.replace("run();\n".repeat(3), "")), /max-lines-per-function/));
+for (const file of ["lib.test.ts", "lib.spec.ts", "e2e/lib.ts"])
+  test("no length limit in " + file, (t) =>
+    assert.equal(
+      lint(t, 'describe("suite",()=>{\n' + "run();\n".repeat(310) + "})", "", "packages/a/" + file),
+      "",
+    ),
+  );
+test("lint added lines only and require explanations", (t) => {
+  const output = lint(
+    t,
+    "const old=1;\nconst fresh=1;\ntry{run()}catch{}\n// oxlint-disable-next-line no-unused-vars\nconst hidden=1;\nimport '@getpaseo/b';",
+    "const old=1;\n",
+  );
+  for (const rule of ["fresh", "no-empty", "reason", "@getpaseo/b"])
+    assert.ok(output.includes(rule), output);
+  assert.ok(!output.includes("old"));
+});
+test("the judge handles skips and missing assertions", (t) => {
+  const code =
+    'import {test} from "vitest"; test.skipIf(x)("a",()=>{});test.skip("b",()=>{});test("c",()=>{})';
+  assert.equal(lint(t, code, "", "packages/a/lib.test.ts"), "");
+});
+test("Playwright and explained empty handlers", (t) => {
+  assert.match(
+    lint(
+      t,
+      'import {test} from "@playwright/test";test.only("a",()=>{})',
+      "",
+      "packages/a/lib.spec.ts",
+    ),
+    /no-focused-tests/,
+  );
+  assert.equal(lint(t, "run().catch(()=>{ /* Already removed */ })"), "");
+});
+test("a long anonymous callback", (t) =>
+  assert.match(lint(t, "run(()=>{\n" + "go();\n".repeat(101) + "})"), /max-lines-per-function/));

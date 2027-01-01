@@ -12,6 +12,10 @@ on:
         description: Full tested head SHA
         required: true
         type: string
+      pass_reason:
+        description: Explain any judge override in at least 20 characters (public)
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -63,6 +67,7 @@ jobs:
       - name: Check the PR, tested SHA, and merge title
         run: |
           set -euo pipefail
+          cp -R scripts/pr-check "$RUNNER_TEMP/pr-check"
           cp scripts/check-machine-data.mjs "$RUNNER_TEMP/check-machine-data.mjs"
           cp scripts/check-commit-identity.mjs "$RUNNER_TEMP/check-commit-identity.mjs"
           cp .github/scripts/ci-check.mjs "$RUNNER_TEMP/ci-check.mjs"
@@ -101,6 +106,22 @@ jobs:
         run: |
           set -euo pipefail
           node "$RUNNER_TEMP/check-machine-data.mjs" --commits "origin/main..$SHA"
+
+      - name: Judge the pull request
+        env:
+          PASS_REASON: ${{ inputs.pass_reason }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const temp = process.env.RUNNER_TEMP;
+          const { mergeCheck } = await import(`${temp}/pr-check/judge.mjs`);
+          try {
+            mergeCheck(await import(`${temp}/check-machine-data.mjs`));
+          } catch {
+            console.error("Could not verify the PR, proof or machine data. Check the inputs and API access.");
+            process.exitCode = 2;
+          }
+          NODE
 
       # GitHub's merge button and merge API write their own author. This step writes the merge commit with the
       # owner's noreply address. main is an ancestor of the tested SHA, so the merge has exactly the tested tree.
