@@ -124,3 +124,6 @@ test("attributes cannot hide lines", (t) =>
     lint(t, "const unused=1", "", "packages/a/x.ts", "packages/a/x.ts", true),
     /unused-vars/,
   ));
+test("strings containing suppression comments do not disable lint", (t) => {
+  assert.equal(lint(t, 'export const example="// oxlint-disable-next-line no-unused-vars";'), "");
+});

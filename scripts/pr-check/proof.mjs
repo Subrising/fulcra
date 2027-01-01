@@ -92,8 +92,22 @@ function vitestRows(root, report) {
   }
   return batch;
 }
-const usesNode = (text) => /\b(?:import\s*|from\s*|require\s*\(\s*)["']node:test["']/.test(text);
-function relatedNodeTests(root, targets) {
+function importsModule(ts, file, text, name) {
+  if (!text.includes(name)) return false;
+  const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  function visit(n) {
+    if (ts.isImportDeclaration(n) && n.moduleSpecifier.text === name) return true;
+    if (
+      ts.isCallExpression(n) &&
+      (n.expression.text === "require" || n.expression.kind === ts.SyntaxKind.ImportKeyword) &&
+      n.arguments[0]?.text === name
+    )
+      return true;
+    return ts.forEachChild(n, visit);
+  }
+  return visit(ast);
+}
+function relatedNodeTests(ts, root, targets) {
   const files = execFileSync("git", ["ls-files", "-z"], {
     cwd: root,
     encoding: "utf8",
@@ -105,7 +119,11 @@ function relatedNodeTests(root, targets) {
     tests = [];
   for (const file of files) {
     const text = readFileSync(join(root, file), "utf8");
-    if (isTest(file) && usesNode(text) && !/\.(real|local)\.|(^|\/)e2e\//.test(file))
+    if (
+      isTest(file) &&
+      importsModule(ts, file, text, "node:test") &&
+      !/\.(real|local)\.|(^|\/)e2e\//.test(file)
+    )
       tests.push(file);
     for (const [, spec] of text.matchAll(/(?:from|require|import)\s*\(?\s*["'](\.[^"']+)["']/g)) {
       const key = stem(join(dirname(file), spec));
@@ -145,16 +163,17 @@ function runnerArgs({ node, pattern, files, root, related, exclude, cwd, report 
         ...files.map((f) => resolve(root, f)),
       ];
 }
-function run(root, targets, related, dir, exclude = [], pattern = "") {
+function run(ts, root, targets, related, dir, exclude = [], pattern = "") {
   const rows = [];
   if (related && targets.length) {
-    const nodeTests = relatedNodeTests(root, targets).filter((f) => !exclude.includes(f));
-    rows.push(...run(root, nodeTests, false, dir));
+    const nodeTests = relatedNodeTests(ts, root, targets).filter((f) => !exclude.includes(f));
+    rows.push(...run(ts, root, nodeTests, false, dir));
     exclude = exclude.concat(nodeTests);
     targets = targets.filter((f) => !f.startsWith("scripts/"));
   }
   const groups = Map.groupBy(targets, (f) => {
-    if (!related && usesNode(readFileSync(join(root, f), "utf8"))) return "node";
+    if (!related && importsModule(ts, f, readFileSync(join(root, f), "utf8"), "node:test"))
+      return "node";
     return f.match(/^(?:packages\/[^/]+|plugins)\//)?.[0] ?? ".";
   });
   for (const [group, files] of groups) {
@@ -223,11 +242,20 @@ function build(tree, targets) {
     dependencies(pkg);
     if (pkg.scripts?.build && !["app", "website", "desktop"].includes(name)) {
       console.log("Build", name);
-      execFileSync("npm", ["run", pkg.scripts["build:only"] ? "build:only" : "build"], {
+      const result = spawnSync("npm", ["run", pkg.scripts["build:only"] ? "build:only" : "build"], {
         cwd: folder,
         env,
-        stdio: "inherit",
+        encoding: "utf8",
+        maxBuffer: 64e6,
       });
+      if (result.error) throw result.error;
+      if (result.status !== 0) {
+        const lines = (result.stdout + "\n" + result.stderr).split("\n");
+        const first =
+          lines.find((line) => /error TS\d+|^\w*Error:|^npm error/.test(line)) ??
+          lines.find((line) => line.trim() && !line.startsWith(">"));
+        throw Error(name + " build failed: " + (first || result.signal));
+      }
     }
   }
   function manifest(folder) {
@@ -297,7 +325,26 @@ function missing(r, additions, tree, existed) {
   }
   return false;
 }
-function emptyBodies(tree, additions) {
+function emptyBody(ts, body, file) {
+  const fn = body.parent;
+  if (ts.isConstructorDeclaration(fn)) {
+    const call = body.statements.find(
+      (s) =>
+        ts.isExpressionStatement(s) &&
+        ts.isCallExpression(s.expression) &&
+        s.expression.expression.kind === ts.SyntaxKind.SuperKeyword,
+    );
+    return call ? "{" + call.getText() + "}" : "{}";
+  }
+  if (!/\.[cm]?tsx?$/.test(file)) return "{}";
+  // Return immediately at runtime. Keep references and inferred types visible to tsc.
+  const original = ts.isBlock(body)
+    ? body.getText().slice(1, -1)
+    : "return (" + body.getText() + ");";
+  const exit = ts.isSetAccessorDeclaration(fn) ? "return;" : "return undefined as never;";
+  return "{ if (true as boolean) " + exit + " " + original + "\n}";
+}
+function emptyBodies(tree, additions, ts) {
   for (const [file, functions] of additions) {
     const path = join(tree, file);
     const text = readFileSync(path, "utf8");
@@ -305,7 +352,7 @@ function emptyBodies(tree, additions) {
       output = "";
     for (const { body } of functions) {
       if (!body || body.getStart() < end) continue; // An outer body already covers it.
-      output += text.slice(end, body.getStart()) + "{}";
+      output += text.slice(end, body.getStart()) + emptyBody(ts, body, file);
       end = body.end;
     }
     writeFileSync(path, output + text.slice(end));
@@ -327,7 +374,7 @@ function repeatTests(ctx, result, dir) {
     const pattern = names.join("|");
     result.repeats = 20;
     for (let i = 2; i <= 20; i++) {
-      const rows = run(ctx.root, [file], false, dir, [], pattern);
+      const rows = run(ctx.ts, ctx.root, [file], false, dir, [], pattern);
       const failure = rows.find((r) => r.status === "failed");
       if (failure) {
         result.reasons.push(`${file} ${failure.name} failed on run ${i}.`);
@@ -357,7 +404,7 @@ function selectTargets(ctx, related, { reasons, notes }) {
     reasons.push("Refactors must keep tests unchanged.");
   const targets = (related ? files.filter((f) => !isTest(f)) : tests).filter((f) => {
     if (!source(f) || /\.(real|local)\./.test(f)) return false;
-    if (/(^|\/)e2e\//.test(f) || /from ["']@playwright\/test/.test(read(head, f))) {
+    if (/(^|\/)e2e\//.test(f) || importsModule(ctx.ts, f, read(head, f), "@playwright/test")) {
       notes.push(f + " not run here: CI runs them");
       return false;
     }
@@ -410,8 +457,9 @@ function prove(ctx, dir, tree) {
   overlay(ctx, before, helpers, related ? [] : targets);
   function check(folder) {
     build(folder, [...targets, ...relatedHelpers]);
-    const rows = run(folder, targets, related, dir);
-    if (relatedHelpers.length) rows.push(...run(folder, relatedHelpers, true, dir, targets));
+    const rows = run(ctx.ts, folder, targets, related, dir);
+    if (relatedHelpers.length)
+      rows.push(...run(ctx.ts, folder, relatedHelpers, true, dir, targets));
     return rows;
   }
   result.red = check(before);
@@ -422,10 +470,10 @@ function prove(ctx, dir, tree) {
   if (absent.length && [...additions.values()].some((a) => a.length)) {
     try {
       const empty = tree(head);
-      emptyBodies(empty, additions);
+      emptyBodies(empty, additions, ctx.ts);
       result.empty = check(empty);
-    } catch {
-      notes.push("Could not build or run the empty functions.");
+    } catch (error) {
+      notes.push("Could not build or run the empty functions. " + error.message.split("\n")[0]);
     }
   }
   result.green = check(root);
@@ -465,7 +513,7 @@ function compareBase(ctx, result, tree, dir) {
   if (files.length && ctx.kind !== "refactor") {
     const clean = tree(ctx.base);
     build(clean, files);
-    baseline = run(clean, files, false, dir);
+    baseline = run(ctx.ts, clean, files, false, dir);
   }
   for (const { file, name, status } of cases) {
     const prior = baseline.some(

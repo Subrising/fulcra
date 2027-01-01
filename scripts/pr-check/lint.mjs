@@ -111,6 +111,36 @@ function checkCatch(ts, n, report, line) {
       "no-empty: explain the empty catch or handle the error.",
     );
 }
+function checkSuppressions(ts, text, report) {
+  const scanner = ts.createScanner(
+    ts.ScriptTarget.Latest,
+    false,
+    ts.LanguageVariant.Standard,
+    text,
+  );
+  const starts = ts.computeLineStarts(text);
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (
+      token !== ts.SyntaxKind.SingleLineCommentTrivia &&
+      token !== ts.SyntaxKind.MultiLineCommentTrivia
+    )
+      continue;
+    const match = scanner
+      .getTokenText()
+      .match(/^\/(?:\/|\*)\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?\b(.*)/);
+    if (!match) continue;
+    const rules = match[1].replace("*/", "").trim();
+    if (/(?:^| )-- .*\w/.test(rules)) continue;
+    if (
+      !rules ||
+      /unused-vars|max-lines-per-function|no-empty|no-focused-tests|catch|import/.test(rules)
+    )
+      report(
+        ts.computeLineAndCharacterOfPosition(starts, scanner.getTokenPos()).line + 1,
+        "Give a reason after -- for disabling a rule.",
+      );
+  }
+}
 function prepare(dir, ctx, errors) {
   const { base, head, git, files, read, parse, ts } = ctx;
   const pkg = (path) => path.match(/^(?:packages|plugins)\/[^/]+(?=\/)/)?.[0] || "";
@@ -123,23 +153,11 @@ function prepare(dir, ctx, errors) {
       .matchAll(/^@@ .*?\+(\d+)(?:,(\d+))? @@/gm)) {
       for (let i = 0; i < Number(count ?? 1); i++) added.add(Number(start) + i);
     }
-    const text = read(head, file),
-      lines = text.split("\n");
+    const text = read(head, file);
     const report = (line, message) => {
       if (added.has(line)) errors.push(file + ":" + line + " " + message);
     };
-    for (const line of added) {
-      const comment = lines[line - 1].match(
-        /(?:\/\/|\/\*)\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?\b(.*)/,
-      )?.[1];
-      if (
-        comment !== undefined &&
-        !/ -- .*\w/.test(comment) &&
-        (!comment.trim().replace("*/", "").trim() ||
-          /unused-vars|max-lines-per-function|no-empty|no-focused-tests|catch|import/.test(comment))
-      )
-        report(line, "Give a reason after -- for disabling a rule.");
-    }
+    checkSuppressions(ts, text, report);
     let manifest;
     const current = parse(file, text, (n, ast) => {
       const line = ast.getLineAndCharacterOfPosition(n.getStart()).line + 1;

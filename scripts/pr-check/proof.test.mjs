@@ -597,3 +597,64 @@ test("extracting an unchanged function is not a new function", (t) => {
   assert.equal(r.verdict, "fail");
   assert.equal(r.strength, "none");
 });
+test("runner selection ignores imports inside strings", (t) => {
+  const file = "packages/a/lib.mjs";
+  const after = {
+    [file]: good,
+    "packages/a/node.test.mjs": call + ";void 'import {test} from \"@playwright/test\"'",
+    "packages/a/v.test.mjs": vitestCall + ";void 'import test from \"node:test\"'",
+  };
+  const r = proof(t, { [file]: good.replace("2", "1") }, after);
+  assert.deepEqual(
+    r.green
+      .filter((a) => a.status === "passed")
+      .map((a) => a.file)
+      .sort(),
+    ["packages/a/node.test.mjs", "packages/a/v.test.mjs"],
+  );
+});
+function typedProof(t, fail) {
+  const build =
+    "node ../../node_modules/typescript/bin/tsc --target es2022 --module commonjs --strict --noUnusedParameters --noUnusedLocals --skipLibCheck src.tsx" +
+    (fail ? " && node check.cjs" : "");
+  const before = {
+    "packages/lib/package.json": JSON.stringify({
+      name: "@getpaseo/lib",
+      main: "src.js",
+      scripts: { build },
+    }),
+    "packages/lib/check.cjs":
+      'const {value}=require("./src.js");if(value && !value(2))throw Error("empty build rejected")',
+    "packages/lib/src.tsx": "export const old=1",
+  };
+  const code = `export const value=(x:number):number=>x+1
+export async function next(x:number):Promise<number>{return x}
+export function* gen(x:number):Generator<number,number>{yield x;return x}
+export function guard(x:unknown):x is string{return typeof x==="string"}
+export function check(x:unknown):asserts x is string{if(!guard(x))throw Error()}
+export class Parent{constructor(public x:number){}}
+export class Child extends Parent{constructor(x:number){super(x)} get size():number{return this.x} set size(x:number){this.x=x}}
+`;
+  return proof(
+    t,
+    before,
+    {
+      "packages/lib/src.tsx": code,
+      [spec]:
+        pre +
+        'import * as api from "@getpaseo/lib";test("typed",()=>{if(api.Child)assert.equal(new api.Child(1).x,1);assert.equal(api.value(1),2)})',
+    },
+    "feature",
+  );
+}
+test("empty typed functions compile and keep super", (t) => {
+  const r = typedProof(t, false);
+  assert.equal(r.strength, "full", JSON.stringify(r));
+});
+test("empty build note includes the first error", (t) => {
+  const r = typedProof(t, true);
+  assert.ok(
+    r.notes.some((n) => n.includes("empty build rejected")),
+    JSON.stringify(r),
+  );
+});
