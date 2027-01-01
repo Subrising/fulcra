@@ -5,39 +5,89 @@ const patterns = Object.entries(
   JSON.parse(readFileSync(new URL("paths.json", import.meta.url))),
 ).map(([pattern, reason]) => [new RegExp(pattern, "i"), reason]);
 const split = (text) => text.split("\0").filter(Boolean);
+// Preserve offsets and newlines. Inside template substitutions, scan code again.
 function strip(code) {
-  return code.replace(
-    /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
-    (s) => s.replace(/[^\n]/g, " "),
-  );
+  const token =
+    /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|\w+|[^\s]/g;
+  const template = /[`}](?:\\[\s\S]|[^`\\$]|\$(?!\{))*(?:`|\$\{)/y;
+  const regex = /\/(?:\\[^\r\n]|\[(?:\\.|[^\]\\\r\n])*\]|[^/\\[\r\n])+\/[a-z]*/y;
+  const templates = [];
+  let out = "",
+    start = 0,
+    depth = 0,
+    last = "";
+  for (let m; (m = token.exec(code)); ) {
+    const word = m[0];
+    if (word === "`" || (word === "}" && templates.at(-1) === depth)) {
+      if (word === "}") templates.pop();
+      template.lastIndex = m.index;
+      if (!template.test(code)) continue;
+      token.lastIndex = template.lastIndex;
+      last = "value";
+      if (code[token.lastIndex - 1] === "{") {
+        templates.push(depth);
+        last = "{";
+      }
+    } else if (word === "/" && /^(?:[=(:,;!&|?{}[\]>]|return|throw|case)?$/.test(last)) {
+      regex.lastIndex = m.index;
+      if (!regex.test(code)) continue;
+      token.lastIndex = regex.lastIndex;
+      last = "value";
+    } else if (/^["']/.test(word)) last = "value";
+    else if (!/^\/[/*]/.test(word)) {
+      if (word === "{") depth++;
+      if (word === "}") depth--;
+      last = word;
+      continue;
+    }
+    out += code.slice(start, m.index) + code.slice(m.index, token.lastIndex).replace(/[^\n]/g, " ");
+    start = token.lastIndex;
+  }
+  return out + code.slice(start);
 }
 function inspect(code, path, tests, previous, titles) {
   const clean = strip(code);
   const helpers = new Set();
-  const count = (text) =>
-    [...text.matchAll(/(?<!function )\b(\w+)(?:\.\w+)*\s*\(/g)].filter(
-      ([, name]) => /^(expect|assert)/.test(name) || helpers.has(name),
-    ).length;
-  for (const [, name, body] of clean.matchAll(/\bfunction\s+(\w+)\s*\([^)]*\)\s*\{([^{}]*)\}/g)) {
-    if (count(body)) helpers.add(name);
+  const count = (text, local = true) =>
+    [
+      ...text.matchAll(
+        /(?<!function )\b(?:(?:t|ctx)\.(?=assert))?(\w+)(?:\s*\.\w+)*(?:<[^;()]+>)?\s*\((?![^()\n]*\)\s*(?:\{|:\s*(?:void|Promise)))/g,
+      ),
+    ].filter(([, name]) => /^(expect|assert)/.test(name) || (local && helpers.has(name))).length;
+  for (const [, name, body] of clean.matchAll(
+    /\bfunction\s+(\w+)\s*\((?:[^()]|\([^()]*\))*\)\s*(?::[^{};]+)?\{((?:[^{}]|(?<==)\{\w+\})*)\}/g,
+  )) {
+    if (count(body, false)) helpers.add(name);
   }
-  const aliases = new Set(
-    [...clean.matchAll(/\bconst\s+(\w+)\s*=[^;\n]*\?\s*test\s*:\s*test\.skip\b/g)].map((m) => m[1]),
-  );
+  const aliases = new Map();
+  for (const [, name, value] of clean.matchAll(
+    /\bconst\s+(\w+)\s*=\s*((?:test|it)\.(?:skipIf|runIf)\(|[^;\n]*\?\s*test\s*:\s*test\.skip\b)/g,
+  ))
+    aliases.set(name, !value.includes(".runIf"));
   const cases = [
     ...clean.matchAll(
-      /(?<![\w.])(x?(?:it|test|describe|suite))(?:\.describe)?(?:\.(?:skip|only|todo|fixme|fail|concurrent))*(?:\.(?:skipIf|runIf|each)\([^;]*?\)\s*)?\(/g,
+      /(?<!function )(?<![\w.])(\w+)(?:\.describe)?(?:\.(?:skip|only|todo|fixme|fail|concurrent))*(?:\s*\.(?:skipIf|runIf)\([^;]*?\)\s*)?(?:\s*\.each(?:<[\s\S]*?>)?\([\s\S]*?\)\s*)?\(/g,
     ),
-  ].filter(
-    (m) =>
-      !m[0].match(/\.(skip|fixme|fail)\($/) || /^\s*["'`]/.test(code.slice(m.index + m[0].length)),
-  );
-  if (aliases.size) {
-    for (const call of clean.matchAll(/\b(\w+)\s*\(/g)) if (aliases.has(call[1])) cases.push(call);
-    cases.sort((a, b) => a.index - b.index);
+  ].filter((m) => {
+    if (!/^(?:beforeEach|x?(?:it|test|describe|suite))$/.test(m[1]) && !aliases.has(m[1]))
+      return false;
+    if (/\.(skip|fixme|fail)\($/.test(m[0]))
+      return /^\s*["'`]/.test(code.slice(m.index + m[0].length));
+    return true;
+  });
+  // Consume one previous finding per title, independently for each rule.
+  function report(rule, title, index) {
+    const key = rule + ":" + title;
+    const n = previous.get(key) ?? 0;
+    if (!tests) previous.set(key, n + 1);
+    else if (n) previous.set(key, n - 1);
+    else tests[rule].push({ path, line: clean.slice(0, index).split("\n").length });
   }
+  const prefix = clean.slice(0, cases[0]?.index);
+  for (const skip of prefix.matchAll(/\b(?:test|it|t|ctx|context)\.(?:skip|fixme|fail)\(/g))
+    report("skipped", "", skip.index);
   for (const [i, m] of cases.entries()) {
-    const method = m[0].split("(", 1)[0];
+    const method = m[0].split("(", 1)[0].trim();
     const start = m.index + m[0].length;
     const block = clean.slice(start, cases[i + 1]?.index);
     const title =
@@ -45,23 +95,15 @@ function inspect(code, path, tests, previous, titles) {
         .slice(start)
         .trimStart()
         .match(/^(["'`])((?:\\.|(?!\1)[^\\])*)\1/)?.[2] ?? "";
-    const suite = /(?:^x?|\.)(?:describe|suite)\b/.test(method);
+    const suite = /(?:^x?|\.)(?:beforeEach|describe|suite)\b/.test(method);
     if (!suite && title) titles.push({ path, title });
-    // Consume one previous finding per title, independently for each rule.
-    function report(rule) {
-      const key = rule + ":" + title;
-      const n = previous.get(key) ?? 0;
-      if (!tests) previous.set(key, n + 1);
-      else if (n) previous.set(key, n - 1);
-      else tests[rule].push({ path, line: clean.slice(0, m.index).split("\n").length });
-    }
     if (
-      aliases.has(m[1]) ||
+      aliases.get(m[1]) ||
       /^x(?:it|test|describe)\b|\.(?:skip|skipIf|todo|fixme|fail)\b/.test(method) ||
-      /\bskip\s*:\s*true|\b(?:test|it|t|ctx)\.(?:skip|fixme|fail)\(/.test(block)
+      /\bskip\s*:\s*true|\b(?:test|it|t|ctx|context)\.(?:skip|fixme|fail)\(/.test(block)
     )
-      report("skipped");
-    if (!suite && !count(block)) report("noAssertion");
+      report("skipped", title, m.index);
+    if (!suite && !count(block)) report("noAssertion", title, m.index);
   }
   return count(clean);
 }

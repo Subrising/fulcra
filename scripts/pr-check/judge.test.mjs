@@ -742,3 +742,67 @@ test("skip and suite detection ignore parameter arguments", (t) => {
     { path, line: 4 },
   ]);
 });
+
+test("regex quotes and comments do not hide later test changes", (t) => {
+  const prefix = String.raw`const pattern = /it's[/"]/g;
+ // test.skip("fake", () => expect(false))
+ /* it('fake',()=>assert(false)) */
+ const ratio = 6 / 2;
+ `;
+  const { tests } = repo(
+    t,
+    { [path]: prefix + good + '\ntest("old",()=>assert(true))' },
+    { [path]: prefix + good.replace("test", "test.skip") },
+  ).facts;
+  assert.deepEqual(tests.assertions, [{ path, before: 2, after: 1 }]);
+  assert.equal(tests.skipped.length, 1);
+  assert.equal(tests.removedCases[0].title, "old");
+});
+test("nested templates mask text and retain interpolation calls", (t) => {
+  const code =
+    'const s = "escaped \\" expect(false)";\nconst msg = `outer ${`expect(fake) ${expect(true)}`}`;\n' +
+    good;
+  const { tests } = repo(t, {}, { [path]: code }).facts;
+  assert.equal(tests.assertions[0].after, 2);
+});
+test("context asserts and generic assertions count", (t) => {
+  const code =
+    'test("node", t=>t.assert.equal(1,1));\nit("types",()=>expectTypeOf<Foo>().toEqualTypeOf<Bar>())';
+  const { tests } = repo(t, {}, { [path]: code }).facts;
+  assert.equal(tests.assertions[0].after, 2);
+  assert.deepEqual(tests.noAssertion, []);
+});
+test("files directly under workspace roots belong to the repository", (t) => {
+  const { facts } = repo(
+    t,
+    {
+      "plugins/vitest.config.mjs": 'import "../scripts/setup"',
+      "packages/config.js": 'import "../scripts/setup"',
+    },
+    { "scripts/setup.ts": "new", "packages/settings.ts": "settings", "plugins/test.js": "test" },
+  );
+  assert.deepEqual(facts.packages, ["repository"]);
+  assert.deepEqual(facts.importers, []);
+});
+
+test("multiline methods, typed each and conditional aliases count", (t) => {
+  const code =
+    'const posix = test.skipIf(isWindows);\nposix.each([1])("one",()=>expect\n.poll(read).toBe(1));\nit.each<[number]>([[1]])("two",()=>expect\n.soft(1).toBe(1));';
+  const { tests } = repo(t, {}, { [path]: code }).facts;
+  assert.equal(tests.assertions[0].after, 2);
+  assert.equal(tests.skipped.length, 1);
+  assert.deepEqual(tests.noAssertion, []);
+});
+
+test("a helper before the first case can skip it", (t) => {
+  const code = "function guard(context) { if (!ready) context.skip(); }\n" + good;
+  const { tests } = repo(t, {}, { [path]: code }).facts;
+  assert.deepEqual(tests.skipped, [{ path, line: 1 }]);
+});
+test("JSX attributes in assertion helpers do not hide their calls", (t) => {
+  const code =
+    'function mount() { expect(true).toBe(true); return <Panel value={size} />; }\nit("render",()=>mount())';
+  const { tests } = repo(t, {}, { "packages/app/panel.test.tsx": code }).facts;
+  assert.equal(tests.assertions[0].after, 2);
+  assert.deepEqual(tests.noAssertion, []);
+});

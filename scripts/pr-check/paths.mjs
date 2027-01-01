@@ -1,6 +1,5 @@
 import { posix } from "node:path";
-export const owner = (path) =>
-  /^(?:packages|plugins)\/([^/]+)(?:\/|$)/.exec(path)?.[1] ?? "repository";
+export const owner = (path) => /^(?:packages|plugins)\/([^/]+)\//.exec(path)?.[1] ?? "repository";
 
 const split = (text) => text.split("\0").filter(Boolean);
 
@@ -68,8 +67,8 @@ function scan(git, head, candidates, packages, importers) {
       );
       if (
         root &&
-        owner(root) !== owner(file) &&
-        packages.has(owner(root)) &&
+        owner(root + "/") !== owner(file) &&
+        packages.has(owner(root + "/")) &&
         owner(file) !== "repository"
       )
         importers?.add(owner(file));
