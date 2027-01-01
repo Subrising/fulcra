@@ -46,6 +46,7 @@ Each removed, skipped or weaker test needs a written reason, for every kind.
 - The risk comes from the changed paths, never from the author. The text may say a higher risk, not a lower one.
 - A proof counts only for the exact head on the present main. A new commit on either side needs a new proof.
 - The check runs from the code of main. A pull request cannot change its own judge.
+- A test that is red on main and on the head does not stop. The result names it as "already red on main".
 - A change of the check itself always stops and needs a person.
 
 **When it stops and you are sure:** start Merge PR with `pass_reason`. The reason is posted on the pull request. All sessions use one GitHub account, so the check cannot know who wrote the reason: only a lead may use it.
