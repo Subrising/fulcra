@@ -93,15 +93,20 @@ function vitestRows(root, report) {
   return batch;
 }
 const usesNode = (text) => /\b(?:import\s*|from\s*|require\s*\(\s*)["']node:test["']/.test(text);
-function scriptTests(root, targets) {
-  const files = execFileSync("git", ["ls-files", "-z", "scripts"], { cwd: root, encoding: "utf8" })
+function relatedNodeTests(root, targets) {
+  const files = execFileSync("git", ["ls-files", "-z"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64e6,
+  })
     .split("\0")
     .filter(source);
   const imports = new Map(),
     tests = [];
   for (const file of files) {
     const text = readFileSync(join(root, file), "utf8");
-    if (isTest(file) && usesNode(text) && !/\.(real|local)\./.test(file)) tests.push(file);
+    if (isTest(file) && usesNode(text) && !/\.(real|local)\.|(^|\/)e2e\//.test(file))
+      tests.push(file);
     for (const [, spec] of text.matchAll(/(?:from|require|import)\s*\(?\s*["'](\.[^"']+)["']/g)) {
       const key = stem(join(dirname(file), spec));
       if (!imports.has(key)) imports.set(key, []);
@@ -142,9 +147,10 @@ function runnerArgs({ node, pattern, files, root, related, exclude, cwd, report 
 }
 function run(root, targets, related, dir, exclude = [], pattern = "") {
   const rows = [];
-  if (related && targets.some((f) => f.startsWith("scripts/"))) {
-    const scripts = scriptTests(root, targets).filter((f) => !exclude.includes(f));
-    rows.push(...run(root, scripts, false, dir));
+  if (related && targets.length) {
+    const nodeTests = relatedNodeTests(root, targets).filter((f) => !exclude.includes(f));
+    rows.push(...run(root, nodeTests, false, dir));
+    exclude = exclude.concat(nodeTests);
     targets = targets.filter((f) => !f.startsWith("scripts/"));
   }
   const groups = Map.groupBy(targets, (f) => {
@@ -224,11 +230,14 @@ function build(tree, targets) {
       });
     }
   }
+  function manifest(folder) {
+    const path = join(tree, folder, "package.json");
+    if (existsSync(path)) dependencies(JSON.parse(readFileSync(path)));
+  }
   for (const file of targets) {
-    const path = join(tree, dirname(file).split("/").slice(0, 2).join("/"), "package.json");
-    if (file.startsWith("packages/") && existsSync(path)) {
-      dependencies(JSON.parse(readFileSync(path)));
-    }
+    const [area, workspace] = file.split("/");
+    if (area === "plugins") manifest("plugins");
+    if (area === "packages" || area === "plugins") manifest(join(area, workspace));
     if (existsSync(join(tree, file)))
       for (const [, name] of readFileSync(join(tree, file), "utf8").matchAll(
         /["']@getpaseo\/([\w-]+)/g,
@@ -241,20 +250,30 @@ const stem = (file) => file.replace(/\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "
 function changes(ctx) {
   const { base, head, read, files, parse, ts, existed } = ctx;
   const helpers = testHelpers(ctx),
-    additions = new Map();
-  for (const file of files) {
+    additions = new Map(),
+    bodies = new Set(),
+    previous = new Map();
+  const signature = (fn) => fn.name + "\0" + fn.body.getText();
+  for (const file of [...files, ...ctx.removed]) {
     if (!source(file) || isTest(file) || helpers.has(file)) continue;
     const classes = new Set();
     const old = parse(file, read(base, file), (n) => {
       if (ts.isClassLike(n)) classes.add(n.name?.text);
     });
+    for (const fn of old.values()) if (fn.name) bodies.add(signature(fn));
+    previous.set(file, { old, classes });
+  }
+  for (const file of files) {
+    if (!previous.has(file)) continue;
+    const { old, classes } = previous.get(file);
     const fresh = [];
     const next = parse(file, read(head, file), (n) => {
       if (ts.isClassLike(n) && n.name && !classes.has(n.name.text))
         fresh.push({ name: n.name.text });
     });
     for (const [key, fn] of next) if (fn.name && !old.has(key)) fresh.push(fn);
-    if (fresh.length || !existed(file)) additions.set(file, fresh);
+    const added = fresh.filter((fn) => !fn.body || !bodies.has(signature(fn)));
+    if (added.length || (!existed(file) && !fresh.length)) additions.set(file, added);
   }
   return { helpers, additions };
 }
@@ -321,7 +340,12 @@ function repeatTests(ctx, result, dir) {
 function browserOnly(ctx, notes) {
   if (!ctx.files.length && ctx.removed.length && ctx.removed.every(isTest))
     notes.push("Only removed tests");
-  else if (ctx.files.length && notes.length === ctx.files.length)
+  else if (
+    ctx.files.length &&
+    ctx.files.every(
+      (f) => /(^|\/)e2e\//.test(f) || notes.includes(f + " not run here: CI runs them"),
+    )
+  )
     notes.splice(0, notes.length, "Browser tests: CI runs them, not repeated here");
   else return false;
   return true;
@@ -340,6 +364,18 @@ function selectTargets(ctx, related, { reasons, notes }) {
     return true;
   });
   return targets;
+}
+function overlay(ctx, before, helpers, tests) {
+  const fromHead = new Set([...helpers, ...tests]);
+  for (const file of ctx.files) {
+    const from = ctx.original(file);
+    if (!fromHead.has(file) && (from === file || isTest(file))) continue;
+    mkdirSync(dirname(join(before, file)), { recursive: true });
+    copyFileSync(
+      fromHead.has(file) ? join(ctx.root, file) : join(before, from),
+      join(before, file),
+    );
+  }
 }
 function prove(ctx, dir, tree) {
   const { root, base, head, kind, files } = ctx;
@@ -362,7 +398,7 @@ function prove(ctx, dir, tree) {
   const testsOnly = kind === "tests";
   if (!["feature", "fix", "refactor", "tests"].includes(kind)) throw Error("Unknown kind");
   const targets = selectTargets(ctx, related, result);
-  const relatedHelpers = testsOnly ? files.filter((f) => !isTest(f)) : [];
+  const relatedHelpers = testsOnly ? files.filter((f) => !isTest(f) && !/(^|\/)e2e\//.test(f)) : [];
   if ((!targets.length && !relatedHelpers.length) || reasons.length) {
     if (testsOnly && browserOnly(ctx, notes)) result.strength = "green";
     else if (!reasons.length) reasons.push("No runnable tests or sources.");
@@ -371,10 +407,7 @@ function prove(ctx, dir, tree) {
   const before = tree(base);
   const { helpers, additions } =
     related || testsOnly ? { helpers: relatedHelpers, additions: new Map() } : changes(ctx);
-  for (const file of [...helpers, ...(related ? [] : targets)]) {
-    mkdirSync(dirname(join(before, file)), { recursive: true });
-    copyFileSync(join(root, file), join(before, file));
-  }
+  overlay(ctx, before, helpers, related ? [] : targets);
   function check(folder) {
     build(folder, [...targets, ...relatedHelpers]);
     const rows = run(folder, targets, related, dir);
@@ -401,19 +434,16 @@ function prove(ctx, dir, tree) {
   return judge(result, absent);
 }
 const same = (a, b) => a.file === b.file && a.name === b.name;
-// A skip alone must not start a clean BASE run.
-function wasSkipped(ctx, file, name) {
-  if (!ctx.existed(file)) return false;
-  if (!ctx.files.includes(file)) return true;
+function unconditionalSkip(ctx, file, name) {
+  const { ts } = ctx;
   let found = false;
   ctx.parse(file, ctx.read(ctx.base, file), (n) => {
-    if (!ctx.ts.isCallExpression(n)) return;
-    const title = n.arguments[0]?.text;
+    if (!ts.isCallExpression(n) || n.arguments[0]?.text !== name) return;
+    const options = n.arguments[1];
     if (
-      title &&
-      name.endsWith(title) &&
-      /\.(?:skip|todo|skipIf)\b|\bskip:\s*true/.test(
-        n.expression.getText() + " " + (n.arguments[1]?.getText() ?? ""),
+      /\.(skip|todo)$/.test(n.expression.getText()) ||
+      options?.properties?.some(
+        (p) => p.name?.text === "skip" && p.initializer?.kind === ts.SyntaxKind.TrueKeyword,
       )
     )
       found = true;
@@ -422,12 +452,17 @@ function wasSkipped(ctx, file, name) {
 }
 function compareBase(ctx, result, tree, dir) {
   const { green, red, reasons, notes } = result;
-  const cases = green.filter((r) => r.status === "skipped" || r.status === "failed");
+  const cases = green.filter(
+    (r) =>
+      r.status === "failed" ||
+      (r.status === "skipped" &&
+        (ctx.kind === "refactor" || !unconditionalSkip(ctx, r.file, r.name))),
+  );
   const files = [
     ...new Set(cases.filter((r) => ctx.existed(r.file)).map((r) => ctx.original(r.file))),
   ];
   let baseline = ctx.kind === "refactor" ? red : [];
-  if (files.length && ctx.kind !== "refactor" && cases.some((r) => r.status === "failed")) {
+  if (files.length && ctx.kind !== "refactor") {
     const clean = tree(ctx.base);
     build(clean, files);
     baseline = run(clean, files, false, dir);
@@ -440,7 +475,7 @@ function compareBase(ctx, result, tree, dir) {
       if (prior && name && name !== "runner" && name !== file)
         result.alreadyRed.push({ file, name });
       else reasons.push(`${file} ${name} failed on HEAD run 1.`);
-    } else if (!prior && !wasSkipped(ctx, file, name)) {
+    } else if (!prior) {
       result.skips.push({ file, name });
       notes.push(`New skip in ${file} — ${name}. Explain it in the PR proof.`);
     }

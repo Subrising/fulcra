@@ -5,10 +5,11 @@ export const owner = (path) =>
 const split = (text) => text.split("\0").filter(Boolean);
 
 export const isTest = (path) => /\.(test|spec)\.[^/]+$/.test(path);
-export const helper = (path) =>
-  /(^|\/)(tests?|test-utils|test-fixtures|test-support|test-stubs|fixtures|e2e)\/|(?:^|\/)(?:[^/]+-(?:fixtures?|test-utils)|fixtures|testing|vitest-setup)\.[^/]+$/.test(
-    path,
-  );
+const helperFolder =
+  /(^|\/)(tests?|test-utils|test-fixtures|test-support|test-stubs|fixtures|e2e)\//;
+const helperName =
+  /^(?:fakes|fixtures|testing|vitest-setup|(?:test|mock)-.+|.+-(?:fixtures?|test-utils|fakes|mock|fixture-test|test-env|test-config)|.+\.(?:contract|test-driver|fixture))\..+$/;
+export const helper = (path) => helperFolder.test(path) || helperName.test(posix.basename(path));
 const modulePath = (path) =>
   path.replace(/(?:\.(?:native|web|ios|android))?\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
 

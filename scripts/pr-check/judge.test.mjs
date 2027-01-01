@@ -689,3 +689,56 @@ test("review already red and notes do not stop", (t) => {
     /Already red on main: 1.*parser.test.ts.*old failure.*existing issue/s,
   );
 });
+
+test("named test helpers stay helpers unless reachable from product code", async (t) => {
+  const { testHelpers } = await import("./paths.mjs");
+  const files = [
+    "fakes.ts",
+    "api-fakes.js",
+    "db.contract.ts",
+    "db.test-driver.ts",
+    "test-client.ts",
+    "mock-api.ts",
+    "api-mock.ts",
+    "db.fixture.ts",
+    "api-fixture-test.ts",
+    "git-test-env.ts",
+    "provider-test-config.ts",
+  ];
+  const ctx = repo(
+    t,
+    { "app.ts": 'import "./used-fakes"' },
+    {
+      "used-fakes.ts": "export {}",
+      "lib.test.ts": 'import "./fakes"',
+      ...Object.fromEntries(files.map((file) => [file, "export {}"])),
+    },
+  );
+  assert.deepEqual(
+    testHelpers({ ...ctx, files: [...files, "used-fakes.ts", "contracts.ts", "mockup.tsx"] }),
+    new Set(files),
+  );
+});
+test("each suites remains a case for missing assertions and removed titles", (t) => {
+  const { tests } = repo(
+    t,
+    { [path]: 'test.each(suites)("old",()=>expect(true).toBe(true))' },
+    { [path]: 'test.each(suites)("silent",()=>parse())' },
+  ).facts;
+  assert.deepEqual(tests.noAssertion, [{ path, line: 1 }]);
+  assert.deepEqual(tests.removedCases, [{ path, title: "old" }]);
+});
+test("skip and suite detection ignore parameter arguments", (t) => {
+  const source = [
+    'test.each(cases.failures)("failure",()=>expect(true).toBe(true))',
+    'test.each([{skip:true}])("data",()=>expect(true).toBe(true))',
+    'test.runIf(suites.skipReason)("conditional",()=>parse())',
+    'test.skipIf(suites.disabled)("disabled",()=>parse())',
+  ].join("\n");
+  const { tests } = repo(t, {}, { [path]: source }).facts;
+  assert.deepEqual(tests.skipped, [{ path, line: 4 }]);
+  assert.deepEqual(tests.noAssertion, [
+    { path, line: 3 },
+    { path, line: 4 },
+  ]);
+});

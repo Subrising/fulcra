@@ -26,7 +26,7 @@ function inspect(code, path, tests, previous, titles) {
   );
   const cases = [
     ...clean.matchAll(
-      /(?<![\w.])(x?(?:it|test|describe|suite))(?:\.describe)?(?:\.(?:skip|only|todo|fixme|fail|concurrent))*(?:\.(?:skipIf|each)\([^;]*?\)\s*)?\(/g,
+      /(?<![\w.])(x?(?:it|test|describe|suite))(?:\.describe)?(?:\.(?:skip|only|todo|fixme|fail|concurrent))*(?:\.(?:skipIf|runIf|each)\([^;]*?\)\s*)?\(/g,
     ),
   ].filter(
     (m) =>
@@ -37,13 +37,15 @@ function inspect(code, path, tests, previous, titles) {
     cases.sort((a, b) => a.index - b.index);
   }
   for (const [i, m] of cases.entries()) {
-    const block = clean.slice(m.index, cases[i + 1]?.index);
+    const method = m[0].split("(", 1)[0];
+    const start = m.index + m[0].length;
+    const block = clean.slice(start, cases[i + 1]?.index);
     const title =
       code
-        .slice(m.index + m[0].length)
+        .slice(start)
         .trimStart()
         .match(/^(["'`])((?:\\.|(?!\1)[^\\])*)\1/)?.[2] ?? "";
-    const suite = /describe|suite/.test(m[0]);
+    const suite = /(?:^x?|\.)(?:describe|suite)\b/.test(method);
     if (!suite && title) titles.push({ path, title });
     // Consume one previous finding per title, independently for each rule.
     function report(rule) {
@@ -55,7 +57,7 @@ function inspect(code, path, tests, previous, titles) {
     }
     if (
       aliases.has(m[1]) ||
-      /^x|\.(skip|todo|fixme|fail)/.test(m[0]) ||
+      /^x(?:it|test|describe)\b|\.(?:skip|skipIf|todo|fixme|fail)\b/.test(method) ||
       /\bskip\s*:\s*true|\b(?:test|it|t|ctx)\.(?:skip|fixme|fail)\(/.test(block)
     )
       report("skipped");

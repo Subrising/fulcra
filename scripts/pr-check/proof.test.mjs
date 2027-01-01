@@ -517,3 +517,83 @@ test("a known failure is excluded from the other case's repeats", (t) => {
   assert.equal(result.verdict, "pass");
   assert.deepEqual(result.alreadyRed, [{ file: spec, name: "prior" }]);
 });
+const unitFile = "packages/a/lib.mjs",
+  unitTest = "packages/a/lib.test.mjs";
+const vitestCall = call.replace(pre, 'import {test,assert} from "vitest";');
+for (const kind of ["fix", "refactor"])
+  test("conditional skip on HEAD: " + kind, (t) => {
+    const body =
+      (kind === "refactor"
+        ? vitestCall.replace("assert.equal(value(),2)", "assert.ok(value())")
+        : vitestCall) + ';test.skipIf(value()===2)("conditional",()=>assert.ok(true))';
+    const result = proof(
+      t,
+      { [unitFile]: good.replace("2", "1"), [unitTest]: body },
+      { [unitFile]: good, ...(kind === "fix" ? { [unitTest]: body + "\n" } : {}) },
+      kind,
+    );
+    assert.deepEqual(result.skips, [{ file: unitTest, name: "conditional" }]);
+  });
+test("renamed repair uses the original body", (t) => {
+  const text = good + "\n// retained lines for rename detection\n// retained second line\n";
+  const r = proof(
+    t,
+    { [lib]: text.replace("2", "1") },
+    { [lib]: null, "scripts/new.mjs": text, [spec]: call.replace("./lib", "./new") },
+  );
+  assert.equal(r.red[0].class, "assertion");
+  assert.equal(r.verdict, "pass");
+});
+for (const owner of ["plugins", "plugins/a"])
+  test("SDK build from " + owner, (t) => {
+    const src = 'import {unit} from "@getpaseo/lib";export function value(){return unit*2}';
+    const file = "plugins/a/lib.mjs";
+    const r = proof(
+      t,
+      {
+        [file]: src.replace("*2", "*1"),
+        [owner + "/package.json"]: '{"dependencies":{"@getpaseo/lib":"*"}}',
+        "packages/lib/package.json": JSON.stringify({
+          name: "@getpaseo/lib",
+          main: "dist.mjs",
+          scripts: { build: "cp src.mjs dist.mjs" },
+        }),
+        "packages/lib/src.mjs": "export const unit=1",
+      },
+      { [file]: src, "plugins/a/lib.test.mjs": vitestCall },
+    );
+    assert.equal(r.strength, "full", JSON.stringify(r));
+  });
+test("package refactor includes node tests alongside Vitest", (t) => {
+  const r = proof(
+    t,
+    { [unitFile]: good, [unitTest]: call, "packages/a/other.test.mjs": vitestCall },
+    { [unitFile]: good.replace("2", "1+1") },
+    "refactor",
+  );
+  assert.equal(r.verdict, "pass", JSON.stringify(r));
+  assert.deepEqual(r.green.map((x) => x.file).sort(), [unitTest, "packages/a/other.test.mjs"]);
+});
+test("browser test with e2e helper", (t) => {
+  const r = proof(
+    t,
+    { README: "start" },
+    { "packages/a/e2e/ui.spec.ts": "test()", "packages/a/e2e/helper.ts": "export const x=1" },
+    "tests",
+  );
+  assert.equal(r.strength, "green");
+  assert.ok(r.notes.includes("Browser tests: CI runs them, not repeated here"));
+});
+test("extracting an unchanged function is not a new function", (t) => {
+  const r = proof(
+    t,
+    { [lib]: good },
+    {
+      [lib]: 'export {value} from "./new.mjs"',
+      "scripts/new.mjs": good,
+      [spec]: call.replace("./lib", "./new"),
+    },
+  );
+  assert.equal(r.verdict, "fail");
+  assert.equal(r.strength, "none");
+});
