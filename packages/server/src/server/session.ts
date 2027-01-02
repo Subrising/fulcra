@@ -128,6 +128,7 @@ import {
   type AgentHistorySource,
 } from "./agent/agent-loading.js";
 import {
+  resolveLocalSenderTitle,
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
   unarchiveAgentState,
@@ -1730,6 +1731,7 @@ export class Session {
       assertAutomationAllowed: (workspaceId) =>
         assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
       getGlobalServicePorts: () => this.daemonConfigStore.readServicePorts(),
+      lifecycle: this.commandLifecycle,
     });
     this.workspaceDirectory = new WorkspaceDirectory({
       getArchivingAt: (workspaceId) => this.workspaceArchiveOperations.getArchivingAt(workspaceId),
@@ -11744,7 +11746,26 @@ export class Session {
           fingerprint,
           text: msg.text,
           attachments,
+<<<<<<< HEAD
           source: this.sourceForSend(msg, event),
+=======
+          ...(msg.sourceAgentId
+            ? {
+                source: {
+                  kind: "agent-message" as const,
+                  agentId: msg.sourceAgentId,
+                  serverId: msg.sourceAgentServerId,
+                  title: !msg.sourceAgentServerId
+                    ? await resolveLocalSenderTitle(
+                        msg.sourceAgentId,
+                        this.agentManager,
+                        this.agentStorage,
+                      )
+                    : undefined,
+                },
+              }
+            : {}),
+>>>>>>> refs/remotes/upstream/tags/v0.22.4
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
