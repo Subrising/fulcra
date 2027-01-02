@@ -218,6 +218,28 @@ Required matrix legs are declared as statically named jobs. Their shared steps u
 
 The smallest meaningful contract wins over package ownership. Tiny structural invariants such as daemon launch supervision run unconditionally in the always-running routing job instead of maintaining a transitive file list; this check reads source entrypoints and builds no product. Routed integration contracts use stable domain directories. Browser changes select the required Playwright shards; desktop changes select the existing required desktop jobs, with renderer and real-Electron coverage together in the Ubuntu leg. Packaging runs on main in the Desktop Packages, Docker, and Nix workflows. CLI-side Hub changes select one focused test inside the existing required server jobs. The CLI source suite runs once in the third required CLI job; only the separate local E2E runner is sharded, and that runner owns its dependency build. Repository scripts and the shared Vitest configuration run every PR contract because they are cross-cutting toolchain inputs.
 
+## Server end-to-end tests that CI does not run
+
+`npm run test:integration` names the server end-to-end files that CI runs. For some files it runs only the tests that its filter names. The rest starts only by hand, so nobody sees when a test goes red. In a run with main of 31 December 2026 these 28 tests were red. The files are in `packages/server/src`.
+
+| File                                                           | Red tests | First error                                                         |
+| -------------------------------------------------------------- | --------- | ------------------------------------------------------------------- |
+| `server/agent/opencode-reasoning.e2e.test.ts`                  | 1         | No event from the provider                                          |
+| `server/daemon-client.e2e.test.ts`                             | 7         | 4 times "Agent is archived"; voice, image upload and restore differ |
+| `server/daemon-e2e/agent-basics.e2e.test.ts`                   | 1         | No answer from the provider                                         |
+| `server/daemon-e2e/agent-operations.e2e.test.ts`               | 1         | The mode is empty                                                   |
+| `server/daemon-e2e/checkout-ship.e2e.test.ts`                  | 1         | The base commit is not in the branch after the merge                |
+| `server/daemon-e2e/git-operations.e2e.test.ts`                 | 1         | The folder is still there after archive                             |
+| `server/daemon-e2e/images.e2e.test.ts`                         | 2         | No answer from the provider                                         |
+| `server/daemon-e2e/terminal.e2e.test.ts`                       | 2         | The list has more fields than the test expects                      |
+| `server/daemon-e2e/tool-calls.e2e.test.ts`                     | 6         | No tool call from the provider                                      |
+| `server/daemon-e2e/wait-for-idle.e2e.test.ts`                  | 1         | No answer from the provider                                         |
+| `server/session.create-agent-worktree-autoarchive.e2e.test.ts` | 1         | Archive is refused, because workers are live                        |
+| `server/websocket-server.network-tunnel.e2e.test.ts`           | 1         | A broadcast does not come in time                                   |
+| `server/workspace-same-cwd-isolation.e2e.test.ts`              | 3         | "Provider mock is not configured", and another status               |
+
+A test that needs a provider cannot pass without a login, so its red says nothing about the product. Repair or remove a test before you add its file to CI. PR proof lists such a test as "already red on main" and does not stop.
+
 ## Agent authentication in tests
 
 Agent providers handle their own auth. Do not add auth checks, environment variable gates, or conditional skips to tests. If auth fails, report it.
