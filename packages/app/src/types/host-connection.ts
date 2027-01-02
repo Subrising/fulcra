@@ -34,6 +34,11 @@ export type DirectTcpHostConnection = Omit<WireDirectTcpHostConnection, "passwor
   daemonPublicKeyB64?: string;
 };
 
+/** A `local:` id stands in for a host until its daemon reports the real one. */
+export function isPlaceholderServerId(serverId: string): boolean {
+  return serverId.startsWith("local:");
+}
+
 export interface DirectSocketHostConnection {
   id: string;
   type: "directSocket";
@@ -114,9 +119,9 @@ export function normalizeHostLabel(value: string | null | undefined, serverId: s
 }
 
 export function orderHostsLocalFirst<T extends { serverId: string }>(
-  hosts: T[],
+  hosts: readonly T[],
   localServerId: string | null,
-): T[] {
+): readonly T[] {
   if (!localServerId) {
     return hosts;
   }
@@ -133,26 +138,18 @@ export function orderHostsLocalFirst<T extends { serverId: string }>(
 }
 
 /**
- * Resolves which host a settings host section should target: the picker
- * selection, else the local daemon, else the first connected host.
+ * The first preferred host that is saved, else the first saved host.
  *
- * Only a serverId that names a currently connected host is used. Both the
- * selection and the local daemon can name a host that isn't connected (a stale
- * selection, or a local daemon whose id persists in storage while it's stopped);
- * using one would resolve the section to an unknown id and render "host not found".
+ * A preference can name a host that isn't saved (a remembered host that was removed, or a local
+ * daemon whose id outlives it); using one would open Settings on an unknown host.
  */
 export function resolveActiveHostServerId(params: {
-  selectedServerId: string | null;
-  localServerId: string | null;
+  preferred: readonly (string | null)[];
   hosts: readonly { serverId: string }[];
-  orderedHosts: readonly { serverId: string }[];
 }): string | null {
-  const { selectedServerId, localServerId, hosts, orderedHosts } = params;
-  const connected = (serverId: string | null): string | null =>
-    serverId && hosts.some((host) => host.serverId === serverId) ? serverId : null;
-  return (
-    connected(selectedServerId) ?? connected(localServerId) ?? orderedHosts[0]?.serverId ?? null
-  );
+  const { preferred, hosts } = params;
+  const saved = preferred.find((serverId) => hosts.some((host) => host.serverId === serverId));
+  return saved ?? hosts[0]?.serverId ?? null;
 }
 
 function hostConnectionEquals(left: HostConnection, right: HostConnection): boolean {
@@ -333,6 +330,7 @@ export interface UpsertHostConnectionResult {
   identityReplaced: boolean;
 }
 
+<<<<<<< HEAD
 const DIRECT_DEVICE_ID_PREFIX = "directDevice:";
 
 export function isDirectDeviceConnection(connection: HostConnection): boolean {
@@ -431,6 +429,14 @@ export function withLearnedDirectDeviceRoutes(
     preferredConnectionId: preferred,
     updatedAt: new Date().toISOString(),
   };
+=======
+function resolveUpsertedHostPassword(input: {
+  password?: string;
+  savedPassword?: string;
+  identityReplaced: boolean;
+}): string | undefined {
+  return input.password || (input.identityReplaced ? undefined : input.savedPassword);
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 }
 
 export function upsertHostConnectionInProfiles(input: {
@@ -514,7 +520,11 @@ export function upsertHostConnectionInProfiles(input: {
   );
   const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
   const { password: savedPassword, ...prevWithoutPassword } = prev;
-  const nextPassword = password || (identityReplaced ? undefined : savedPassword);
+  const nextPassword = resolveUpsertedHostPassword({
+    password,
+    savedPassword,
+    identityReplaced,
+  });
   const nextLifecycle = prev.lifecycle;
   const nextLabel = prev.label === prev.serverId ? derivedLabel : prev.label;
   const keepsPreviousPreference =

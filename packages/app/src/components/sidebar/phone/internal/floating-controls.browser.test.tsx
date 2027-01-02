@@ -6,6 +6,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+<<<<<<< HEAD
 import { floatingBarClearance, floatingBarTop } from "@/components/ui/floating-bar";
 import {
   FLOATING_CAPSULE_BUTTON_HIT_SLOP,
@@ -17,6 +18,8 @@ import {
 } from "@/components/ui/floating-control";
 import { iconButtonChromeHitSlop } from "@/components/ui/icon-button-chrome";
 import { ToastProvider } from "@/contexts/toast-context";
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { APP_SETTINGS_KEY, DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings";
 import { i18n } from "@/i18n/i18next";
@@ -101,6 +104,7 @@ function queryButton(container: HTMLElement, testID: string): HTMLElement {
   return found;
 }
 
+<<<<<<< HEAD
 describe("PhoneFloatingControls capsule buttons", () => {
   it("renders Search, Settings, and More as 48×48 circles that fill the capsule", () => {
     const container = mountControls();
@@ -195,6 +199,9 @@ describe("PhoneFloatingControls capsule buttons", () => {
     );
   });
 
+=======
+describe("PhoneFloatingControls", () => {
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
   it("omits Usage from MoreSheet when Usage in sidebar is enabled", async () => {
     const container = mountControls();
     fireEvent.click(queryButton(container, "sidebar-more"));
@@ -209,7 +216,13 @@ describe("PhoneFloatingControls capsule buttons", () => {
     const menuItems = Array.from(sheet.querySelectorAll('[role="menuitem"]')).map((node) =>
       node.textContent?.trim(),
     );
-    expect(menuItems).toEqual(["Archived", "Schedules", "Add project", "Help and support"]);
+    expect(menuItems).toEqual([
+      "Archived",
+      "Schedules",
+      "Plugins",
+      "Add project",
+      "Help and support",
+    ]);
   });
 
   it("keeps the plain Usage item in MoreSheet when Usage in sidebar is disabled and opens Usage", async () => {
@@ -236,6 +249,7 @@ describe("PhoneFloatingControls capsule buttons", () => {
       "Usage",
       "Archived",
       "Schedules",
+      "Plugins",
       "Add project",
       "Help and support",
     ]);

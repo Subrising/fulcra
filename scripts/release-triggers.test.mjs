@@ -206,6 +206,11 @@ test("Nightly has no schedule and plans only from main", () => {
   assert.equal(plans("refs/heads/feature"), false);
 });
 
+test("a manual Nightly defaults dry_run to false", () => {
+  const { inputs } = triggersOf(workflows.get(".github/workflows/nightly.yml")).workflow_dispatch;
+  assert.equal(inputs.dry_run.default, false);
+});
+
 test("Nightly runs desktop, GPUI, npm, and mobile lanes in parallel and isolates GPUI retries from Electron desktop", () => {
   const github = { event_name: "workflow_dispatch", ref: "refs/heads/main" };
   const jobsFor = (platforms, publish = "true") =>

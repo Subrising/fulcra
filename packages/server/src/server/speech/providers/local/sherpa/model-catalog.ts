@@ -261,8 +261,11 @@ export const SHERPA_ONNX_MODEL_CATALOG = {
     label: "Parakeet v2",
     description: "Accurate English transcription that runs well on a laptop CPU.",
     languages: ["en"],
+<<<<<<< HEAD
     // Pinned 2026-12-26: the archive uploaded 2026-12-25 to k2-fsa/sherpa-onnx release "asr-models"
     // (asset digest and checksum.txt agree). The release can change, so check again before a rollout.
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
     downloadSizeBytes: 482_423_982,
     sha256: "32138e576b4f074155bb3c51f3a7c242c741948b5fce2c6e670cfbf43ccd4775",
     ...releaseArchive("asr-models", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"),
@@ -284,7 +287,10 @@ export const SHERPA_ONNX_MODEL_CATALOG = {
     label: "Parakeet v3",
     description: "Parakeet for 25 European languages, detecting which one you speak.",
     languages: PARAKEET_V3_LANGUAGES,
+<<<<<<< HEAD
     // Pinned 2026-12-26: uploaded 2026-12-25, same release and checks as v2.
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
     downloadSizeBytes: 488_140_948,
     sha256: "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d",
     ...releaseArchive("asr-models", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),

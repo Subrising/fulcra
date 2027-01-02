@@ -1,6 +1,10 @@
 {
   "name": "@getpaseo/protocol",
+<<<<<<< HEAD
   "version": "0.22.2",
+=======
+  "version": "0.23.3",
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
   "description": "Paseo shared protocol schemas and wire types",
   "license": "Apache-2.0",
   "repository": {

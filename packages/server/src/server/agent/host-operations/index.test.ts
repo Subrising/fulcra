@@ -1,8 +1,13 @@
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { DaemonClient, DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, expect, test } from "vitest";
+import { createRemoteHost } from "../test-utils/remote-host.js";
+import { remoteRoute } from "../test-utils/remote-route.js";
 
 import {
+<<<<<<< HEAD
   createHostObservationResolver,
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
   createHostResolver,
   createToolHosts,
   HostObservationError,
@@ -1472,6 +1477,7 @@ test.each([
   },
 );
 
+<<<<<<< HEAD
 function remoteObservationHarness(holdTimelineSubscription = false) {
   let directoryReads = 0;
   const unexpectedLocal = () => {
@@ -1574,10 +1580,56 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
           },
         };
       },
+=======
+test("remote sendPrompt relays disposition, refreshed running status, and post-attempt guidance without overwriting dispatched guidance", async () => {
+  const hosts = createToolHosts(
+    {
+      list: async () => ({
+        self: { serverId: "origin", label: "Origin" },
+        hosts: [{ serverId: "srv_modern", label: "Modern", status: "connected" }],
+      }),
+      openRoute: remoteRoute(
+        {
+          agentMessageProvenance: true,
+          agentMessageBatching: true,
+          agentActiveTurnBehaviors: true,
+        },
+        (msg, reply) => {
+          if (msg.type === "fetch_agent_request") {
+            reply({
+              type: "fetch_agent_response",
+              payload: {
+                requestId: msg.requestId,
+                agent: makeCompatAgentRecord({ id: "remote-agent" }),
+                error: null,
+              },
+            });
+            return;
+          }
+          if (msg.type === "send_agent_message_request") {
+            reply({
+              type: "send_agent_message_response",
+              payload: {
+                requestId: msg.requestId,
+                agentId: "remote-agent",
+                accepted: true,
+                disposition: "steered",
+                messageId: "msg-remote-1",
+                activeTurnBehavior: "steer",
+                guidance:
+                  "Steered the running turn. The agent reads your message at its next step and keeps working.",
+                error: null,
+              },
+            });
+          }
+        },
+      ),
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
     },
     [],
   );
 
+<<<<<<< HEAD
   return {
     resolver: createHostObservationResolver({
       serverId: "origin",
@@ -1592,6 +1644,38 @@ function remoteObservationHarness(holdTimelineSubscription = false) {
     dropRoute: () => dropRoute(),
   };
 }
+=======
+  const routedResolver = createHostResolver({
+    serverId: "origin",
+    callerAgentId: "caller-agent",
+    caller: () => visibleCodexCaller,
+    callerPolicy: { assertMutableLabels() {} },
+    local: {} as HostOperations,
+    hosts: () => hosts,
+  });
+
+  const response = await routedResolver.use("srv_modern", (host) =>
+    host.sendPrompt(
+      { agentId: "remote-agent", prompt: "Adjust approach" },
+      { remoteCaller: { canSteer: true, isSubscribed: () => true } },
+    ),
+  );
+
+  expect(response.structuredContent).toMatchObject({
+    success: true,
+    disposition: "steered",
+    messageId: "msg-remote-1",
+    activeTurnBehavior: "steer",
+    status: "running",
+    subscribed: true,
+  });
+  expect(response.structuredContent).not.toHaveProperty("deliveryStatus");
+  const guidance = (response.structuredContent as { guidance: string }).guidance;
+  expect(guidance).toContain("Steered the running turn.");
+  expect(guidance).toContain("You are subscribed to this agent");
+  expect(guidance).not.toContain("Dispatch acknowledged.");
+});
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 
 test.each([
   { status: "offline", reason: "unreachable" },
@@ -1600,7 +1684,11 @@ test.each([
 ] as const)(
   "remote observation reports HostObservationError ($reason) when the routed connection drops after setup",
   async ({ status, reason }) => {
+<<<<<<< HEAD
     const h = remoteObservationHarness();
+=======
+    const h = createRemoteHost();
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
     const lifetime = new AbortController();
     const errors: unknown[] = [];
     const firstError = Promise.withResolvers<unknown>();
@@ -1608,7 +1696,11 @@ test.each([
     const error = await h.resolver.use(
       "srv_remote",
       async (host) => {
+<<<<<<< HEAD
         const release = await host.observe(
+=======
+        const { current, release } = await host.observe(
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
           "ag_remote_1",
           () => {},
           lifetime.signal,
@@ -1617,9 +1709,14 @@ test.each([
             firstError.resolve(observed);
           },
         );
+<<<<<<< HEAD
         expect((await host.wait("ag_remote_1", lifetime.signal)).status).toBe("idle");
         h.setHostStatus(status);
         h.dropRoute();
+=======
+        expect(current?.snapshot.status).toBe("idle");
+        h.disconnect(status);
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
         const result = await firstError.promise;
         await release();
         return result;
@@ -1634,7 +1731,12 @@ test.each([
 );
 
 test("remote observation rejects when the routed connection drops during subscription bootstrap", async () => {
+<<<<<<< HEAD
   const h = remoteObservationHarness(true);
+=======
+  const h = createRemoteHost();
+  const subscription = h.hold(["agent.timeline.set_subscription.request"]);
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
   const lifetime = new AbortController();
 
   const outcome = await h.resolver.use(
@@ -1646,9 +1748,14 @@ test("remote observation rejects when the routed connection drops during subscri
         lifetime.signal,
         () => {},
       );
+<<<<<<< HEAD
       await h.timelineRequested;
       h.setHostStatus("offline");
       h.dropRoute();
+=======
+      await subscription.requested;
+      h.disconnect();
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
       return observing.catch((error: unknown) => error);
     },
     lifetime.signal,
@@ -1659,7 +1766,11 @@ test("remote observation rejects when the routed connection drops during subscri
 });
 
 test("remote observation does not report an error when aborted cleanly", async () => {
+<<<<<<< HEAD
   const h = remoteObservationHarness();
+=======
+  const h = createRemoteHost();
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
   const lifetime = new AbortController();
   const errors: unknown[] = [];
 
@@ -1667,7 +1778,11 @@ test("remote observation does not report an error when aborted cleanly", async (
   await h.resolver.use(
     "srv_remote",
     async (host) => {
+<<<<<<< HEAD
       const release = await host.observe(
+=======
+      const { release } = await host.observe(
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
         "ag_remote_1",
         () => {},
         lifetime.signal,
@@ -1675,7 +1790,11 @@ test("remote observation does not report an error when aborted cleanly", async (
       );
       readsBeforeAbort = h.directoryReads();
       lifetime.abort();
+<<<<<<< HEAD
       h.dropRoute();
+=======
+      h.disconnect();
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
       await release();
     },
     lifetime.signal,
@@ -1684,3 +1803,190 @@ test("remote observation does not report an error when aborted cleanly", async (
   expect(h.directoryReads()).toBe(readsBeforeAbort);
   expect(errors).toEqual([]);
 });
+<<<<<<< HEAD
+=======
+
+for (const kind of ["agent", "workspace"] as const) {
+  test.each(["during send", "after send", "on a closed route"])(
+    `rejects remote ${kind} creation on disconnect %s without retry`,
+    async (when) => {
+      const reason = "Host srv_remote disconnected";
+      const requests: string[] = [];
+      let clientClosed = false;
+      const hosts = createToolHosts(
+        {
+          list: async () => ({ self: { serverId: "origin", label: "Origin" }, hosts: [] }),
+          openRoute: remoteRoute(
+            { creationLifecycle: true, ownedSubscriptions: true, projectlessWorkspaces: true },
+            (msg, _reply, disconnect) => {
+              if (msg.type !== kind + ".create.request") return;
+              requests.push(String(msg.type));
+              if (when === "on a closed route")
+                throw Object.assign(new Error(reason), { code: "host_offline" });
+              if (when === "during send")
+                throw new DaemonConnectionError(reason, "DAEMON_CONNECTION_LOST");
+              queueMicrotask(disconnect);
+            },
+            () => {
+              clientClosed = true;
+            },
+          ),
+        },
+        [],
+      );
+      await expect(
+        hosts.use("srv_remote", async (client) => {
+          if (kind === "agent") return client.createAgent({ provider: "claude", cwd: "/project" });
+          return client.createWorkspace({ source: { kind: "directory", path: "/project" } });
+        }),
+      ).rejects.toMatchObject({ code: "DAEMON_CONNECTION_LOST", message: reason });
+      expect(requests).toEqual([kind + ".create.request"]);
+      expect(clientClosed).toBe(true);
+    },
+  );
+}
+
+test("remote getActivity matches local totalCount/header parity and falls back cleanly on older hosts without totalCount", async () => {
+  const remoteAgent = makeCompatAgentRecord({ id: "ag_remote_activity" });
+  const total = 250;
+  const allEntries = Array.from({ length: total }, (_, index) => {
+    const seq = index + 1;
+    return {
+      provider: "claude" as const,
+      item: { type: "user_message" as const, text: `remote-entry-${seq}` },
+      timestamp: `2026-05-16T00:00:${String(seq % 60).padStart(2, "0")}.000Z`,
+      seqStart: seq,
+      seqEnd: seq,
+      sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+      collapsed: [],
+    };
+  });
+
+  let emitTotalCount = true;
+  const timelineRequests: Array<Record<string, unknown>> = [];
+  const socket = new OlderHostSocket();
+  const baseSend = socket.send.bind(socket);
+  const sendSession = (message: object) =>
+    socket.onmessage?.({ data: JSON.stringify({ type: "session", message }) });
+  socket.send = (data: string) => {
+    const frame = JSON.parse(data);
+    if (frame.type === "session" && frame.message.type === "fetch_agent_request") {
+      sendSession({
+        type: "fetch_agent_response",
+        payload: {
+          requestId: frame.message.requestId,
+          agent: remoteAgent,
+          project: null,
+          error: null,
+        },
+      });
+      return;
+    }
+    if (frame.type === "session" && frame.message.type === "fetch_agent_timeline_request") {
+      const msg = frame.message as {
+        requestId: string;
+        agentId: string;
+        direction?: "tail" | "before" | "after";
+        cursor?: { epoch: string; seq: number };
+        limit?: number;
+      };
+      timelineRequests.push(msg);
+      const limit = msg.limit && msg.limit > 0 ? msg.limit : total;
+      const beforeSeq = msg.direction === "before" && msg.cursor ? msg.cursor.seq : total + 1;
+      const eligible = allEntries.filter((entry) => entry.seqStart < beforeSeq);
+      const slice = eligible.slice(-limit);
+      sendSession({
+        type: "fetch_agent_timeline_response",
+        payload: {
+          requestId: msg.requestId,
+          agentId: msg.agentId,
+          agent: remoteAgent,
+          direction: msg.direction ?? "tail",
+          projection: "projected",
+          epoch: "epoch-remote",
+          reset: false,
+          staleCursor: false,
+          gap: false,
+          window: { minSeq: 1, maxSeq: total, nextSeq: total + 1 },
+          startCursor: slice[0] ? { epoch: "epoch-remote", seq: slice[0].seqStart } : null,
+          endCursor: slice.at(-1) ? { epoch: "epoch-remote", seq: slice.at(-1)!.seqEnd } : null,
+          hasOlder: eligible.length > slice.length,
+          hasNewer: beforeSeq <= total,
+          ...(emitTotalCount ? { totalCount: total } : {}),
+          entries: slice,
+          error: null,
+        },
+      });
+      return;
+    }
+    baseSend(data);
+  };
+  const client = new DaemonClient({
+    url: "ws://remote-activity.test",
+    clientId: "remote-activity-test",
+    webSocketFactory: () => socket,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  await client.connect();
+
+  const callGetActivity = async (limit?: number) => {
+    timelineRequests.length = 0;
+    const res = await resolverFor(client, null).use("srv_older", (host) =>
+      host.getActivity(
+        { agentId: remoteAgent.id, ...(limit !== undefined ? { limit } : {}) },
+        {} as never,
+      ),
+    );
+    return res.structuredContent as { agentId: string; updateCount?: number; content: string };
+  };
+
+  // Current remote daemon emitting totalCount matches local get_agent_activity parity
+  const defaultActivity = await callGetActivity();
+  expect(timelineRequests).toEqual([expect.objectContaining({ direction: "tail", limit: 200 })]);
+  expect(defaultActivity.updateCount).toBe(250);
+  const defaultLines = defaultActivity.content.split("\n");
+  expect(defaultLines[0]).toBe("Showing 200 of 250 activities (limited to 200)");
+  expect(defaultLines.slice(2)).toEqual(
+    Array.from({ length: 200 }, (_, offset) => `[User] remote-entry-${offset + 51}`),
+  );
+
+  const fullActivity = await callGetActivity(250);
+  expect(timelineRequests).toEqual([
+    expect.objectContaining({ direction: "tail", limit: 200 }),
+    expect.objectContaining({
+      direction: "before",
+      cursor: { epoch: "epoch-remote", seq: 51 },
+      limit: 200,
+    }),
+  ]);
+  expect(fullActivity.updateCount).toBe(250);
+  const fullLines = fullActivity.content.split("\n");
+  expect(fullLines[0]).toBe("Showing all 250 activities");
+  expect(fullLines.slice(2)).toEqual(
+    Array.from({ length: 250 }, (_, offset) => `[User] remote-entry-${offset + 1}`),
+  );
+
+  const trimmedActivity = await callGetActivity(225);
+  expect(timelineRequests).toHaveLength(2);
+  expect(timelineRequests.every((req) => req.limit !== 0)).toBe(true);
+  expect(trimmedActivity.updateCount).toBe(250);
+  const trimmedLines = trimmedActivity.content.split("\n");
+  expect(trimmedLines[0]).toBe("Showing 225 of 250 activities (limited to 225)");
+  expect(trimmedLines.slice(2)).toEqual(
+    Array.from({ length: 225 }, (_, offset) => `[User] remote-entry-${offset + 26}`),
+  );
+
+  // Older remote daemon omitting totalCount: omit updateCount when truncated, keep exact total when complete
+  emitTotalCount = false;
+  const legacyTruncated = await callGetActivity();
+  expect(legacyTruncated).not.toHaveProperty("updateCount");
+  expect(legacyTruncated.content.split("\n")[0]).toBe(
+    "Showing latest 200 activities (limited to 200; older activities exist)",
+  );
+
+  const legacyFull = await callGetActivity(250);
+  expect(legacyFull.updateCount).toBe(250);
+  expect(legacyFull.content.split("\n")[0]).toBe("Showing all 250 activities");
+});
+>>>>>>> refs/remotes/upstream/tags/v0.23.3

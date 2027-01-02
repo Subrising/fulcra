@@ -10,10 +10,12 @@ import {
   archiveWorkspaceContents,
   WorkspaceArchiveCanceledError,
   type ActiveWorkspaceRef,
+  type ArchiveActorOptions,
   type ArchiveDependencies,
   type ArchiveScope,
 } from "../workspace-archive-service.js";
 import type { UntrustedWorkspaceSource } from "../workspace-automation-gate.js";
+import type { DaemonCaller } from "../authorization/index.js";
 import {
   backingKeyForPath,
   createBackingFromDescriptor,
@@ -75,6 +77,7 @@ export interface WorkspaceArchiveRequest {
   force?: boolean;
   requestId: string;
   actorAgentId?: string;
+  caller?: DaemonCaller;
   // Aborting cancels the archive at its next checkpoint. Removing the backing directory is the
   // point of no return: once it starts the archive completes.
   signal?: AbortSignal;
@@ -312,6 +315,7 @@ export function createWorkspaceArchive(
             backing: target.backing,
             willDispose,
             actorAgentId: request.actorAgentId,
+            caller: request.caller,
           },
           {
             signal,
@@ -341,8 +345,18 @@ export function createWorkspaceArchive(
         }
         checkpoint();
 
+<<<<<<< HEAD
         await checkWorkspaces(dependencies, projectWorkspaceIds ?? targetWorkspaceIds, true);
         checkpoint();
+=======
+        const actor: ArchiveActorOptions | undefined =
+          request.actorAgentId || request.caller
+            ? {
+                ...(request.actorAgentId ? { actorAgentId: request.actorAgentId } : {}),
+                ...(request.caller ? { caller: request.caller } : {}),
+              }
+            : undefined;
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
         const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
           dependencies,
           targetWorkspaceIds,
@@ -350,7 +364,7 @@ export function createWorkspaceArchive(
             requestId: request.requestId,
             checkpoint,
             archivedAt,
-            ...(request.actorAgentId ? { actorAgentId: request.actorAgentId } : {}),
+            actor,
           },
         );
         checkpoint();
@@ -366,6 +380,7 @@ export function createWorkspaceArchive(
             force: request.force ?? false,
             signal,
             checkpoint,
+            caller: request.caller,
           });
           removedDirectory = removal.removedDirectory;
           directoryLeftBehind = removal.directoryLeftBehind;
@@ -534,6 +549,7 @@ async function disposeBackingAfterRecordArchive(input: {
   force: boolean;
   signal: AbortSignal;
   checkpoint: () => void;
+  caller?: DaemonCaller;
 }): Promise<{
   removedDirectory: boolean;
   directoryLeftBehind?: { path: string; reason: string };
@@ -548,6 +564,7 @@ async function disposeBackingAfterRecordArchive(input: {
     checkoutWorkspaceIds: input.checkoutWorkspaceIds,
     requestId,
     checkpoint,
+    caller: input.caller,
   });
   if (prepared.status === "failed") {
     return { removedDirectory: false, directoryLeftBehind: prepared.directoryLeftBehind };
@@ -570,7 +587,7 @@ async function disposeBackingAfterRecordArchive(input: {
   // Last chance to keep the directory. Teardown commands already ran, so a cancel here restores
   // a workspace whose teardown hooks fired; that beats deleting what the user asked to keep.
   checkpoint();
-  const disposal = await backing.dispose({ force, signal });
+  const disposal = await backing.dispose({ force, signal, caller: input.caller });
   if (disposal.status === "disposed") {
     return { removedDirectory: true };
   }
@@ -750,7 +767,7 @@ async function archiveTargetRecords(
     requestId: string;
     checkpoint: () => void;
     archivedAt: string;
-    actorAgentId?: string;
+    actor?: ArchiveActorOptions;
   },
 ): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
   const archivedAgents = new Set<string>();
@@ -762,12 +779,12 @@ async function archiveTargetRecords(
         dependencies,
         workspaceId,
         options.archivedAt,
-        options.actorAgentId ? { actorAgentId: options.actorAgentId } : undefined,
+        options.actor,
       );
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.
       options.checkpoint();
-      await dependencies.archiveWorkspaceRecord(workspaceId, options.archivedAt);
+      await dependencies.archiveWorkspaceRecord(workspaceId, options.archivedAt, options.actor);
       return { workspaceId, agents: contents };
     }),
   );

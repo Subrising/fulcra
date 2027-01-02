@@ -31,7 +31,11 @@ Paseo 启动的是你机器上已安装的 Agent CLI，本身不附带这些 CLI
 
 ### 查看 Paseo 看到的内容 {#inspect-what-paseo-sees}
 
+<<<<<<< HEAD
 打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后打开 **诊断报告**。重点检查以下几项：
+=======
+打开 **设置 → 你的主机 → Providers**，选择该 Provider，然后在它的 ⋮ 菜单中选择 **诊断报告**。重点检查以下几项：
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 
 - **Resolved path**：Paseo 找到二进制文件的位置，或 `not found`。
 - **Daemon PATH**：daemon 搜索的 `PATH`。将它与全新终端中 `echo $PATH` 的输出进行对比。
@@ -70,6 +74,7 @@ paseo --host <host:port> provider diagnostic <provider> --json
 
 更多关于自定义端点、别名、自定义二进制文件和 ACP Agent 的说明见[自定义 Provider](/docs/providers/custom)，各 Agent 的安装步骤见 [Provider](/docs/providers)。
 
+<<<<<<< HEAD
 ## Paseo 的环境为何可能与终端不同 {#why-the-paseo-environment-can-differ-from-your-terminal}
 
 当 Agent、终端或工作区脚本对你日常可用的命令报 `command not found` 时，通常是因为 `PATH` 不一致。
@@ -80,6 +85,24 @@ paseo --host <host:port> provider diagnostic <provider> --json
 
 缺少工具的问题应在 shell 初始化文件（如 `.zshrc`、`.zprofile`、`.bash_profile` 等）中修复，而不是在 Paseo 中修复。`asdf`、`mise` 和 `nvm` 等版本管理器是最常见的诱因，请确保它们在干净的登录 shell 中也会完成初始化。
 
+=======
+## 单独检查登录状态 {#check-sign-in-separately}
+
+即使 Provider 显示为 **Ready**（在 `paseo provider ls` 中显示为 **available**），发送提示词时仍可能出现登录错误。Paseo 会检查能否找到 Claude Code 和 Codex 的可执行文件。对于 Antigravity，Paseo 还会检查 `agy` 报告的版本。
+
+请在运行 daemon 的主机上，使用与 daemon 相同的用户和 Provider 环境检查登录状态。例如，使用 Claude Code 时，运行 `claude auth status`。只有当诊断程序从该命令获得结果时，报告中才会显示 **Auth** 行。
+
+## Paseo 的环境为何可能与终端不同 {#why-the-paseo-environment-can-differ-from-your-terminal}
+
+当 Agent、终端或工作区脚本对你日常可用的命令报 `command not found` 时，通常是因为 `PATH` 不一致。
+
+在 macOS 和 Linux 上，从 Dock 或应用启动器打开**桌面应用**时，操作系统提供的是精简环境，不包含你终端中的 `PATH`。为了弥补这一点，Paseo 会在启动时运行一次登录 shell（`$SHELL -i -l -c`），捕获其环境并传给 daemon 及其启动的所有进程。只要全新打开的终端能运行该命令，Paseo 也应该能找到它。你可以新开一个终端来验证。
+
+当你自己在终端中运行 `paseo` 启动 daemon 时，不会执行登录 shell 捕获步骤，daemon 会直接继承该终端的环境。
+
+缺少工具的问题应在 shell 初始化文件（如 `.zshrc`、`.zprofile`、`.bash_profile` 等）中修复，而不是在 Paseo 中修复。`asdf`、`mise` 和 `nvm` 等版本管理器是最常见的诱因，请确保它们在干净的登录 shell 中也会完成初始化。
+
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 在 Windows 上，Paseo 直接使用启动时的环境，不执行登录 shell 捕获步骤。
 
 ## 查看日志 {#reading-the-logs}

@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import { execSync } from "child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { existsSync, writeFileSync } from "fs";
 import path from "path";
 import { z } from "zod";
 
+<<<<<<< HEAD
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+=======
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 import {
   createPrivateGithubRepo,
   deleteTempGithubRepo,
@@ -25,6 +29,7 @@ type GhPrView = z.infer<typeof GhPrViewSchema>;
 const CODEX_TEST_MODEL = "gpt-5.4-mini";
 const CODEX_TEST_THINKING_OPTION_ID = "low";
 
+<<<<<<< HEAD
 function tmpCwd(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
 }
@@ -43,6 +48,44 @@ function initGitRepo(repoDir: string): void {
   execSync("git add README.md", { cwd: repoDir, stdio: "pipe" });
   execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
     cwd: repoDir,
+=======
+function hasGitHubCliAuth(): boolean {
+  try {
+    execSync("gh auth status -h github.com", { stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasGitHubCliDeleteRepoScope(): boolean {
+  try {
+    const status = execSync("gh auth status -h github.com 2>&1", { stdio: "pipe" }).toString();
+    const scopesLine = status.split(/\r?\n/).find((line) => /token[- ]scopes?:/i.test(line));
+    const hasDeleteRepoScope = scopesLine?.includes("delete_repo") ?? false;
+
+    if (!hasDeleteRepoScope) {
+      console.warn(
+        "Skipping checkout PR merge e2e: gh auth token is missing the delete_repo scope required to clean up temporary GitHub repos.",
+      );
+    }
+
+    return hasDeleteRepoScope;
+  } catch {
+    return false;
+  }
+}
+
+const hasRequiredGitHubCliAuth = hasGitHubCliAuth() && hasGitHubCliDeleteRepoScope();
+const testWithGitHubCliAuth = hasRequiredGitHubCliAuth ? test : test.skip;
+
+function getGhLogin(): string {
+  return execSync("gh api user --jq .login", { stdio: "pipe" }).toString().trim();
+}
+
+function createPrivateRepo(repoName: string): void {
+  execSync(`gh api -X POST user/repos -f name=${repoName} -f private=true`, {
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
     stdio: "pipe",
   });
 }
@@ -109,15 +152,28 @@ describe("daemon checkout PR merge loop", () => {
   test.skipIf(skipTempGithubRepo())(
     "squash-merges a GitHub PR via checkout RPCs",
     async () => {
+<<<<<<< HEAD
       const repoDir = tmpCwd("checkout-pr-merge-");
+=======
+      const fixture = await createGitFixture();
+      const repoDir = fixture.dir;
+      let repoFullName: string | null = null;
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
       let agentId: string | null = null;
       let worktreePath: string | null = null;
 
       try {
+<<<<<<< HEAD
         initGitRepo(repoDir);
 
         const { repoName, repoFullName } = createPrivateGithubRepo("checkout-pr-merge");
         onTestFinished(() => deleteTempGithubRepo(repoFullName));
+=======
+        const owner = getGhLogin();
+        const repoName = createTempGithubRepoName("checkout-pr-merge");
+        repoFullName = `${owner}/${repoName}`;
+        createPrivateRepo(repoName);
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
 
         const token = encodeURIComponent(getGhToken());
         execSync(
@@ -224,7 +280,15 @@ describe("daemon checkout PR merge loop", () => {
         if (agentId) {
           await ctx.client.deleteAgent(agentId).catch(() => undefined);
         }
+<<<<<<< HEAD
         rmSync(repoDir, { recursive: true, force: true });
+=======
+        try {
+          deleteRepoOrThrow(repoFullName);
+        } catch (error) {
+          repoCleanupError = error;
+        }
+>>>>>>> refs/remotes/upstream/tags/v0.23.3
       }
     },
     180000,

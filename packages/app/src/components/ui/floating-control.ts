@@ -34,12 +34,21 @@ export const FLOATING_CAPSULE_END_INSET = Math.max(
 );
 
 /**
- * Expands a capsule button's vertical touch hit area to the capsule's full `46px` interior
- * without distorting its `40×40` circular highlight.
+ * Expands a horizontal capsule button's vertical touch hit area to the capsule's full `46px`
+ * interior without distorting its `40×40` circular highlight.
  */
 export const FLOATING_CAPSULE_BUTTON_HIT_SLOP = {
   top: FLOATING_CAPSULE_END_INSET,
   bottom: FLOATING_CAPSULE_END_INSET,
+} as const;
+
+/**
+ * Expands a vertical capsule button's horizontal touch hit area to the capsule's full `46px`
+ * interior without distorting its `40×40` circular highlight.
+ */
+export const FLOATING_CAPSULE_VERTICAL_BUTTON_HIT_SLOP = {
+  left: FLOATING_CAPSULE_END_INSET,
+  right: FLOATING_CAPSULE_END_INSET,
 } as const;
 
 /** The side rail floating controls sit on. */
