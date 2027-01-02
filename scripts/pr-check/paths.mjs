@@ -8,7 +8,11 @@ const helperFolder =
   /(^|\/)(tests?|test-utils|test-fixtures|test-support|test-stubs|fixtures|e2e)\//;
 const helperName =
   /^(?:fakes|fixtures|testing|vitest-setup|(?:test|mock)-.+|.+-(?:fixtures?|test-utils|fakes|mock|fixture-test|test-env|test-config)|.+\.(?:contract|test-driver|fixture))\..+$/;
-export const helper = (path) => helperFolder.test(path) || helperName.test(posix.basename(path));
+export const isDocument = (path) => /\.(mdx?|txt|rst|adoc)$/i.test(path);
+const inputFolder = /(^|\/)(snapshots|__snapshots__|test-?data)\//;
+export const helper = (path) =>
+  helperFolder.test(path) ||
+  (isDocument(path) ? inputFolder.test(path) : helperName.test(posix.basename(path)));
 const modulePath = (path) =>
   path.replace(/(?:\.(?:native|web|ios|android))?\.[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
 
