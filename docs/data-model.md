@@ -1,250 +1,46 @@
 # Data Model
 
-## Project identity
+Un-encodable persistence, downgrade, caching, and priority-lane invariants across the daemon (`$PASEO_HOME`) and client stores.
 
-Projects are allocated for the exact root selected by the caller, normalized lexically with `path.resolve` (never `realpath`). New project IDs are opaque `prj_<16 hex>` values. Existing remote-shaped or path-shaped IDs are retained as readable compatibility records and are never rekeyed. An active exact root is idempotent; archived-only matches do not resurrect an old project. Workspace `projectId` is stable membership: reconciliation may update git-derived kind and branch metadata, but never rehomes a workspace or changes a project's root, ID, or default name.
+## Store surface and identity rules
 
-`projectKey` is a persisted, opaque equivalence key used only to group the same logical project
-across hosts. It is separate from the host-local `projectId`; today's producer prefers a normalized
-Git remote and otherwise uses the local project root. Consumers never derive it from live Git.
-Creation persists it with the project, and normal boot reconciliation fills it for
-older records where the field is absent—there is no migration.
-
-`kind` and `projectKey` are mutable metadata, not identity. Workspace reconciliation watches active project roots and
-updates those fields and `updatedAt` when Git facts change, preserving the project's ID, root path,
-names, and workspace foreign keys. Attached workspaces are independently refreshed
-from their own cwd, so an explicit project root never implies a workspace checkout. Empty projects
-are observed too.
-
-The workspace registry model defines placement once: initial directory/worktree construction,
-mutable reconciliation fields, and the persisted-to-wire checkout projection. Its update policy
-preserves `displayName` and `baseBranch`. `WorkspaceProvisioningService` owns the corresponding
-registry writes, so directory opens, agent imports, and worktree creation all enter through that
-service instead of constructing records independently. The workspace record is then the durable
-placement authority: `cwd` is the exact execution directory, while `worktreeRoot` is the backing
-checkout root. They intentionally differ for an exact subproject inside a worktree. Archive,
-restore, branch auto-name, and descriptor flows consume those persisted facts rather than
-rediscovering ownership from a directory that may already be gone. Reconciliation may refresh
-mutable placement facts, but never changes `projectId`, `cwd`, `displayName`, or `baseBranch`.
-An explicit base selection is stored in the checkout's Git-directory Paseo metadata and
-mirrored to `baseBranch` in every workspace record sharing that checkout. The record keeps
-recovery possible after the checkout metadata is deleted. A newly opened workspace inherits
-the checkout's selected base; separate worktrees keep separate bases.
-Workspace archive runs lifecycle teardown from the exact `cwd` but removes only the backing
-`worktreeRoot` after its last active reference disappears. Worktree recovery recreates that backing
-checkout from `mainRepoRoot`, then restores the relative path from `worktreeRoot` to `cwd`.
-
-Paseo persists most stores as JSON files, and agent timelines and agent message queues in the [daemon database](#daemon-database). JSON data is validated at runtime with Zod schemas. Most JSON stores write atomically (write to temp file, then rename); a few still use plain `writeFile` — see each section. JSON stores have no schema-versioning/migration framework — schemas rely on optional fields with defaults for forward compatibility, with a small amount of inline normalization in `persisted-config.ts` for legacy provider/speech entries.
-
-All server-side stores live under `$PASEO_HOME` (defaults to `~/.paseo`).
-
-## Store Surface Rules
-
-Store APIs own persistence atomicity and should not make services coordinate raw reads and writes. A good store method maps cleanly to one SQL statement or one SQL transaction, even when the current implementation is JSON files. If a caller needs a queue, lock, read-merge-write loop, or uniqueness race workaround, that behavior belongs behind the store surface.
-
----
-
-## Directory layout
-
-```
-$PASEO_HOME/
-├── config.json                          # Daemon configuration
-├── server-id                            # Stable daemon identifier (plain text, "srv_<base64url>")
-├── daemon-keypair.json                  # E2EE keypair for relay (mode 0600)
-├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
-├── worker-owner-endpoint.json           # Worker's ownerEndpoint for supervisors up to v0.21.6, which drop it from paseo.pid (mode 0600)
-├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
-├── daemon.log                           # Default log file (path configurable)
-├── agents/
-│   └── {sanitized-cwd}/
-│       └── {agentId}.json               # One file per agent
-├── schedules/
-│   └── {scheduleId}.json                # One file per schedule
-├── projects/
-│   ├── projects.json                    # Project registry
-│   ├── workspaces.v2.json               # Workspace registry: every workspace, with or without a project
-│   ├── workspaces.json                  # Superseded registry, read once to create workspaces.v2.json
-│   ├── workspace-labels.json            # Shared host-local label catalog
-│   ├── workspace-labels.transaction.json # Recoverable catalog/assignment compound commit
-│   └── icons/                           # Host-local custom project icon images
-├── runtime/
-│   └── managed-processes/
-│       └── {recordId}.json              # Helper processes owned by Paseo; reconciled on daemon bootstrap
-├── plugins/
-│   ├── sources.json                      # Managed kind and Git acquisition remote
-│   └── {pluginId}/{uuid}/                # Git checkout or npm package/lockfile/dependency tree
-└── push-tokens.json                     # Expo push notification tokens
-```
-
-The `agents/{sanitized-cwd}/` directory name is derived from the agent's `cwd` by stripping the filesystem root and replacing path separators with `-` (Windows drive letters become a `C-` style prefix). Persistent server stores write atomically by writing a temp file in the target directory and then renaming it into place.
-
----
-
-## 1. Agent Record
-
-**Path:** `$PASEO_HOME/agents/{project-dir}/{agentId}.json`
-
-Each agent is stored as a separate JSON file, grouped by project directory.
-
-| Field                | Type                                     | Description                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`                 | `string`                                 | UUID, primary key                                                                                                                                                                                                                                                                                                                                                                   |
-| `provider`           | `string`                                 | Agent provider (`"claude"`, `"codex"`, `"opencode"`, etc.)                                                                                                                                                                                                                                                                                                                          |
-| `cwd`                | `string`                                 | Working directory the agent operates in                                                                                                                                                                                                                                                                                                                                             |
-| `workspaceId`        | `string?`                                | Owning workspace id — the single source of ownership. Every agent is stamped with one at create time; legacy cwd-only records are backfilled once by `migrations/backfill-workspace-id.migration.ts` (the only place a cwd→id mapping exists). Runtime code never infers ownership or status from cwd: status is computed per `workspaceId`, and same-cwd siblings are independent. |
-| `createdAt`          | `string` (ISO 8601)                      | Creation timestamp                                                                                                                                                                                                                                                                                                                                                                  |
-| `updatedAt`          | `string` (ISO 8601)                      | Last update timestamp                                                                                                                                                                                                                                                                                                                                                               |
-| `lastActivityAt`     | `string?` (ISO 8601)                     | Last activity timestamp                                                                                                                                                                                                                                                                                                                                                             |
-| `lastUserMessageAt`  | `string?` (ISO 8601)                     | Last user message timestamp                                                                                                                                                                                                                                                                                                                                                         |
-| `title`              | `string?`                                | User-visible title                                                                                                                                                                                                                                                                                                                                                                  |
-| `labels`             | `Record<string, string>`                 | Key-value labels (default `{}`). Paseo uses `paseo.parent-agent-id` for parentage and client-scoped `paseo.open-agent-tab.*` labels while managed subagent tabs are open — see [agent-lifecycle.md](./agent-lifecycle.md)                                                                                                                                                           |
-| `metadata`           | `Record<string, JsonValue>`              | Plugin-owned data (default `{}`). Paseo stores and forwards it and never reads a key. Set at creation or through `agent.metadata.update.request`; `null` in a patch removes a key                                                                                                                                                                                                   |
-| `lastStatus`         | `AgentStatus`                            | One of: `"initializing"`, `"idle"`, `"running"`, `"error"`, `"closed"`. `closed` means the record is resumable but has no live provider runtime; archive remains represented separately by `archivedAt`.                                                                                                                                                                            |
-| `lastModeId`         | `string?`                                | Last active mode ID                                                                                                                                                                                                                                                                                                                                                                 |
-| `config`             | `SerializableConfig?`                    | Agent session configuration (see below)                                                                                                                                                                                                                                                                                                                                             |
-| `runtimeInfo`        | `RuntimeInfo?`                           | Live runtime state (see below)                                                                                                                                                                                                                                                                                                                                                      |
-| `features`           | `AgentFeature[]?`                        | Provider-reported features (toggles/selects)                                                                                                                                                                                                                                                                                                                                        |
-| `sessionMetrics`     | `AgentMetric[]?`                         | Provider-reported session metrics, already formatted for display; the latest report replaces the list                                                                                                                                                                                                                                                                               |
-| `persistence`        | `PersistenceHandle?`                     | Handle for resuming sessions                                                                                                                                                                                                                                                                                                                                                        |
-| `lastError`          | `string?` (nullable)                     | Last error message, if any                                                                                                                                                                                                                                                                                                                                                          |
-| `requiresAttention`  | `boolean?`                               | Whether the agent needs user attention                                                                                                                                                                                                                                                                                                                                              |
-| `attentionReason`    | `"finished" \| "error" \| "permission"?` | Why attention is needed                                                                                                                                                                                                                                                                                                                                                             |
-| `attentionTimestamp` | `string?` (ISO 8601)                     | When attention was flagged                                                                                                                                                                                                                                                                                                                                                          |
-| `internal`           | `boolean?`                               | Whether this is a system-internal agent                                                                                                                                                                                                                                                                                                                                             |
-| `archivedAt`         | `string?` (ISO 8601)                     | Soft-delete timestamp                                                                                                                                                                                                                                                                                                                                                               |
-
-### Nested: SerializableConfig
-
-| Field              | Type                       | Description                  |
-| ------------------ | -------------------------- | ---------------------------- |
-| `title`            | `string?`                  | Configured title             |
-| `modeId`           | `string?`                  | Configured mode              |
-| `model`            | `string?`                  | Configured model             |
-| `thinkingOptionId` | `string?`                  | Thinking/reasoning level     |
-| `featureValues`    | `Record<string, unknown>?` | Feature preference overrides |
-| `extra`            | `Record<string, any>?`     | Provider-specific config     |
-| `systemPrompt`     | `string?`                  | Custom system prompt         |
-| `mcpServers`       | `Record<string, any>?`     | MCP server configurations    |
-
-### Nested: RuntimeInfo
-
-| Field              | Type                       | Description                    |
-| ------------------ | -------------------------- | ------------------------------ |
-| `provider`         | `string`                   | Active provider                |
-| `sessionId`        | `string?`                  | Active session ID              |
-| `model`            | `string?`                  | Active model                   |
-| `thinkingOptionId` | `string?`                  | Active thinking option         |
-| `modeId`           | `string?`                  | Active mode                    |
-| `extra`            | `Record<string, unknown>?` | Provider-specific runtime data |
-
-### Nested: PersistenceHandle
-
-| Field          | Type                   | Description                                                           |
-| -------------- | ---------------------- | --------------------------------------------------------------------- |
-| `provider`     | `string`               | Provider that owns the session                                        |
-| `sessionId`    | `string`               | Session ID for resumption                                             |
-| `nativeHandle` | `any?`                 | Provider-specific handle (Codex thread ID, Claude resume token, etc.) |
-| `metadata`     | `Record<string, any>?` | Extra metadata                                                        |
-
-### Nested: AgentFeature (discriminated union on `type`)
-
-**Toggle:**
-
-| Field         | Type       |
-| ------------- | ---------- |
-| `type`        | `"toggle"` |
-| `id`          | `string`   |
-| `label`       | `string`   |
-| `description` | `string?`  |
-| `tooltip`     | `string?`  |
-| `icon`        | `string?`  |
-| `value`       | `boolean`  |
-
-**Select:**
-
-| Field         | Type                  |
-| ------------- | --------------------- |
-| `type`        | `"select"`            |
-| `id`          | `string`              |
-| `label`       | `string`              |
-| `description` | `string?`             |
-| `tooltip`     | `string?`             |
-| `icon`        | `string?`             |
-| `value`       | `string \| null`      |
-| `options`     | `AgentSelectOption[]` |
-
----
-
-## Runtime-only Terminal Sessions
-
-Terminals are live daemon state, not persisted JSON records. A terminal carries a `workspaceId` while it is running; workspace-scoped terminal lists include only terminals with the matching `workspaceId`. Legacy live terminals without an owner remain visible to unscoped terminal reads but contribute to no workspace status.
-
-Terminal activity contributes to the workspace status bucket **per `workspaceId`**: a working terminal drives `running` onto the workspace it carries only. Same-`cwd` siblings are untouched; terminal visibility is likewise `workspaceId`-scoped.
-
----
+- **Store surface:** Each store method maps to one SQL statement or transaction. Callers never coordinate read-merge-write locks, queues, or uniqueness races outside the store.
+- **Opaque IDs and lexical roots:** Normalize project roots with `path.resolve`, never `realpath`. New `projectId` (`prj_<16 hex>`) and `workspaceId` (`wks_<hex>`) values are opaque; never parse or rekey them. Legacy path- or remote-shaped IDs remain readable without merging.
+- **`projectKey`:** Persisted cross-host equivalence metadata. Consumers never derive it from live Git.
+- **`cwd` vs `worktreeRoot`:** Intentionally differ for subprojects inside a worktree. Archive runs lifecycle teardown from `cwd` and removes `worktreeRoot` only after its last active reference disappears.
+- **Memory caching:** Only unarchived agents and active workspaces stay cached in memory (long-lived hosts carry roughly 100 archived rows per active row). Queries that include archived records must use SQLite indexes; never load the whole table.
 
 ## Daemon database
 
-`$PASEO_HOME/paseo.db` is one SQLite file that the daemon opens at startup with `node:sqlite`
-(`packages/server/src/server/database/`). Agent timelines, agent message queues, and MCP Server tokens live here. Each store is a
-`SchemaModule`: its own table-name prefix and an append-only list of migrations.
+`$PASEO_HOME/paseo.db` uses `node:sqlite` (requires Node 22.16 or newer) and stores agents, workspaces, timelines, message queues, receipts, subscriptions, access control, and MCP tokens.
 
-- **Migrations.** Startup runs every module's pending migrations in one transaction, so a failed
-  migration leaves the file as it was. `schema_versions` records each module's version and
-  `min_reader_version`. Mark a migration `breaking` when an older daemon cannot read the result,
-  for example a dropped or renamed column. An older daemon then refuses to start with
-  `DatabaseSchemaTooNewError`. Additive migrations leave older daemons working, and they ignore
-  modules they do not know. This matters because the app and the daemon update separately, and a
-  user can run an older daemon on the same `$PASEO_HOME`.
-- **Failure.** A file that SQLite cannot open stops the daemon with `DatabaseOpenError`, which
-  names the path. The daemon does not delete or recreate the file.
-- **Access.** The file holds every prompt and reply, so the daemon sets it and its `-wal` and `-shm`
-  files to mode `0600` on every open. SQLite gives the WAL files it creates the mode of the database
-  file.
-- **Durability.** The database uses WAL with `synchronous = NORMAL`. A power loss can drop the
-  last commits but does not corrupt the file.
-- **Checkpoints.** A checkpoint syncs the file to disk and takes up to 100 ms. SQLite's
-  auto-checkpoint runs it on the committing thread, which stalled the event loop during streaming.
-  The daemon turns it off and checkpoints from a worker thread with its own connection. If the
-  worker exits, the daemon turns auto-checkpoint back on.
-- **Transactions.** `write` and `read` callbacks are synchronous, so a transaction never spans an
-  `await` and transactions never interleave.
-- **Node.** `node:sqlite` needs Node 22.16 or later. Node 22 prints an experimental warning once,
-  when the daemon opens the database.
-
-### Agent timelines
-
-`AgentTimeline` owns each agent's history, and its SQLite backend stores the projected rows, the
-source ranges, retirements, the open rewind, and provider children in `timeline_*` tables. The text
-of a streamed assistant or reasoning message is stored as one chunk per source event, beside its
-row, so a chunk never rewrites the message. An earlier file store rewrote the whole transcript on
-every update. See [owned history](timeline-sync.md#owned-history).
+- **Migrations and downgrades:** Pending migrations run in one startup transaction. Mark destructive changes `breaking` so `schema_versions.min_reader_version` stops older daemons with `DatabaseSchemaTooNewError`. Additive migrations keep older daemons working.
+- **Open failures:** `DatabaseOpenError` stops the daemon. Never delete or recreate `paseo.db`.
+- **Permissions and durability:** Enforce mode `0600` on `paseo.db`, `-wal`, and `-shm` on every open. Use WAL with `synchronous = NORMAL`.
+- **Checkpointing:** SQLite auto-checkpoint stalled the event loop for up to 100 ms during streaming. Keep auto-checkpoint disabled in favor of the worker thread (re-enable only if the worker exits).
+- **Synchronous callbacks:** `read` and `write` callbacks must stay synchronous so transactions never span an `await` or interleave.
+- **JSON-string columns:** Store text and structured payloads as JSON strings so NUL bytes and lone surrogates round-trip through `node:sqlite`.
+- **Legacy migration and copy scripts:** Older daemons cannot read records moved into `paseo.db`. Restoring `agents.migrated/` or `workspaces*.json.migrated` is the only rollback. Tools copying `$PASEO_HOME` metadata must use `scripts/copy-stored-agents.mjs` and `scripts/copy-stored-workspaces.mjs`.
+- **Access control downgrade:** Downgrading to `v0.22.4` keeps host passwords enforced, but drops access control and invite-only relay enforcement until re-upgrade (data stays intact on disk).
+- **Receipts retention:** Finished receipts expire after 14 days. In-flight creations and `pending` messages are never deleted because their outcome is unknown.
 
 ### Agent message queues
 
-`AgentMessageQueueStore` stores undelivered per-recipient messages in `agent_message_queue_items`
-and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
-structured payloads are stored as JSON strings so NUL bytes and lone surrogates round-trip through
-`node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+Undelivered per-recipient messages persist in `paseo.db` as JSON strings so NUL bytes and lone surrogates survive restarts. See [agent-lifecycle.md](agent-lifecycle.md).
 
 ### Agent subscriptions
 
-`agent_subscriptions` stores durable subscriber-to-target notification edges (`subscriber_agent_id`,
-`target_agent_id`, `target_server_id`, `bound_to_parent`, `last_notified_turn_id`). Each edge is
-unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy
-`$PASEO_HOME/finish-subscriptions.json` files are migrated once on startup and renamed to
-`.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+Durable subscriber-to-target edges in `paseo.db` are unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy `finish-subscriptions.json` migrates once and renames to `.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
 
-### MCP Server tokens
+## Daemon config and compound commits
 
-The `mcp_server` module stores Bearer tokens for outside MCP clients in `mcp_server_credentials`:
-the label, the SHA-256 hash of the secret, the permissions as a JSON array, and the created,
-last-used, and expiry times. The plaintext token is never stored. Version 2 adds `auth_kind`
-(`token` for owner-created tokens, `oauth` for apps that signed in) and `redirect_host`, plus
-`mcp_server_oauth_keys`, whose single row holds the key that signs OAuth client IDs. Both changes
-are additive, so an older daemon still reads the file. See
-[mcp-server.md](mcp-server.md#tokens) and [signing key](mcp-server.md#signing-key).
+- **`config.json` strict parsing:** `PersistedConfigSchema` parses strictly, so older daemons drop unknown fields on write. Gate new config UI on `server_info.features.*`.
+- **Profile list semantics:** `terminalProfiles` and `agentProfiles` replace wholesale (never merge). For `terminalProfiles`, absent means defaults while `[]` means none; for `agentProfiles`, both mean none.
+- **`paseoTools` scope:** Controls catalog visibility only. It is not a security boundary for agents with shell access.
+- **Skill selection:** `agents.skills.selection` does not persist installed state; installed state is derived from disk.
+- **Workspace label compound commit:** `workspace-labels.transaction.json` flipping to committed is the durable commit point. Recovery rolls back prepared-only transactions and never reapplies stale after-images over later mutations. If state is uncertain live, writes freeze with `workspace_label_storage_uncertain` until restart.
 
+<<<<<<< HEAD
 ---
 
 ## 2. Daemon Configuration
@@ -662,85 +458,27 @@ Right-sidebar client state splits on whether it is determined by the directory o
 
 - **Directory-backed** (shared by same-`cwd` workspaces): keyed by `(serverId, cwd)`. Git status/diff, GitHub PR status, PR timeline, file preview content. These are TanStack Query caches, not persisted stores.
 - **Workspace-owned** (independent per workspace): keyed by `workspaceId`, with `cwd` used only as a fallback when no `workspaceId` is present. Review draft comments (`@paseo:review-draft-store`), diff-mode overrides (in-memory), workspace composer attachments, and file-explorer nav/expand state. The `workspaceId` part of these keys is **opaque** — never parse it back into a path.
+=======
+## Client stores
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 ### Replica row store
 
-The durable client replica uses IndexedDB on browser/Electron and expo-sqlite on native. Rows use the
-compound key `(serverId, kind, id)`; kinds are `agent`, `workspace`, `project`, `timeline`, and
-`checkpoint`. Directory entities have individual rows, timelines use the agent id, and the checkpoint
-uses the singleton id.
+IndexedDB (web/Electron) and `expo-sqlite` (native) store typed `(serverId, kind, id)` rows. The store is unencrypted at rest.
 
-The store is a typed persistence boundary. It returns values to directory and timeline owners and
-accepts their explicit commits; it never reads or writes UI state. Reads are scoped to the requested
-host, kinds, and ids. Opening a cached workspace uses exact workspace and project keys rather than a
-directory scan. One invalid row is deleted and returned as a miss without affecting other rows.
-An invalid directory row and its affected checkpoint cursor are repaired in one transaction, so a
-later launch cannot accept a checkpoint for a partial baseline. Directory changes and their
-checkpoint are also applied in one transaction. A stored checkpoint carries a version. When a writer
-bug could have stored a checkpoint without its directory, bump the version: older checkpoints are
-rejected on read, cached rows still paint, and each host re-syncs its directory once. Reads wait for
-accepted changes to reach storage,
-then retry only when a requested row changes during the read. Unrelated agent streams do not
-invalidate the read. Directory baseline replacements and host removal or renaming still invalidate
-the affected reads.
-
-On web and Electron, tabs share IndexedDB but hold independent directory snapshots in memory. A
-tab can commit directory deltas only while the persisted checkpoint revision matches the one it
-read or wrote. If a different tab evicts or rewrites that baseline, the next full directory refresh
-can replace it. Timeline writes do not depend on the directory checkpoint.
-
-The cache is capped at 32 MiB and evicts whole hosts in least-recently-written order. After an
-eviction, only a baseline replacement stores that host's directory again. Mutations queued around
-the eviction are dropped when they are written, so a checkpoint never outlives its rows. Budget
-bookkeeping may scan opaque row sizes during a deferred write, never during host registry startup or
-before a requested cache row can paint. The cache holds only each row's key and UTF-8 payload size,
-never the payload: a timeline row can be megabytes, and the renderer would hold a second copy of
-every cached transcript until restart. Each store reports sizes without loading payloads. SQLite
-measures the stored text, and IndexedDB records the size on the row and reads an index over it.
-Opening an IndexedDB database written before that index existed drops its rows, because they would
-be readable but never counted against the budget. The row store is not encrypted. A cached timeline can contain
-source code, prompts, and tool output; encrypted-at-rest storage is a separate security decision.
+- **Cap and eviction:** 32 MiB budget with whole-host LRU eviction. Track `(key, utf8ByteSize)` only in memory, never payloads.
+- **IndexedDB size index:** Opening an IndexedDB written before the size index existed drops its rows so uncounted rows cannot bypass the budget.
+- **Cross-tab safety:** Tabs commit directory deltas only when the persisted checkpoint revision matches the revision they read or wrote.
+- **Schema stability:** Add new row kinds without bumping the schema version; a bump drops every cached row. Older builds skip unknown kinds and delete them on the next baseline replacement, so new kinds must be optional on read.
+- **Atomicity:** Directory changes and their checkpoint commit together. Invalid directory rows repair together with their checkpoint so a launch cannot accept a partial baseline.
+- **Accounts row:** Holds host account metadata for prompt authors across disconnects; permissions, devices, and invites are never saved.
 
 ### Saved hosts
 
-**AsyncStorage key:** `@paseo:daemon-registry`, an array of host profiles.
+`@paseo:daemon-registry` is shared across all builds on a device (including downgrades) and holds passwords. Never remove this key. Read entries individually, skip unreadable ones, and write them back on every save.
 
-Every app build on a device shares this key, including an older build after a downgrade and a newer
-one that saves a connection kind this build doesn't know. The key holds every saved host and its
-password, so never remove it. Read each host and connection on its own, skip the ones this build
-can't read, and write them back on every save. A value that isn't a JSON array is copied to
-`@paseo:daemon-registry:unreadable` before the next save overwrites it.
+## Git process limits
 
-### Draft Store
+Every daemon Git command shares global rate (default 64 starts/s) and concurrency (default 8) limits across three priority lanes: `high` (worktree create/archive), `normal` (caller-waited operations such as diffs), and `background` (reconciliation, watcher/poll refreshes, fetches).
 
-**AsyncStorage key:** `paseo-drafts` (version 2)
-
-```typescript
-{
-  drafts: Record<draftKey, {
-    input: { text: string, images: AttachmentMetadata[] },
-    lifecycle: "active" | "abandoned" | "sent",
-    updatedAt: number,     // epoch ms
-    version: number        // optimistic concurrency
-  }>,
-  createModalDraft: DraftRecord | null
-}
-```
-
-### Attachment Store (Web)
-
-**IndexedDB database:** `paseo-attachment-bytes`, object store: `attachments`
-
-Stores binary attachment blobs keyed by attachment ID.
-
-### AttachmentMetadata
-
-| Field         | Type      | Description                    |
-| ------------- | --------- | ------------------------------ |
-| `id`          | `string`  | Unique attachment ID           |
-| `mimeType`    | `string`  | MIME type                      |
-| `storageType` | `string`  | Storage backend identifier     |
-| `storageKey`  | `string`  | Key within the storage backend |
-| `createdAt`   | `number`  | Epoch ms                       |
-| `fileName`    | `string?` | Original filename              |
-| `byteSize`    | `number?` | Size in bytes                  |
+Daemon-initiated fan-out must run in `background`. One rescan over ~90 worktrees queues over 1,000 commands and starved cold diffs when run in `normal`.

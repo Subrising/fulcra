@@ -1,36 +1,37 @@
 # Development
 
-## Prerequisites
+## Dev ports and `PASEO_HOME`
 
-- Node.js (see `.tool-versions` for exact version)
-- npm workspaces (comes with Node)
+| Surface                                    | Default endpoint        | State directory     |
+| ------------------------------------------ | ----------------------- | ------------------- |
+| Packaged app / production daemon           | `127.0.0.1:6767`        | `~/.paseo`          |
+| Checkout dev daemon (`npm run dev:server`) | `127.0.0.1:6768`        | `.dev/paseo-home`   |
+| Windows dev (`npm run dev:win`)            | `localhost:6768`        | derived / temp home |
+| Expo web (`npm run dev:app`)               | `http://localhost:8081` | uses dev daemon     |
+| Desktop dev Expo (`npm run dev:desktop`)   | first free `8082-8089`  | scoped to dev root  |
 
-## Running the dev server
+In Paseo-managed worktrees, use the injected service environment rather than hardcoded root ports.
 
-```bash
-npm run dev:server
-npm run dev:app
-npm run dev:desktop
-```
+- Blank or whitespace-only `PASEO_HOME` counts as unset.
+- `PASEO_DEV_SEED_HOME` and worktree seeding disable `agents.resumeOnStartup`, but copied agents still reference original provider sessions and working directories. Prompting one reaches that real session.
+- `EXPO_PUBLIC_*` variables are inlined by Metro at bundle time. Change them in the shell starting Metro and re-bundle with `npx expo start -c`.
 
-Root checkout dev is intentionally split across terminals:
+## Desktop dev caveats
 
-- `npm run dev:server` runs the daemon on `127.0.0.1:6768`.
-- `npm run dev:app` runs Expo on `http://localhost:8081` and connects to the dev daemon.
-- `npm run dev:desktop` runs its own Electron-flavored Expo server on the first free port from `8082` through `8089`. It never claims port `8081`.
+- `PASEO_PORT` alone does not redirect Electron (desktop main defaults to `http://localhost:8081`). Set `EXPO_DEV_URL` explicitly when targeting a non-default Expo port.
+- The desktop workspace script must `exec` the dev runner directly so `SIGHUP` reaches it without leaving an orphan holding the single-instance lock.
+- Leave `webContents.setBackgroundThrottling(false)` off. The macOS compositor watchdog (`packages/desktop/src/window/compositor-watchdog/index.ts`) restarts the GPU process on stalls without pinning ProMotion displays at 120 Hz.
+- On Wayland/ChromeOS, `showWindowWhenReady` (`packages/desktop/src/window/show-when-ready.ts`) works around `ready-to-show` never firing on hidden windows.
 
-Desktop dev launches its desktop-managed daemon with `PASEO_NODE_ENV=development`,
-so development-only providers such as Mock Load Test are available. Packaged
-desktop launches always force the daemon to production mode.
+## Worktree scripts and `paseo.json`
 
-The web and desktop dev launchers pass the current Git branch to Metro as
-`EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL`. The expanded desktop sidebar shows it in
-the titlebar row. Production builds leave the variable unset and show no label.
+Lifecycle commands (`worktree.setup`, `worktree.teardown`) run in `bash` on macOS/Linux and PowerShell `-NoProfile` on Windows. Use `node ./scripts/<name>.mjs` instead of POSIX syntax or `.sh` scripts.
 
-`npm run dev` is only a shorthand for `npm run dev:server`. Keep `127.0.0.1:6767` for the packaged app and production-style `~/.paseo` state.
+`portScript` executes directly without a shell, so point it at a binary or shebang script rather than an inline command or pipeline.
 
-## Experimental GPUI client
+## Built packages and Metro
 
+<<<<<<< HEAD
 The opt-in [GPUI target](../packages/app/gpui/README.md) runs the existing React
 Native app on macOS and Linux. Its contributor guide covers setup, the renderer comparison,
 unsupported features, native checks, and experiments to pick up. It connects to
@@ -539,91 +540,52 @@ Package imports resolve through package exports to compiled `dist/` output, not 
 `npm run dev:server` builds the server-side workspace packages once, then keeps `@getpaseo/protocol` and `@getpaseo/client` fresh with TypeScript watch builds while the daemon runs. If you change protocol schemas or client code outside that watch workflow, rebuild the producer before trusting runtime behavior.
 
 Use the named root build targets instead of remembering workspace dependency chains:
+=======
+Workspace imports resolve to compiled `dist/` output. Rebuild the producer before diagnosing cross-package type errors:
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 ```bash
 npm run build:client       # protocol -> client
-npm run build:server-deps  # highlight -> relay -> protocol -> client
+npm run build:server-deps  # highlight -> relay -> protocol -> client -> plugin
 npm run build:server       # server-deps -> server -> cli
-npm run build:app-deps     # highlight -> protocol -> client -> expo-two-way-audio
+npm run build:app-deps     # client, highlight, expo-two-way-audio, plugin
 ```
 
-Use `npm run build:server` whenever you have changed any daemon/server-facing package and need clean cross-package types or runtime behavior.
+`packages/app/metro.config.cjs` disables Watchman intentionally; distro Watchman differences break production exports.
 
-The app Metro config disables Watchman and uses Metro's node crawler for exports. Keep that invariant unless you have verified production app exports on machines with and without Watchman installed; distro Watchman builds can differ in capabilities and change Metro's crawl behavior.
+## Dependency patches and overrides
 
-For tighter loops, you can rebuild a single workspace:
-
-- Changed `packages/protocol/src/*` or `packages/client/src/*`: `npm run build:client`.
-- Changed `packages/server/src/*`, `packages/cli/src/*`, `packages/relay/src/*`, or `packages/highlight/src/*`: `npm run build:server`.
-- Changed app build dependencies: `npm run build:app-deps`.
-
-## Dependency patches
-
-`patches/*.patch` are applied by `scripts/postinstall-patches.mjs` on every install. A patch only
-runs when its package is actually present, so add the package to that script's `patchedPackages`
-list when you introduce a new patch — otherwise the file sits in `patches/` and never applies.
-patch-package cannot apply a patch that changed after an earlier version was applied, so the
-script removes that package and fails the install; the next `npm install` reinstalls it clean
-with the current patch. Regenerate a patch with `npx patch-package <package>` after editing `node_modules/<package>`, and
-patch every build the consumers use: Metro resolves the `react-native` field of a package
-(`src/*.ts` for `react-native-svg`), while Node and Vitest resolve `main`/`module`
-(`lib/commonjs`, `lib/module`). Patching only `lib/` leaves the app bundle unfixed.
-
-## Dependency overrides and workspace tooling
-
-Root `package.json` `overrides` pin one Expo SDK across the tree (`expo`, `expo-router`,
-`react-native`, …). npm does not apply those overrides to packages it places under a
-workspace's own `node_modules`. When `expo-module-scripts` was declared in
-`packages/expo-two-way-audio`, npm nested it there and its `jest-expo` peer `expo@*` resolved to
-a second, newer Expo SDK and React Native: 200+ duplicate packages nothing imported (#7730).
-Declare tooling that peer-depends on `expo` or `react-native` in the root `devDependencies`,
-where the overrides apply; workspace scripts still find the binary through the root
-`node_modules/.bin`.
+- `patches/*.patch` runs only when the package is listed in `scripts/postinstall-patches.mjs` (`patchedPackages`). Patch both `src/` (Metro) and `lib/` (Node/Vitest) so app bundles and tests agree.
+- Declare tooling that peer-depends on `expo` or `react-native` in root `devDependencies`. npm ignores root `overrides` inside workspace-local `node_modules` (#7730).
 
 ## Dependency signature audit
 
-The [pre-release dependency checks](release.md#pre-release-dependency-checks) include
-`npm audit signatures`. The command verifies registry signatures and, for packages published
-with provenance, fetches
-`/-/npm/v1/attestations/<name>@<version>` from the registry. Cloudflare caches that document
-for a year. An edge that cached it in the seconds before the registry attached the publish
-attestation keeps serving a document with only the provenance bundle, and npm fails with:
+`npm audit signatures` fetches `/-/npm/v1/attestations/<name>@<version>`, which Cloudflare caches for a year. An edge that cached the response before npm attached the publish attestation fails with `EMISSINGSIGNATUREKEY` even though the registry signature is valid.
 
-```
-npm error code EMISSINGSIGNATUREKEY
-npm error <name>@<version> has attestations but no corresponding public key(s) can be found
-```
+Confirm by comparing `content-length`, `cf-ray` colo, and attestation count across regions. Fix by replacing the version or pinning a clean one in root `overrides`, then inspect `resolved` lines in `package-lock.json` after `npm install --package-lock-only`.
 
-The same package's registry signature verified a moment earlier with the same keys, so the
-key list is intact. The failure names one package and depends on which Cloudflare edge serves
-the cached attestation.
+Use range-qualified overrides (`{ "semver@^5": "5.7.2" }`) inside a parent override so grandchildren on another major are not downgraded.
 
-To confirm, fetch the URL from several regions and compare `content-length`, the `cf-ray` colo
-suffix, and the number of `attestations` entries (#7730 has the probe). To fix, remove or
-replace that version in the lockfile. If the dependent’s range cannot be changed, pin a clean
-version in root `overrides`. Report the URL to npm so they purge it.
+## iOS simulator preview service
 
-A lockfile regeneration is itself how new bad versions enter: the pkijs fix re-resolved the
-electron-builder tree and pulled in `semver` 5.7.3 and 6.3.2, published two days earlier, and
-5.7.3 then failed the same way. After editing `overrides`, run `npm install --package-lock-only`
-and check that the changed `resolved` lines in `package-lock.json` are only the ones you meant.
+- Open `${PASEO_URL}/.sim`, not `serve-sim`'s raw port (`:3100`, view-only).
+- Simulator.app is hidden every 250 ms by design.
+- If `xcrun simctl` reports `unable to find utility "simctl"`, run `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`.
 
-A per-parent override such as `"tiny-async-pool": { "semver": "5.7.2" }` applies to that
-parent's whole subtree, so it can also downgrade a grandchild that needs a different major. Key
-the child by range (`{ "semver@^5": "5.7.2" }`) so only matching edges are replaced.
+## Playwright MCP and web deploys
 
-## ACP provider catalog versions
+- Do not use browser back/forward in Playwright MCP; click UI elements or call `browser_navigate` with the full URL.
+- Do not add casual service-worker caching to the web app. Paseo is a live control surface, and stale cached code strands users.
 
-The in-app ACP provider catalog pins package-runner entries (`npx`, `npm exec`,
-and `uvx`) to exact package versions. Run the drift checker regularly — and
-before releases — so catalog installs do not sit on stale agent versions:
+## Quick pointers
 
 ```bash
-npm run acp:version-drift        # report stale/non-exact package pins
-npm run acp:version-drift:check  # same, exits non-zero on drift
-npm run acp:version-drift:update # rewrite catalog pins to latest exact versions
+npm run cli -- ls -a -g   # runs packages/cli/src/index.js against .dev/paseo-home
+npm run typecheck         # always run after changes
+sqlite3 -readonly "$PASEO_HOME/paseo.db" "SELECT record_json FROM agents WHERE id = '{agent-id}'"
 ```
 
+<<<<<<< HEAD
 The checker updates only package-runner catalog entries. Providers that use a
 preinstalled binary such as `opencode acp`, `cursor-agent acp`, or `goose acp`
 are reported as skipped because their versions are owned by the user's local
@@ -746,3 +708,6 @@ Always run typecheck after changes:
 ```bash
 npm run typecheck
 ```
+=======
+The globally installed `paseo` binary on macOS symlinks into the packaged desktop app, not this checkout. Session transcripts live at `~/.claude/projects/{cwd-with-dashes}/{session-id}.jsonl` and `~/.codex/sessions/{YYYY}/{MM}/{DD}/rollout-{timestamp}-{session-id}.jsonl`.
+>>>>>>> refs/remotes/upstream/tags/v0.23.2

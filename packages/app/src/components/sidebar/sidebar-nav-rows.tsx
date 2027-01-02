@@ -1,4 +1,5 @@
 import { router } from "expo-router";
+<<<<<<< HEAD
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from "react-native";
 import { isWeb } from "@/constants/platform";
@@ -29,6 +30,15 @@ import {
   SIDEBAR_SECTION_RULE,
 } from "./sidebar-metrics";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+=======
+import { useCallback, useMemo, useRef } from "react";
+import { View, type StyleProp, type ViewStyle } from "react-native";
+import { useGetCurrentRouteLocation } from "@/navigation/route-location";
+import { PluginSidebarItem } from "@/plugins/sidebar-items";
+import { canCreateWorktreeForProjectKind } from "@/projects/host-projects";
+import { selectHostFeature } from "@/runtime/host-features";
+import { shownSidebarItems, useSidebarArrangement } from "@/sidebar-nav";
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 import { useSessionStore } from "@/stores/session-store";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -220,18 +230,17 @@ export function resolveOpenNewWorkspaceRoute(
  * with no project when the active workspace has none.
  */
 export function useOpenNewWorkspace(onBeforeNavigate?: () => void): () => void {
-  const activeWorkspaceSelection = useActiveWorkspaceSelection();
-  const activeWorkspaceServerId = activeWorkspaceSelection?.serverId ?? null;
-  const activeWorkspaceId = activeWorkspaceSelection?.workspaceId ?? null;
+  const getRouteLocation = useGetCurrentRouteLocation();
 
   return useCallback(() => {
     onBeforeNavigate?.();
+    const activeWorkspaceSelection = getRouteLocation().activeWorkspace;
     router.navigate(
       resolveOpenNewWorkspaceRoute(
         useSessionStore.getState(),
-        activeWorkspaceServerId,
-        activeWorkspaceId,
+        activeWorkspaceSelection?.serverId ?? null,
+        activeWorkspaceSelection?.workspaceId ?? null,
       ),
     );
-  }, [activeWorkspaceId, activeWorkspaceServerId, onBeforeNavigate]);
+  }, [getRouteLocation, onBeforeNavigate]);
 }

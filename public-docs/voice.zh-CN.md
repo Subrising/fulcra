@@ -24,6 +24,7 @@ Paseo 内置语音支持，既可以在 Composer 中口述输入提示词，也�
 本地语音默认使用 `parakeet-tdt-0.6b-v2-int8` 作为语音转文字模型，使用 `kokoro-en-v0_19`（`speakerId: 0`）作为文字转语音模型。
 
 已启用功能所缺失的模型会在 daemon 启动时自动下载到 `$PASEO_HOME/models/local-speech`，并且只会下载缺失的文件。打开 **设置 → 主机 → 语音** 可查看每个本地模型的大小和语言范围，也可以手动下载或删除模型。
+<<<<<<< HEAD
 
 ### 听写中的名称 {#names-in-dictation}
 
@@ -40,6 +41,8 @@ FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pi
 在编辑或发送前，点按草稿上方带下划线的名称即可恢复原词。主机会跨会话记住被拒绝的这一对词，这需要有修改主机设置的权限。主机将该对词的指纹保存在 `features.dictation.rejectedNamePairs` 中，删除该字段即可重置列表。
 
 **插入并发送** 会立即发送修正后的文本。
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 ### 本地 STT 模型与语言支持 {#local-stt-models-and-language-support}
 
@@ -99,7 +102,11 @@ FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pi
       "stt": {
         "provider": "openai",
         "apiKey": "sk-...",
+<<<<<<< HEAD
         "model": "gpt-4o-mini-transcribe"
+=======
+        "model": "gpt-transcribe"
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
       }
     },
     "voiceMode": {
@@ -108,12 +115,20 @@ FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pi
         "provider": "openai",
         "apiKey": "sk-...",
         "baseUrl": "https://api.openai.com/v1",
+<<<<<<< HEAD
         "model": "gpt-4o-transcribe",
+=======
+        "model": "gpt-transcribe",
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
         "language": "en"
       },
       "tts": {
         "provider": "openai",
+<<<<<<< HEAD
         "apiKey": "sk-...",
+=======
+        "baseUrl": "https://your-server/v1",
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
         "model": "tts-1",
         "voice": "alloy"
       }
@@ -129,7 +144,15 @@ FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pi
 
 除 `provider` 外的字段均可选；省略 `model` 时使用 Provider 的默认模型。OpenAI 的 `model` 和 `voice` 字段接受 OpenAI 兼容服务器的自定义 ID。保存在主机上的 API 密钥在应用中为只写状态。
 
+<<<<<<< HEAD
 已保存的内联 `apiKey` 或 `baseUrl` 优先于环境变量。若未保存内联值，语音转文字会依次读取 `OPENAI_STT_API_KEY` 和 `OPENAI_STT_BASE_URL`，文字转语音会依次读取 `OPENAI_TTS_API_KEY` 和 `OPENAI_TTS_BASE_URL`，两者最终都会退回到 `OPENAI_API_KEY` 和 `OPENAI_BASE_URL`。这些凭据仅用于 Paseo 语音流量。
+=======
+OpenAI 已于 2027 年 1 月 6 日停用托管的文字转语音服务（`api.openai.com` 上的 `/v1/audio/speech`）。当 `features.voiceMode.tts` 使用 `provider: "openai"` 时，Paseo 要求配置自定义的非 OpenAI `baseUrl`（直接写在站点配置中，或通过 `OPENAI_TTS_BASE_URL` / `OPENAI_BASE_URL` 设置）。未配置自定义 `baseUrl` 的旧 `config.json` 仍可正常加载，但 Paseo 会将文字转语音标记为不可用，直到你切换为 `local` 或设置 OpenAI 兼容服务器 URL。
+
+已保存的内联 `apiKey` 或 `baseUrl` 优先于环境变量。当已保存的 `baseUrl` 指向自定义 OpenAI 兼容服务器（除 `api.openai.com` 外的任何主机）时，Paseo 仅使用该站点保存的 `apiKey`（不会回退到 `OPENAI_STT_API_KEY`、`OPENAI_TTS_API_KEY` 或 `OPENAI_API_KEY`），不发送 `OpenAI-Organization` 和 `OpenAI-Project`，并且允许不配置 API 密钥。若未保存内联 `baseUrl`，语音转文字会检查 `OPENAI_STT_BASE_URL`，文字转语音会检查 `OPENAI_TTS_BASE_URL`，两者最终都会回退到 `OPENAI_BASE_URL`；通过环境变量指定的自定义 URL 可以使用环境变量密钥，也可以无密钥运行。对于 `api.openai.com` 的语音转文字，Paseo 会读取 `OPENAI_STT_API_KEY`，最终回退到 `OPENAI_API_KEY`。
+
+在 `api.openai.com` 上，语音转文字默认使用 `gpt-transcribe`，并会在运行时将即将下线的模型 ID（`whisper-1`、`gpt-4o-transcribe`、`gpt-4o-mini-transcribe` 及带日期的快照）升级为 `gpt-transcribe`，不会修改 `config.json`。在自定义 `baseUrl` 服务器上，Paseo 会原样保留所配置的 `model`（省略时默认为 `whisper-1`）。这些凭据仅用于 Paseo 语音流量。
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 旧版 `providers.openai` 配置会自动加载到缺少内联值的 OpenAI 使用位置，并在下次保存时迁移为内联结构。如果没有可接收该密钥的 OpenAI 使用位置，旧密钥会被丢弃并记录警告。
 
@@ -137,7 +160,11 @@ FULCRA_DICTATION_NAMES="NovaForge,SilverLake=sylver layk,PixelNest=pixel nast=pi
 
 - 听写 STT：`/v1/audio/transcriptions`
 - 语音模式 STT：`/v1/audio/transcriptions`
+<<<<<<< HEAD
 - 语音模式 TTS：`/v1/audio/speech`
+=======
+- 语音模式 TTS（需要自定义 OpenAI 兼容 `baseUrl`）：`/v1/audio/speech`
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 ## 转录提示词 {#transcription-prompt}
 

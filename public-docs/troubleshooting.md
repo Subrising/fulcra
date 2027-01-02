@@ -33,7 +33,11 @@ Paseo launches the agent CLIs installed on your machine rather than bundling the
 
 ### Inspect what Paseo sees
 
+<<<<<<< HEAD
 Open **Settings → your host → Providers**, select the provider, and open **Diagnostic report**. Check these rows:
+=======
+Open **Settings → your host → Providers**, select the provider, and choose **Diagnostic report** from its ⋮ menu. Check these rows:
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 - **Resolved path**: where Paseo found the binary, or `not found`.
 - **Daemon PATH**: the `PATH` the daemon searches. Compare it with `echo $PATH` in a fresh terminal.
@@ -72,6 +76,7 @@ To pin a binary path directly instead, set `command` in `~/.paseo/config.json`:
 
 See [Custom providers](/docs/providers/custom) for alternative endpoints, profiles, custom binaries, and ACP agents, and [Providers](/docs/providers) for per-agent install steps.
 
+<<<<<<< HEAD
 ## Why the Paseo environment can differ from your terminal
 
 When an agent, terminal, or workspace script reports `command not found` for a tool that works in your terminal, the cause is usually a `PATH` mismatch.
@@ -82,6 +87,24 @@ When you start the daemon manually from a terminal with `paseo`, there is no log
 
 Fix missing tools in your shell initialization files (`.zshrc`, `.zprofile`, `.bash_profile`, or equivalent), not inside Paseo. Version managers such as `asdf`, `mise`, and `nvm` are the most common source of mismatches, so make sure they initialize in a fresh login shell.
 
+=======
+## Check sign-in separately
+
+A provider can show **Ready** (**available** in `paseo provider ls`) and still return a sign-in error when you send a prompt. Paseo checks whether it can find the Claude Code and Codex executables. For Antigravity, Paseo also checks the version reported by `agy`.
+
+Check sign-in on the daemon host using the same user and provider environment as the daemon. For example, run `claude auth status` for Claude Code. The diagnostic report includes an **Auth** row only when the diagnostic gets a result from that command.
+
+## Why the Paseo environment can differ from your terminal
+
+When an agent, terminal, or workspace script reports `command not found` for a tool that works in your terminal, the cause is usually a `PATH` mismatch.
+
+On macOS and Linux, launching the **desktop app** from the Dock or an application launcher gives it a minimal OS environment without your terminal's `PATH`. At startup, Paseo runs your login shell once (`$SHELL -i -l -c`), captures its environment, and passes it to the daemon and every process the daemon spawns. If a brand-new terminal can run the command, Paseo should find it too. Open a fresh terminal to test.
+
+When you start the daemon manually from a terminal with `paseo`, there is no login-shell capture step. The daemon inherits that terminal's environment directly.
+
+Fix missing tools in your shell initialization files (`.zshrc`, `.zprofile`, `.bash_profile`, or equivalent), not inside Paseo. Version managers such as `asdf`, `mise`, and `nvm` are the most common source of mismatches, so make sure they initialize in a fresh login shell.
+
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 On Windows, Paseo uses the environment it was launched with and does not run a login-shell capture step.
 
 ## Reading the logs

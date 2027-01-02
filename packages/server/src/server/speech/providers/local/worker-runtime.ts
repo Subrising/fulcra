@@ -6,7 +6,6 @@ import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } fr
 import { getLocalSttEngine, getLocalTtsEngine } from "./sherpa/model-catalog.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa/sherpa-offline-recognizer.js";
 import type { SherpaOnnxNodeModule } from "./sherpa/sherpa-onnx-node-loader.js";
-import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa/sherpa-parakeet-realtime-session.js";
 import { SherpaOnnxTTS } from "./sherpa/sherpa-tts.js";
 import { SherpaOnnxParakeetSTT } from "./sherpa/sherpa-parakeet-stt.js";
 import {
@@ -178,9 +177,10 @@ export class LocalSpeechWorkerRuntime {
     if (existing) {
       return existing;
     }
-    const modelDir = this.workerPaths.resolveRelative(
+    const created = this.workerPaths.loadFromModelDir(
       modelsDir,
       getLocalSpeechModelDir(modelsDir, modelId),
+<<<<<<< HEAD
     );
     const engine = getLocalSttEngine(modelId);
     const create = (dir: string) =>
@@ -199,6 +199,21 @@ export class LocalSpeechWorkerRuntime {
     const created = hasExternalWeights(modelDir, engine, this.fileExists)
       ? this.workerPaths.loadInModelDir(modelDir, () => create("."))
       : create(modelDir);
+=======
+      () =>
+        new SherpaOfflineRecognizerEngine(
+          {
+            modelDir: ".",
+            engine: getLocalSttEngine(modelId),
+            numThreads: 2,
+            debug: 0,
+            loadNative: this.loadNative,
+            fileExists: this.fileExists,
+          },
+          this.logger,
+        ),
+    );
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
     this.sttEngines.set(key, created);
     return created;
   }
@@ -209,13 +224,16 @@ export class LocalSpeechWorkerRuntime {
     model: "voice" | "dictation",
   ): SherpaOnnxParakeetSTT {
     const modelId = sttModelId(config, model);
-    const key = sttEngineKey(modelsDir, modelId);
+    const key = `${sttEngineKey(modelsDir, modelId)}:${model}`;
     const existing = this.sttProviders.get(key);
     if (existing) {
       return existing;
     }
     const created = new SherpaOnnxParakeetSTT(
-      { engine: this.getSttEngine(modelsDir, config, model) },
+      {
+        engine: this.getSttEngine(modelsDir, config, model),
+        ...(model === "dictation" ? { silencePeakThreshold: 0 } : {}),
+      },
       this.logger,
     );
     this.sttProviders.set(key, created);
@@ -333,6 +351,7 @@ export class LocalSpeechWorkerRuntime {
 
     const modelsDir = this.workerPaths.enterModelsDir(message.config.modelsDir);
     const model = message.kind === "voiceStt" ? "voice" : "dictation";
+<<<<<<< HEAD
     const engine = this.getSttEngine(modelsDir, message.config, model);
     const session =
       message.kind === "voiceStt"
@@ -343,6 +362,11 @@ export class LocalSpeechWorkerRuntime {
             engine,
             speechSpans: await this.getSpeechSpanDetector(modelsDir, engine.sampleRate),
           });
+=======
+    const session = this.getSttProvider(modelsDir, message.config, model).createSession({
+      logger: this.logger,
+    });
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
     this.trackTranscriptionSession(message.sessionId, session);
     await session.connect();
     this.sessions.set(message.sessionId, session);

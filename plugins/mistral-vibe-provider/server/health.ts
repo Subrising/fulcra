@@ -17,7 +17,12 @@ export const VIBE_INSTALL_URL = "https://docs.mistral.ai/mistral-vibe/introducti
 const MIN_VIBE_VERSION = [3, 2, 5] as const;
 const MIN_VIBE_VERSION_LABEL = MIN_VIBE_VERSION.join(".");
 const VERSION_TIMEOUT_MS = 5_000;
+<<<<<<< HEAD
 const AUTH_PROBE_TIMEOUT_MS = 10_000;
+=======
+// Both sign-in and the subsequent ACP connection start vibe-acp, which can take 12s on a NAS.
+export const VIBE_STARTUP_TIMEOUT_MS = 20_000;
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
 const INSTALL_HINTS =
   "Install with `curl -LsSf https://mistral.ai/vibe/install.sh | bash`, `uv tool install mistral-vibe`, or `brew install mistral-vibe` (add ~/.local/bin to PATH if uv's bin directory is missing).";
@@ -72,10 +77,14 @@ async function readVibeVersion(
 
 type VibeAuthStatus = z.infer<typeof authStatusResultSchema>;
 
+<<<<<<< HEAD
 async function probeVibeAuthStatus(
   launch: ProviderLaunch,
   timeoutMs: number,
 ): Promise<VibeAuthStatus> {
+=======
+async function probeVibeAuthStatus(launch: ProviderLaunch): Promise<VibeAuthStatus> {
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
   const child = spawnProcess(launch.command, launch.args, {
     env: launch.env,
     stdio: "pipe",
@@ -94,7 +103,11 @@ async function probeVibeAuthStatus(
     const reader = createInterface({ input: stdout });
     const timer = setTimeout(() => {
       finish(new Error("Timed out checking Mistral Vibe sign-in status."));
+<<<<<<< HEAD
     }, timeoutMs);
+=======
+    }, VIBE_STARTUP_TIMEOUT_MS);
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
     function finish(error: Error | null, result?: VibeAuthStatus): void {
       if (settled) return;
@@ -166,6 +179,7 @@ export async function inspectVibeInstallation({
   return version ? { status: "installed", version } : { status: "installed" };
 }
 
+<<<<<<< HEAD
 export interface VibeStatusOptions {
   authProbeTimeoutMs?: number;
 }
@@ -174,6 +188,9 @@ export async function checkVibeStatus(
   { launch }: ProviderStatusRequest,
   { authProbeTimeoutMs = AUTH_PROBE_TIMEOUT_MS }: VibeStatusOptions = {},
 ): Promise<ProviderStatus> {
+=======
+export async function checkVibeStatus({ launch }: ProviderStatusRequest): Promise<ProviderStatus> {
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
   if (!launch) {
     return {
       available: false,
@@ -197,7 +214,11 @@ export async function checkVibeStatus(
   }
 
   try {
+<<<<<<< HEAD
     const auth = await probeVibeAuthStatus(launch, authProbeTimeoutMs);
+=======
+    const auth = await probeVibeAuthStatus(launch);
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
     if (auth.configError) {
       return {
         available: false,

@@ -1,6 +1,10 @@
 {
   "name": "@getpaseo/desktop",
+<<<<<<< HEAD
   "version": "0.22.2",
+=======
+  "version": "0.23.2",
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
   "private": true,
   "description": "Fulcra desktop app",
   "homepage": "https://github.com/Subrising/fulcra",
@@ -40,6 +44,7 @@
   },
   "devDependencies": {
     "@electron/asar": "3.4.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "24.6.0",
     "@types/ws": "8.18.1",
     "electron": "44.12.2",

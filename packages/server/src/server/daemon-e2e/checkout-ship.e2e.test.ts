@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 import { beforeEach, afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync, existsSync, realpathSync } from "fs";
 import { tmpdir } from "os";
@@ -5,6 +6,16 @@ import path from "path";
 import { execSync } from "child_process";
 
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+=======
+import { beforeEach, afterEach, describe, expect, test } from "vitest";
+import { writeFileSync, existsSync, realpathSync } from "fs";
+import path from "path";
+import { execSync } from "child_process";
+
+import { createGitFixture } from "../../test-utils/git-fixture.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
+
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 import {
   createPrivateGithubRepo,
   deleteTempGithubRepo,
@@ -15,6 +26,7 @@ import {
   type CreateWorktreeOptions,
   type WorktreeConfig,
 } from "../../utils/worktree.js";
+import { readAllAgentTimelineItems } from "../agent/timeline/testing.js";
 
 interface LegacyCreateWorktreeTestOptions {
   branchName: string;
@@ -48,6 +60,7 @@ function createLegacyWorktreeForTest(
 const CODEX_TEST_MODEL = "gpt-5.4-mini";
 const CODEX_TEST_THINKING_OPTION_ID = "low";
 
+<<<<<<< HEAD
 function tmpCwd(prefix: string): string {
   return realpathSync(mkdtempSync(path.join(tmpdir(), prefix)));
 }
@@ -66,6 +79,25 @@ function initGitRepo(repoDir: string): void {
   execSync("git add README.md", { cwd: repoDir, stdio: "pipe" });
   execSync("git -c commit.gpgsign=false commit -m 'Initial commit'", {
     cwd: repoDir,
+=======
+function hasGitHubCliAuth(): boolean {
+  try {
+    execSync("gh auth status -h github.com", { stdio: "pipe" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const testWithGitHubCliAuth = hasGitHubCliAuth() ? test : test.skip;
+
+function getGhLogin(): string {
+  return execSync("gh api user --jq .login", { stdio: "pipe" }).toString().trim();
+}
+
+function createPrivateRepo(repoName: string): void {
+  execSync(`gh api -X POST user/repos -f name=${repoName} -f private=true`, {
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
     stdio: "pipe",
   });
 }
@@ -88,6 +120,7 @@ describe("daemon checkout ship loop", () => {
   test.skipIf(skipTempGithubRepo())(
     "runs the full checkout ship loop via checkout RPCs",
     async () => {
+<<<<<<< HEAD
       const repoDir = tmpCwd("checkout-ship-");
       let agentId: string | null = null;
 
@@ -96,6 +129,18 @@ describe("daemon checkout ship loop", () => {
 
         const { repoName, repoFullName } = createPrivateGithubRepo("checkout-ship");
         onTestFinished(() => deleteTempGithubRepo(repoFullName));
+=======
+      const fixture = await createGitFixture();
+      const repoDir = fixture.dir;
+      let repoFullName: string | null = null;
+      let agentId: string | null = null;
+
+      try {
+        const owner = getGhLogin();
+        const repoName = createTempGithubRepoName("checkout-ship");
+        repoFullName = `${owner}/${repoName}`;
+        createPrivateRepo(repoName);
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
 
         const token = encodeURIComponent(getGhToken());
         execSync(
@@ -149,15 +194,17 @@ describe("daemon checkout ship loop", () => {
         expect(diffUncommitted.error).toBeNull();
         expect(diffUncommitted.files.length).toBeGreaterThan(0);
 
-        const timelineBeforeCommit = (await ctx.daemon.daemon.agentManager.getTimeline(agent.id))
-          .length;
+        const timelineBeforeCommit = (
+          await readAllAgentTimelineItems(ctx.daemon.daemon.agentManager, agent.id)
+        ).length;
         const commitResult = await ctx.client.checkoutCommit(worktree.worktreePath, {
           addAll: true,
         });
         expect(commitResult.error).toBeNull();
         expect(commitResult.success).toBe(true);
-        const timelineAfterCommit = (await ctx.daemon.daemon.agentManager.getTimeline(agent.id))
-          .length;
+        const timelineAfterCommit = (
+          await readAllAgentTimelineItems(ctx.daemon.daemon.agentManager, agent.id)
+        ).length;
         expect(timelineAfterCommit).toBe(timelineBeforeCommit);
 
         const diffAfterCommit = await ctx.client.getCheckoutDiff(worktree.worktreePath, {
@@ -171,14 +218,17 @@ describe("daemon checkout ship loop", () => {
         });
         expect(baseDiff.files.length).toBeGreaterThan(0);
 
-        const timelineBeforePr = (await ctx.daemon.daemon.agentManager.getTimeline(agent.id))
-          .length;
+        const timelineBeforePr = (
+          await readAllAgentTimelineItems(ctx.daemon.daemon.agentManager, agent.id)
+        ).length;
         const prCreate = await ctx.client.checkoutPrCreate(worktree.worktreePath, {
           baseRef: "main",
         });
         expect(prCreate.error).toBeNull();
         expect(prCreate.url).toContain(repoName);
-        const timelineAfterPr = (await ctx.daemon.daemon.agentManager.getTimeline(agent.id)).length;
+        const timelineAfterPr = (
+          await readAllAgentTimelineItems(ctx.daemon.daemon.agentManager, agent.id)
+        ).length;
         expect(timelineAfterPr).toBe(timelineBeforePr);
 
         const prStatus = await ctx.client.checkoutPrStatus(worktree.worktreePath);
@@ -240,24 +290,22 @@ describe("daemon checkout ship loop", () => {
         if (agentId) {
           await ctx.client.deleteAgent(agentId).catch(() => undefined);
         }
+<<<<<<< HEAD
         rmSync(repoDir, { recursive: true, force: true });
+=======
+        deleteRepoBestEffort(repoFullName);
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
       }
     },
     180000,
   );
 
   test("merge-from-base and push RPCs work with a local origin remote", async () => {
-    const repoDir = tmpCwd("checkout-merge-from-base-");
+    const fixture = await createGitFixture({ withRemote: true });
+    const repoDir = fixture.dir;
     let agentId: string | null = null;
 
     try {
-      initGitRepo(repoDir);
-
-      const remoteDir = path.join(repoDir, "remote.git");
-      execSync(`git init --bare -b main ${remoteDir}`, { stdio: "pipe" });
-      execSync(`git remote add origin ${remoteDir}`, { cwd: repoDir, stdio: "pipe" });
-      execSync("git push -u origin main", { cwd: repoDir, stdio: "pipe" });
-
       const worktree = await createLegacyWorktreeForTest({
         branchName: "merge-from-base",
         cwd: repoDir,
@@ -323,12 +371,11 @@ describe("daemon checkout ship loop", () => {
       if (agentId) {
         await ctx.client.deleteAgent(agentId).catch(() => undefined);
       }
-      rmSync(repoDir, { recursive: true, force: true });
     }
   }, 90000);
 
   test("checkout RPCs return NOT_GIT_REPO for non-git directories", async () => {
-    const cwd = tmpCwd("checkout-ship-non-git-");
+    const cwd = createTempDirSync("checkout-ship-non-git-");
     let agentId: string | null = null;
 
     try {
@@ -358,7 +405,6 @@ describe("daemon checkout ship loop", () => {
       if (agentId) {
         await ctx.client.deleteAgent(agentId).catch(() => undefined);
       }
-      rmSync(cwd, { recursive: true, force: true });
     }
   }, 60000);
 });

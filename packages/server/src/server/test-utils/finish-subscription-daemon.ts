@@ -35,7 +35,10 @@ process.send({
   port: daemon.port,
   paseoHome: daemon.paseoHome,
   cwd: daemon.workDir,
+<<<<<<< HEAD
   // The MCP endpoint takes an owner without a token only over the owner socket.
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
   ownerEndpoint: daemon.ownerEndpoint,
 });
 process.on("message", (message) => {

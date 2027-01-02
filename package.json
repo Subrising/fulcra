@@ -1,6 +1,10 @@
 {
   "name": "paseo",
+<<<<<<< HEAD
   "version": "0.22.2",
+=======
+  "version": "0.23.2",
+>>>>>>> refs/remotes/upstream/tags/v0.23.2
   "private": true,
   "description": "Paseo: voice-controlled development environment for local AI coding agents",
   "keywords": [
