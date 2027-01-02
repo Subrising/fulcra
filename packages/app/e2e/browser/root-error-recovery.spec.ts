@@ -61,7 +61,11 @@ async function openBrokenStartup(page: Page) {
     );
   });
   await page.goto(appUrl);
+<<<<<<< HEAD
   await expect(page.getByText("Fulcra ran into a problem.", { exact: true })).toBeVisible();
+=======
+  await expect(page.getByText("Paseo crashed", { exact: true })).toBeVisible();
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 }
 async function readSavedWorkspaceState(page: Page) {
   return page.evaluate(() => ({
@@ -73,7 +77,11 @@ async function reloadToPicker(page: Page) {
   await page.getByRole("button", { name: "Reload", exact: true }).click();
   await expect(page).toHaveURL(`${appUrl}/new`);
   await expect(page.getByText("Project picker", { exact: true })).toBeVisible();
+<<<<<<< HEAD
   await expect(page.getByText("Fulcra ran into a problem.", { exact: true })).toHaveCount(0);
+=======
+  await expect(page.getByText("Paseo crashed", { exact: true })).toHaveCount(0);
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 }
 async function openHealthyWorkspace(page: Page) {
   await page.getByRole("link", { name: "Open healthy workspace" }).click();
@@ -81,7 +89,11 @@ async function openHealthyWorkspace(page: Page) {
 }
 async function breakCurrentWorkspace(page: Page) {
   await page.getByRole("button", { name: "Break this workspace" }).click();
+<<<<<<< HEAD
   await expect(page.getByText("Fulcra ran into a problem.", { exact: true })).toBeVisible();
+=======
+  await expect(page.getByText("Paseo crashed", { exact: true })).toBeVisible();
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 }
 async function captureRecoveryScreen(page: Page, testInfo: TestInfo, name: string) {
   const path = testInfo.outputPath(`${name}.png`);

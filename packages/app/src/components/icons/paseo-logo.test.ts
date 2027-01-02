@@ -1,8 +1,13 @@
+<<<<<<< HEAD
 import { spawnSync } from "node:child_process";
+=======
+import { readFileSync } from "node:fs";
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 import path from "node:path";
-import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
+import { renderWebProbe } from "./test-web-probe";
 
+<<<<<<< HEAD
 async function renderWebProbe(contents: string) {
   const { outputFiles } = await build({
     stdin: {
@@ -26,6 +31,22 @@ async function renderWebProbe(contents: string) {
     encoding: "utf8",
   });
 }
+=======
+const CANONICAL_SVG = readFileSync(
+  path.resolve(import.meta.dirname, "../../../../../assets/brand/marks/paseo-white.svg"),
+  "utf8",
+);
+const CANONICAL_PATH = CANONICAL_SVG.match(/d="([^"]+)"/)?.[1] ?? "";
+const CANONICAL_LOCKUP_SVG = readFileSync(
+  path.resolve(import.meta.dirname, "../../../../../assets/brand/lockups/paseo-white.svg"),
+  "utf8",
+);
+const CANONICAL_LOCKUP_PATHS = [...CANONICAL_LOCKUP_SVG.matchAll(/<path d="([^"]+)"/g)].map(
+  (match) => match[1],
+);
+const CANONICAL_LOCKUP_MARK_PATH = CANONICAL_LOCKUP_PATHS[0] ?? "";
+const CANONICAL_LOCKUP_WORDMARK_PATH = CANONICAL_LOCKUP_PATHS[1] ?? "";
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 
 describe("PaseoLogo", () => {
   it("renders the Fulcra mark and tracks theme foreground color", async () => {
@@ -45,15 +66,17 @@ describe("PaseoLogo", () => {
 
       const explicit = renderToStaticMarkup(<PaseoLogo size={24} color="#123456" />);
       const light = renderToStaticMarkup(<PaseoLogo size={32} />);
+      const cropped = renderToStaticMarkup(<PaseoLogo size={72} cropped />);
       UnistylesRuntime.setTheme("dark");
       const dark = renderToStaticMarkup(<PaseoLogo size={32} />);
-      console.log(JSON.stringify({ explicit, light, dark }));
+      console.log(JSON.stringify({ explicit, light, cropped, dark }));
     `);
 
     expect(result.status, result.stderr).toBe(0);
     const rendered = JSON.parse(result.stdout) as {
       explicit: string;
       light: string;
+      cropped: string;
       dark: string;
     };
 
@@ -62,6 +85,9 @@ describe("PaseoLogo", () => {
     expect(rendered.explicit).toContain('viewBox="0 0 700 700"');
     expect(rendered.explicit).toContain('fill="#123456"');
     expect(rendered.explicit).toContain("A340 340 0 0 0");
+
+    expect(rendered.cropped).toContain('width="72"');
+    expect(rendered.cropped).toContain('viewBox="86.4 86.4 527.4 527.4"');
 
     expect(rendered.light).toContain('width="32"');
     expect(rendered.light).toContain('fill="#111111"');

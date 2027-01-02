@@ -1,27 +1,37 @@
-# Keyboard shortcuts
+# Keyboard Shortcuts
 
-A shortcut is two registrations. An action in the action registry (`@/actions`) is something the app can run. A binding in the keybinding registry (`@/keyboard`) connects keys to an action. `@/keyboard` imports `@/actions`; `@/actions` knows nothing about keys.
+Actions live in `@/actions`; keybindings live in `@/keyboard` (importing `@/actions`).
 
-Paseo's own actions and default bindings are in [`core-actions/internal/actions.ts`](../packages/app/src/core-actions/internal/actions.ts) and [`bindings.ts`](../packages/app/src/core-actions/internal/bindings.ts). `CoreActionsProvider` registers them at app start, so Settings, badges and Command Center see every core shortcut before any surface mounts. Add a shortcut by adding a binding; add platform support through a key source.
+## Registration Rules
 
-## Actions and handlers
+- Never give a surface-owned core action a declining `run`: any action with `run` counts as available and reserves chord first steps.
+- Never rename shipped binding ids (user overrides key off them, even when default combos change).
+- Never register Backspace (breaks text deletion).
+- Changes to the native keyboard module require a native rebuild, not an OTA JS update.
+- Bindings sharing editing keys (for example Cmd/Ctrl+Z) declare `when: { editable: false }`.
+- Retain the sidebar's filtered workspace model while keyboard navigation is active, even when the panel is hidden, or number shortcuts have no targets.
 
-An action id such as `paseo/workspace.tab.next` is the only key for dispatch, badges (`useShortcutKeys`, `Shortcut`), Command Center rows and Settings rows.
+## iOS Hardware Keys & Pre-Typing Claims
 
-A mounted surface supplies behavior with `useActionHandler(actionId, handler, { enabled, scope })`. Dispatch tries handlers in active action scopes innermost first, then unscoped handlers while no overlay covers the app, with the earliest registration first among equals. When every handler declines, the action's own `run` handles it. The app shell supplies `run` for the core actions no screen owns (`APP_SHELL_ACTION_IDS` in [`app-shell-runs.ts`](../packages/app/src/core-actions/internal/app-shell-runs.ts)). Every other core action has no `run`, so it can run only while a surface handles it. Do not give such an action a declining `run`: an action with a `run` counts as available, and its chords then reserve a first step that another shortcut needs.
+The iOS press stream reaches JS after the focused text control types. Only keys a text control would type are pre-claimed with `UIKeyCommand` (composer Return, top overlay Enter/arrows, active Shift/Option shortcuts). Never claim Cmd or Ctrl combos on iOS.
 
-A handler declines only by returning `{ handled: false }` synchronously. Any other return, including a promise, counts as handled. Express which handler wins with `enabled` and scopes, not with mount order.
+Register composer Return on every iOS device (only physical keys trigger `UIKeyCommand`; ignore idiom and `GCKeyboard`).
 
-Finite variants are separate actions: `workspace.tab.next` and `workspace.tab.previous`, one action per `message-input.*` operation. Only a binding declared with `Digit` supplies data, as `index`. It keeps supplying the pressed digit when an override narrows it to one digit, because Settings saved captured digits literally before it captured number groups.
+## Hardware QA Traps
 
-## Action scopes
+- **iOS Simulator:** reserves Cmd+K (HID 184), Cmd+1–4, Cmd+Shift+A, and Cmd+comma. Keep `Send Keyboard Input to Device` off. Simulator exposes virtual `GCKeyboard` even when off (test absence on a physical iPhone). Use AppleScript key codes for digits (for example `25` for `9`).
+- **Xcode 27.2 Device Hub:** focus the device view with a real `CGEvent` click; send both steps of a chord in one AppleScript `tell` block (chords expire after 1.5 s).
+- **Android debug builds:** Expo dev menu reads unmodified R, P, and I on key-up. Set `keyCommandsEnabled` to `false` in `expo.modules.devmenu.sharedpreferences` before QA.
 
-A surface that should shadow a shortcut while it is active creates a scope with `useActionScope(name, { active })`, and passes it to its handlers as `scope` or wraps its children in `<ActionScope activation>`. The innermost active scope wins. There are no priorities.
+## Android Modals & Terminals
 
-Example: the composer activates `paseo/composer` while it takes input, and the New Workspace screen activates `paseo/new-workspace` while it is focused. Shift+Tab on the New Workspace screen reaches its composer, and never the mode control of a backgrounded agent composer that is still mounted.
+- Android modals have separate windows; observe them via `ExtraWindowEventListener` and deduplicate nested forwarding without retaining recycled `KeyEvent`s.
+- Consume overlay-owned key-downs through key-up so closing a modal on Escape does not close a second layer.
+- Terminal arrows stay claimed while the terminal input (`nativeID`) has focus to stop DPAD focus search while preserving IME composition spans.
 
-Scopes order by activation, so they cannot tell which of two active surfaces the user is in. Say that with `enabled`:
+## Overlay Layers & GPUI
 
+<<<<<<< HEAD
 - Several composers can be active at once, such as the main pane's and an Explorer dock agent tab's. Composer handlers register through `useComposerKeyboardActions` ([`composer/keyboard-scope.tsx`](../packages/app/src/composer/keyboard-scope.tsx)), which enables only the composer whose input had focus last. A blur, such as a click on the timeline, keeps that composer; deactivating or unmounting it releases the keys. Until an active composer's input has had focus, the innermost composer wins.
 - Desktop Settings covers the workspace, which stays mounted beneath it. Composers go inactive while `useSettingsCoversWorkspace()` holds, so Escape reaches Settings' handler and closes Settings. Compact Settings covers nothing, and Escape there still interrupts the agent.
 
@@ -185,3 +195,7 @@ A binding on a key the platform already uses for editing, such as Cmd/Ctrl+Z for
 workspace archive undo, declares `when: { editable: false }`, and its handler is
 `enabled` only while it has work. A disabled or declining handler leaves the key
 unhandled, so the pipeline skips `preventDefault` and the platform's own undo runs.
+=======
+- Capture a global overlay's layer in state for its opening lifetime. React Compiler can discard memo caches, letting an open modal rise above its own children and create competing focus traps.
+- GPUI uses the `every-shortcut` claim policy so native views that read all keys (terminals) leave bound shortcuts unclaimed.
+>>>>>>> refs/remotes/upstream/tags/v0.23.1

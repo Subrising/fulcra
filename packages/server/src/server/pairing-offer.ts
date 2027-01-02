@@ -4,6 +4,7 @@ import { createConnectionOfferV2, encodeOfferToFragmentUrl } from "./connection-
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { mintPairingClaim } from "./pairing/claim-store.js";
 import { renderPairingQr } from "./pairing-qr.js";
+import { resolveRelayRuntimeConfig } from "./relay-settings.js";
 import { getOrCreateServerId } from "./server-id.js";
 
 export { revokePairedDevice } from "./pairing/paired-devices.js";
@@ -35,17 +36,31 @@ export async function generateLocalPairingOffer(args: {
     };
   }
 
+<<<<<<< HEAD
   const relayEndpoint = args.relayEndpoint ?? "relay.paseo.sh:443";
   const relayPublicEndpoint = args.relayPublicEndpoint ?? relayEndpoint;
   const relayUseTls = args.relayUseTls ?? relayEndpoint === "relay.paseo.sh:443";
   const relayPublicUseTls = args.relayPublicUseTls ?? relayUseTls;
+=======
+  const relay = resolveRelayRuntimeConfig({
+    endpoint: args.relayEndpoint,
+    publicEndpoint: args.relayPublicEndpoint,
+    useTls: args.relayUseTls,
+    publicUseTls: args.relayPublicUseTls,
+  });
+  const appBaseUrl = args.appBaseUrl ?? "https://app.paseo.sh";
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
   const serverId = getOrCreateServerId(args.paseoHome, { logger: args.logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(args.paseoHome, args.logger);
   const offer = await createConnectionOfferV2({
     serverId,
     daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
+<<<<<<< HEAD
     relay: { endpoint: relayPublicEndpoint, useTls: relayPublicUseTls },
     pairing: mintPairingClaim(args.paseoHome),
+=======
+    relay: { endpoint: relay.publicEndpoint, useTls: relay.publicUseTls },
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
     ...(args.relayRequireProtectedSecurity !== false
       ? { minimumSecurityMode: "protected" as const }
       : {}),

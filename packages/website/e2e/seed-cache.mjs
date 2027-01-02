@@ -10,12 +10,16 @@ const fixtureTimestamp = Date.now() + 24 * 60 * 60 * 1000;
 const contributors = JSON.parse(
   readFileSync(new URL("./contributors.fixture.json", import.meta.url), "utf8"),
 );
+// Keys and shapes must match the loaders, or the homepage asks the live GitHub API instead.
 const entries = [
   { source: "stars.ts", key: "github-stars:v1", value: "12.3k" },
   { source: "contributors.ts", key: "github-contributors:v1", value: contributors },
   { source: "latest-release.ts", key: "github-android-release:v1", value: "0.15.0" },
   {
+<<<<<<< HEAD
     source: "latest-release.ts",
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
     key: "github-release:v5",
     value: {
       stable: {

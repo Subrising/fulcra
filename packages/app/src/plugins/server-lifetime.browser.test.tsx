@@ -11,7 +11,6 @@ import {
   createPaneFocusContextValue,
   PaneFocusProvider,
   PaneProvider,
-  type PaneContextValue,
 } from "@/panels/pane-context";
 import {
   getHostRuntimeStore,
@@ -36,6 +35,8 @@ import { PluginSurfaceScreenView } from "./surface-screen";
 import { PluginTimelineItemView } from "./timeline/view";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
 import { pluginPanelRegistration } from "./workspace-panels/panel";
+import { testPane } from "@/test/pane";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 beforeEach(() => vi.stubGlobal("React", React));
@@ -59,22 +60,14 @@ const TIMELINE_ITEM = {
 };
 const noop = () => {};
 
-function buildPaneValue(tab: ReturnType<typeof collectAllTabs>[number]): PaneContextValue {
-  return {
+function buildPane(tab: ReturnType<typeof collectAllTabs>[number]) {
+  return testPane({
     workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
-    host: "main",
     tabId: tab.tabId,
     target: tab.target,
     state: tab.state,
     panelRevision: 1,
-    openTab: noop,
-    openPreferredTarget: noop,
-    closeCurrentTab: noop,
-    retargetCurrentTab: noop,
-    setCurrentTabState: noop,
-    openFileInWorkspace: noop,
-    openImportSheet: noop,
-  };
+  });
 }
 
 let root: Root | null = null;
@@ -172,7 +165,7 @@ function queryEl(host: HTMLElement, testID: string): HTMLElement {
 function installProbePlugin(c1: DaemonClient) {
   const channel = createHostServerChannel(getHostRuntimeStore(), SERVER_ID);
   pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
-  const entry = {
+  const entry = catalogFixture({
     id: PLUGIN_ID,
     requirements: { paseo: ">=0.8.0" },
     clientBundle: `(function(require) {
@@ -193,7 +186,7 @@ function installProbePlugin(c1: DaemonClient) {
         return function() {};
       }};
     })`,
-  };
+  });
   pluginRegistry.installCatalog(SERVER_ID, [entry], {
     client: c1,
     channel,
@@ -306,7 +299,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
       : undefined;
     if (!tab) throw new Error("Missing opened panel tab");
 
-    const paneValue = buildPaneValue(tab);
+    const pane = buildPane(tab);
     const sidebarGroups = groupPluginSidebarItems([plugin], "header");
     const sidebarGroup = sidebarGroups[0]!;
     const fallbackRef = createRef<View | null>();
@@ -321,6 +314,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
       act(() => {
         root?.render(
           <CoreRegistriesProvider>
+<<<<<<< HEAD
             <QueryClientProvider client={settingsQueryClient}>
               <ToastProvider>
                 <SafeAreaInsetsContext.Provider value={INSETS}>
@@ -361,6 +355,47 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
                 </SafeAreaInsetsContext.Provider>
               </ToastProvider>
             </QueryClientProvider>
+=======
+            <ToastProvider>
+              <SafeAreaInsetsContext.Provider value={INSETS}>
+                <PluginSurfaceScreenView
+                  serverId={SERVER_ID}
+                  pluginId={PLUGIN_ID}
+                  identity={IDENTITY}
+                  params={SCREEN_PARAMS}
+                  focused
+                  onClose={noop}
+                />
+                <PaneProvider {...pane}>
+                  <PaneFocusProvider
+                    value={createPaneFocusContextValue({
+                      isWorkspaceFocused: true,
+                      isPaneFocused: true,
+                    })}
+                  >
+                    <PanelComponent />
+                  </PaneFocusProvider>
+                </PaneProvider>
+                <PluginSidebarItem
+                  group={sidebarGroup}
+                  section="header"
+                  fallbackAnchorRef={fallbackRef}
+                />
+                <PluginHeaderButtons serverId={SERVER_ID} workspaceId={WORKSPACE_ID} />
+                <PluginTimelineItemView
+                  serverId={SERVER_ID}
+                  agentId="agent-1"
+                  item={TIMELINE_ITEM}
+                />
+                <PluginSettingsContent
+                  serverId={SERVER_ID}
+                  pluginId={PLUGIN_ID}
+                  screenId="prefs"
+                  onSelectScreen={noop}
+                />
+              </SafeAreaInsetsContext.Provider>
+            </ToastProvider>
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
           </CoreRegistriesProvider>,
         );
       });
@@ -451,7 +486,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
+        catalogFixture({
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -485,7 +520,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client: c1, channel, audio: { play: async () => 0 } },
     );
@@ -494,6 +529,7 @@ describe("mounted plugin UI surfaces stay mounted across C1 -> null -> C2", () =
     function PickerHost() {
       const { menuItems, picker } = usePluginAttachmentPicker({
         serverId: SERVER_ID,
+        targetKey: "composer",
         attachments: [],
         onChangeAttachments: noop,
         anchorRef,

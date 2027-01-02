@@ -96,6 +96,7 @@ export function syncPluginCatalog({
     applying = true;
     try {
       if (approvals) {
+<<<<<<< HEAD
         const promptableIds = latestCatalog
           .filter(
             (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
@@ -104,6 +105,12 @@ export function syncPluginCatalog({
           .filter((entry) => !approvals.noteCode?.(serverId, entry.id, entry.clientBundle ?? ""))
           .map((entry) => entry.id);
         approvals.reconcileHostPlugins(serverId, promptableIds);
+=======
+        const runnable = latestCatalog.filter(
+          (entry) => Boolean(entry.clientBundle) && (registry.isCompatible?.(entry) ?? true),
+        );
+        approvals.reconcileHostPlugins(serverId, runnable);
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
       }
       registry.installCatalog(serverId, latestCatalog, { ...installationOptions, replacePluginId });
     } finally {

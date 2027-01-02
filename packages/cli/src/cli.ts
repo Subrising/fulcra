@@ -272,6 +272,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/heartbeat/index.js")).createHeartbeatCommand(),
   },
   {
+    name: "access",
+    args: [],
+    description: "Manage access control, accounts, devices, and invites",
+    load: async () => (await import("./commands/access/index.js")).createAccessCommand(),
+  },
+  {
     name: "permit",
     args: [],
     description: "Manage permission requests",
@@ -288,6 +294,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     args: [],
     description: "Show account usage reports",
     load: async () => (await import("./commands/usage/index.js")).createUsageCommand(),
+  },
+  {
+    name: "auth",
+    args: [],
+    description: "Sign in to plugin authentication sources (separate from daemon pairing)",
+    load: async () => (await import("./commands/auth/index.js")).createAuthCommand(),
   },
   {
     name: "plugin",

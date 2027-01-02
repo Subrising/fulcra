@@ -440,6 +440,7 @@ paseo ~/dev/my-app
 :::entry[`paseo daemon <start|run|stop|status|restart|reload|pair|config|set-password>` — Manage the daemon {#paseo-daemon}]
 Controls local and remote Paseo daemons. Root aliases exist for `paseo start`, `paseo status`, `paseo restart`, `paseo reload`, and `paseo pair` (root `paseo run` and `paseo stop` remain agent commands).
 
+<<<<<<< HEAD
 | Subcommand                              | Scope             | Flags and behavior                                                                                                                                                                                                                                                               |
 | --------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `paseo daemon start`                    | Local (`--home`)  | Start a managed background daemon from `config.json`. Ignores inherited daemon-setting env overrides (`PORT`, `PASEO_LISTEN`, relay, voice, web UI). `--timeout <seconds>` sets the readiness deadline (default `600`).                                                          |
@@ -451,6 +452,19 @@ Controls local and remote Paseo daemons. Root aliases exist for `paseo start`, `
 | `paseo daemon pair`                     | Local or `--host` | Print the pairing QR code, link, and relay connection URI. Fails with `RELAY_DISABLED` when relay is off unless `--relay` is passed.                                                                                                                                             |
 | `paseo daemon config <get\|set\|unset>` | Local (`--home`)  | Read or edit `config.json` and reload if running: `get [path]`, `set <path> <value>` (`--string` prevents JSON parsing), `unset <path>`. Sensitive keys are redacted in `get`.                                                                                                   |
 | `paseo daemon set-password`             | Local (`--home`)  | Set or change the daemon password interactively. Pass `--remove` to clear it.                                                                                                                                                                                                    |
+=======
+| Subcommand                              | Scope             | Flags and behavior                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paseo daemon start`                    | Local (`--home`)  | Start a managed background daemon from `config.json`. Ignores inherited daemon-setting env overrides (`PORT`, `PASEO_LISTEN`, relay, voice, web UI). `--timeout <seconds>` sets the readiness deadline (default `600`).                                                                                                                                      |
+| `paseo daemon run`                      | Local (`--home`)  | Run the daemon in the foreground for deployments, honoring environment overrides such as `PASEO_LISTEN` and `PASEO_RELAY_ENABLED`. Returns `already_running` if a live supervisor owns the home.                                                                                                                                                             |
+| `paseo daemon stop`                     | Local or `--host` | Stop the daemon. `--timeout <seconds>` (default `15`), `--force` (local `--home` only; permits forced process-tree cleanup; cannot combine with `--keep-terminals`), `--keep-terminals` (leave terminals running for the next daemon), `--kill-timeout <seconds>` (default `3`).                                                                             |
+| `paseo daemon status`                   | Local or `--host` | Report local supervisor state, published endpoint, configured listen address, RPC reachability, and the live relay connection.                                                                                                                                                                                                                               |
+| `paseo daemon restart`                  | Local or `--host` | Request a replacement worker from the existing supervisor while retaining launch arguments. `--timeout <seconds>` (default `600`), `--kill-terminals` (close terminals instead of preserving them).                                                                                                                                                          |
+| `paseo daemon reload`                   | Local or `--host` | Validate and apply runtime-safe `config.json` changes without restarting. Reports `appliedPaths`, `restartRequiredPaths`, and `overrideControlledPaths`.                                                                                                                                                                                                     |
+| `paseo daemon pair`                     | Local or `--host` | Print the pairing QR code, link, and relay connection URI. Fails with `RELAY_DISABLED` when relay is off unless `--relay` is passed.                                                                                                                                                                                                                         |
+| `paseo daemon config <get\|set\|unset>` | Local (`--home`)  | Read or edit `config.json` and reload if running: `get [path]`, `set <path> <value>` (`--string` prevents JSON parsing), `unset <path>`. Sensitive keys are redacted in `get`. Relay addresses are saved as `host:port`, and a [relay setting](/docs/server/remote-access#use-your-own-relay) that the running daemon takes from the environment is refused. |
+| `paseo daemon set-password`             | Local (`--home`)  | Set or change the host password interactively. Pass `--remove` to clear it. Access control stays as it is.                                                                                                                                                                                                                                                   |
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 
 ```bash
 paseo daemon config set daemon.listen 127.0.0.1:6799 --home ~/paseo-test
@@ -488,6 +502,7 @@ paseo host rm hst_123
 
 :::
 
+<<<<<<< HEAD
 :::entry[`paseo access <status|protect|invite|ls|revoke>` — Manage daemon access control {#paseo-access}]
 Turns daemon protection on or off and manages accounts, paired devices, and single-use invitations. Works against a running daemon or directly against `paseo.db` when the local daemon is stopped.
 
@@ -501,6 +516,23 @@ Turns daemon protection on or off and manages accounts, paired devices, and sing
 
 ```bash
 paseo access protect
+=======
+:::entry[`paseo access <status|enable|disable|require-relay-invites|invite|ls|revoke>` — Manage access control {#paseo-access}]
+Turns access control on or off and manages accounts, signed-in devices, and single-use invites. Works against a running daemon or directly against `paseo.db` when the local daemon is stopped.
+
+| Subcommand                           | Flags and behavior                                                                                                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo access status`                | Show whether access control is on, whether invite-only relay is on, and which account you are using.                                                                                                                                   |
+| `paseo access enable`                | Require a saved sign-in, an invite, or the host password on every remote route. Also turns on invite-only relay.                                                                                                                       |
+| `paseo access disable`               | Let direct connections connect with no sign-in required. Invite-only relay stays on, and a host password, if set, is still required.                                                                                                   |
+| `paseo access require-relay-invites` | Turn on invite-only relay and leave direct connections as they are. Cannot be undone.                                                                                                                                                  |
+| `paseo access invite`                | Create a single-use invite. `--account <name>` invites a new person; `--add-device <accountId>` adds a device to an existing account; `--role <collaborator\|owner>` (default `collaborator`); `--expires <duration>` (default `24h`). |
+| `paseo access ls`                    | List accounts (with role `owner`, `collaborator`, or `service`), signed-in devices, and pending invites.                                                                                                                               |
+| `paseo access revoke <id>`           | Remove an account (`acc_`), sign out a device (`cred_`), or revoke an invite (`inv_`). Disconnects active sessions immediately.                                                                                                        |
+
+```bash
+paseo access enable
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 paseo access invite --account Alex --role collaborator --expires 1h
 paseo access invite --add-device owner
 paseo access ls
@@ -587,6 +619,36 @@ paseo plugin require my-plugin --offline
 
 :::
 
+<<<<<<< HEAD
+=======
+:::entry[`paseo auth <ls|login|start|observe|input|cancel|disconnect|revoke>` — Manage plugin authentication sources {#paseo-auth}]
+Signs in to, observes, and disconnects plugin [authentication sources](/docs/reference/plugins#authentication-sources) on the selected host. Independent of agent providers and daemon pairing. Keep the same target and `PASEO_HOME` across a sign-in journey because `PASEO_HOME/cli-client-id` owns attempt observation and input.
+
+| Subcommand                          | Flags and behavior                                                                                                                                                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paseo auth ls`                     | List authentication sources, method IDs, status, and any environment variable override (`via: "env_override"`, `envKey`).                                                                                                      |
+| `paseo auth login <source-id>`      | Interactive sign-in. `--method <method-id>` selects a method when more than one exists; `--no-open` keeps browser links closed and sets `isLocalClient: false` for headless or remote clients. Ctrl-C cancels and exits `130`. |
+| `paseo auth start <source-id>`      | Start an attempt asynchronously and return a receipt immediately. `--method <method-id>`.                                                                                                                                      |
+| `paseo auth observe <attempt-id>`   | Return the current attempt snapshot and next commands. Pass `--wait` to wait for completion (returns exit code `2` when a non-interactive caller must supply input; resumes interactive prompts on a human terminal).          |
+| `paseo auth input <attempt-id>`     | Submit prompt input (max 16384 chars; one trailing line ending stripped). `--prompt <prompt-id>` (required), plus either `--file <path>` (UTF-8 file) or `--stdin` (pipe). Never pass secrets as positional arguments.         |
+| `paseo auth cancel <attempt-id>`    | Request cancellation. Reports `cancelled`, `terminal`, or `too_late` (exit code `2` once the host admits a credential save).                                                                                                   |
+| `paseo auth disconnect <source-id>` | Clear the local saved login for `<source-id>`. Existing sessions can keep credentials already issued to them.                                                                                                                  |
+| `paseo auth revoke <source-id>`     | Available when the source supports remote revocation. Revokes remotely before clearing the local login; retains local state if remote revocation fails.                                                                        |
+
+**Exit codes**: `0` for success or an active one-shot receipt, `1` for a failed, expired, or cancelled attempt or command error, `2` for required non-interactive input or `too_late` cancellation, and `130` for Ctrl-C during observation or method selection.
+
+```bash
+paseo auth ls
+paseo auth login synthetic-auth --no-open
+paseo auth start <source-id> --method <method-id> --json
+secret-manager read <entry> | paseo auth input <attempt-id> --prompt <prompt-id> --stdin --json
+paseo auth observe <attempt-id> --wait --json
+paseo auth disconnect <source-id>
+```
+
+:::
+
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 :::entry[`paseo hooks <agent> <event>` — Report terminal agent activity {#paseo-hooks}]
 Reports terminal agent lifecycle events back to the daemon for terminal activity indicators. Reads `PASEO_TERMINAL_ID`, `PASEO_ACTIVITY_TOKEN`, and `PASEO_TERMINAL_ACTIVITY_URL` from the environment (plus optional event JSON on stdin) and exits silently when those variables are unset.
 

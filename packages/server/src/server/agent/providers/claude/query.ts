@@ -7,6 +7,7 @@ import {
 } from "../../provider-launch-config.js";
 import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
 import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
+import { applyLaunchWrap } from "../../../../utils/launch-wrap.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 import { guardClaudeApiRuntime } from "./api-key-runtime.js";
 import { assertSafeClaudeApiSettings, assertClaudeApiCommand } from "./api-key-settings.js";
@@ -32,11 +33,18 @@ export type ClaudeOptions = Options;
 export type ClaudeQueryInput = Parameters<typeof query>[0] & { options: ClaudeOptions };
 export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
 
-export interface ClaudeQueryContext {
-  runtimeSettings?: ProviderRuntimeSettings;
-  launchEnv?: Record<string, string>;
+/**
+ * What one session starts every Claude process with. The keys are required so that a launch
+ * cannot drop one by omission.
+ */
+export interface ClaudeSessionLaunch {
+  runtimeSettings: ProviderRuntimeSettings | undefined;
+  launchEnv: Record<string, string> | undefined;
   /** Start Claude Code as `[...wrap, command, ...args]`. */
-  wrap?: AgentLaunchContext["wrap"];
+  wrap: AgentLaunchContext["wrap"];
+}
+
+export interface ClaudeQueryContext extends ClaudeSessionLaunch {
   queryFactory?: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
@@ -71,7 +79,7 @@ function resolveClaudeSpawnCommand(
   };
 }
 
-type ClaudeLaunchEnvironment = Pick<ClaudeQueryContext, "runtimeSettings" | "launchEnv">;
+type ClaudeLaunchEnvironment = Pick<ClaudeSessionLaunch, "runtimeSettings" | "launchEnv">;
 
 function createClaudeSpawnEnvSpec(
   baseEnv: SpawnOptions["env"],
@@ -83,7 +91,7 @@ function createClaudeSpawnEnvSpec(
   return spec;
 }
 
-export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
+export interface ClaudeLaunchVersionProbe extends ClaudeSessionLaunch {
   executable: string;
   cwd: string;
   env: SpawnOptions["env"];
@@ -92,9 +100,13 @@ export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
 export function probeClaudeLaunchVersion(
   launch: ClaudeLaunchVersionProbe,
 ): Promise<{ stdout: string; stderr: string }> {
-  const { command, args } = resolveClaudeSpawnCommand(
-    { command: launch.executable, args: ["--version"] },
-    launch.runtimeSettings,
+  // The probe runs in the workspace, so it goes behind the same wrap as the session.
+  const { command, args } = applyLaunchWrap(
+    resolveClaudeSpawnCommand(
+      { command: launch.executable, args: ["--version"] },
+      launch.runtimeSettings,
+    ),
+    launch.wrap,
   );
   return execCommand(command, args, {
     ...createClaudeSpawnEnvSpec(launch.env, launch),
@@ -180,7 +192,7 @@ function applyRuntimeSettingsToClaudeOptions(
   };
 }
 
-export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext = {}): Query {
+export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext): Query {
   const launchQuery = context.queryFactory ?? query;
   return launchQuery({
     ...input,

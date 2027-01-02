@@ -1,50 +1,24 @@
 # Connected hosts
 
-A saved host belongs to the daemon that stores it. The app's saved connections remain a separate list.
-Connect A to B through `paseo --host A host` or `paseo.hosts`. Consumers select B by its learned `serverId`; management uses the stable
-`registrationId` created before B is reachable.
+A saved host belongs to the daemon that stores it. The app's saved connections are a separate list. The user guide is [connected hosts](../public-docs/server/connected-hosts.md).
 
 ## Ownership and authority
 
-Credentials live in A's `hosts.json`, written atomically with mode `0600` on POSIX systems. Discovery returns a safe
-target description. Replacement inputs never come back through a read API. Keep this file private
-when collecting diagnostics or backing up daemon state.
-
-The authenticated producer owns its source key. Repeating an unchanged add returns the saved entry,
-including a user's disabled state. Changed input requires an explicit update. Display labels and
-access can be changed by users with `tunnel.manage`; connection and metadata changes require the
-producer or `access.manage`. Removing a producer-managed entry allows that producer to add it again.
-Disabling retains the opt-out.
-
-Each enabled registration owns one physical daemon link, shared by status monitoring and every
-routed API scope. Each scope owns an isolated virtual session on B. A derives its identity from the
-admitted origin session, producer, and logical SDK scope. B admits virtual sessions under the actual
-physical link principal, then intersects forwarded caller grants with that link's current authority.
-Changing or resuming a parent's grants closes its existing channels; reconnect re-admits demand with
-current authority. A routed API cannot select a second hop, and saving a host grants no reverse access.
-
-A producer that registers a host through a routed API is qualified on B as
-`route:<B principal>:<A serverId>:<A producer>`, with each component percent-encoded. This namespace belongs to the authenticated link
-principal. An ordinary direct B consumer does not become that producer by supplying a source key.
-The optional `server_info.sourceId` reports this producer identity separately from the authenticated admission principal.
-Trusted server plugins retain the authority of their runtime; they are not sandboxed by this feature.
+- Credentials never come back through a read API. Keep `hosts.json` private in diagnostics and backups.
+- A routed call gets the caller's grants intersected with the link's current authority.
+- A routed API cannot take a second hop. Saving a host grants it no access back.
+- A producer that registers through a routed API is namespaced as `route:<link principal>:<origin serverId>:<producer>`. A direct client cannot claim its source key.
+- Trusted server plugins keep their runtime's authority. This feature does not sandbox them.
 
 ## Delegating agents
 
-Agent MCP discovers destination IDs with `list_hosts`. `create_workspace`, `list_workspaces`,
-`create_agent`, `send_agent_prompt`, `subscribe_agent`, `unsubscribe_agent`, `get_agent_status`,
-`get_agent_activity`, and `list_agents` accept `serverId`; omission selects the calling daemon.
-Remote creation requires a destination workspace and explicit provider/model. Caller filesystem
-defaults apply only on the calling daemon. Prompting a remote agent leaves existing subscriptions
-untouched and reports `subscribed: true | false`. Remote agent lists have no caller-directory
-default; pass `cwd` to filter them.
+- A remote operation never falls back to the local daemon.
+- The caller's filesystem defaults apply only on the calling daemon.
+- Remote creation and the local subscription commit separately. A failure can leave the agent created, so inspect before you retry.
 
-The parent’s Subagents track shows qualified children across connected hosts. Opening a child uses
-the ordinary conversation on the destination's session. The runtime selects among that host's
-connection candidates, including direct connections and routes discovered through another daemon.
-Adding a direct connection to a discovered host adds another candidate. If no candidate connects,
-the destination workspace keeps its existing disconnected or reconnecting behavior.
+## Recovery
 
+<<<<<<< HEAD
 Subscription notifications name the destination server and target agent. The caller's daemon owns
 durable `agent_subscriptions` rows in SQLite and restores observation across reconnects and daemon
 restarts. Restarting the caller's daemon does not imply that a remote target stopped. Transient
@@ -101,3 +75,8 @@ subscription demand is rebuilt by its owning client on reconnect.
 See the [SDK reference](../public-docs/reference/sdk.md#clienthosts),
 [CLI reference](../public-docs/reference/cli.md#paseo-host), and
 [plugin reference](../public-docs/reference/plugins.md#connected-hosts).
+=======
+- A mutation with no response has an unknown outcome. Never replay it automatically. Only idempotent creation resumes, under its original identity.
+- A host's identity is pinned at discovery. A changed destination needs explicit replacement.
+- Multiplexing changes only the transport. Permission errors and recovery match a direct client.
+>>>>>>> refs/remotes/upstream/tags/v0.23.1

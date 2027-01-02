@@ -12,6 +12,7 @@ import { createDaemonChannel as openExistingDevice } from "@getpaseo/relay/exist
 import { existingDeviceAdmission } from "./existing-device.js";
 import type { SessionAdmission } from "../websocket-server.js";
 import type pino from "pino";
+import { WebSocket } from "ws";
 import {
   openDaemonSecureChannel,
   SecureChannelRejectedError,
@@ -204,6 +205,7 @@ export async function admitSecuredRelaySocket(
             emitter.emit("error", error);
           },
         },
+<<<<<<< HEAD
       });
       clearTimeout(handshakeTimeout);
       const encryptedSocket = createEncryptedRelaySocket({
@@ -218,6 +220,24 @@ export async function admitSecuredRelaySocket(
         emitter.emit("message", message);
       }
       pendingMessages.length = 0;
+=======
+      },
+    });
+    clearTimeout(handshakeTimeout);
+    // The daemon can drop its relay clients during the handshake. Admitting a closing socket now
+    // would leave a session behind that waits for a reconnect.
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const encryptedSocket = createEncryptedRelaySocket({
+      channel,
+      emitter,
+      getTransportBufferedAmount: () => socket.bufferedAmount,
+      terminateTransport: () => socket.terminate(),
+    });
+    await attach({ socket: encryptedSocket, securityMode: channel.securityMode() });
+    attached = true;
+    for (const message of pendingMessages) {
+      emitter.emit("message", message);
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
     }
   } catch (error) {
     if (error instanceof SecureChannelRejectedError) {
@@ -292,6 +312,12 @@ function createRelayTransportAdapter(
   socket: RelayIngressSocket,
   logger: pino.Logger,
 ): RelayTransport {
+  // Sending to a peer that already left is an ordinary disconnect. The send still
+  // rejects so the channel tears down; only a failure on an open socket warns.
+  const logSendFailure = (err: Error) => {
+    const level = socket.readyState === WebSocket.OPEN ? "warn" : "debug";
+    logger[level]({ err }, "relay_socket_send_failed");
+  };
   const relayTransport: RelayTransport = {
     send: (data) =>
       new Promise<void>((resolve, reject) => {
@@ -301,12 +327,12 @@ function createRelayTransportAdapter(
               resolve();
               return;
             }
-            logger.warn({ err: error }, "relay_socket_send_failed");
+            logSendFailure(error);
             reject(error);
           });
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
-          logger.warn({ err }, "relay_socket_send_failed");
+          logSendFailure(err);
           reject(err);
         }
       }),

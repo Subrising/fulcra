@@ -138,6 +138,7 @@ test("v3 offers and relay://?route= URIs dial routeId while keeping HostTarget.d
   expect(uriTarget.description).not.toContain(routeId);
 });
 
+<<<<<<< HEAD
 test("a pairing link may carry the password only in the fulcra scheme", () => {
   const offer = Buffer.from(
     JSON.stringify({
@@ -172,4 +173,37 @@ test.each([
   }
   expect(message).toContain("accepted only in a fulcra://pair link");
   expect(message).not.toContain("example-secret");
+=======
+test("keeps HostTarget.description completely free of invite on tcp://, relay://, and #offer=", () => {
+  const invite = "inv_secret_abc";
+  const tcpTarget = requireSocketTarget(
+    parseHostTarget(`tcp://example.com:6767?ssl=true&invite=${invite}`),
+  );
+  expect(tcpTarget.invite).toBe(invite);
+  expect(tcpTarget.description).toBe("tcp://example.com:6767");
+  expect(tcpTarget.description).not.toContain(invite);
+
+  const relayUri = `relay://relay.paseo.sh:443/srv_host?key=pk_test&ssl=true&invite=${invite}`;
+  const relayTarget = requireSocketTarget(parseHostTarget(relayUri));
+  expect(relayTarget.invite).toBe(invite);
+  expect(relayTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
+  expect(relayTarget.description).not.toContain(invite);
+
+  const offer = {
+    v: 3,
+    serverId: "srv_host",
+    daemonPublicKeyB64: "pk_test",
+    relay: {
+      endpoint: "relay.paseo.sh:443",
+      useTls: true,
+      routeId: "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq",
+    },
+    invite,
+  };
+  const offerUrl = `https://app.paseo.sh/#offer=${Buffer.from(JSON.stringify(offer)).toString("base64url")}`;
+  const offerTarget = requireSocketTarget(parseHostTarget(offerUrl));
+  expect(offerTarget.invite).toBe(invite);
+  expect(offerTarget.description).toBe("relay://relay.paseo.sh:443/srv_host");
+  expect(offerTarget.description).not.toContain(invite);
+>>>>>>> refs/remotes/upstream/tags/v0.23.1
 });
