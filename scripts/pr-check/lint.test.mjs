@@ -127,3 +127,34 @@ test("attributes cannot hide lines", (t) =>
 test("strings containing suppression comments do not disable lint", (t) => {
   assert.equal(lint(t, 'export const example="// oxlint-disable-next-line no-unused-vars";'), "");
 });
+const disable = "// oxlint-disable-next-line no-unused-vars";
+test("suppression after a template expression", (t) => {
+  assert.match(
+    lint(
+      t,
+      "export const label = (name: string) => `${name}!`;\n" + disable + "\nconst hidden = 1;",
+    ),
+    /:2 .*reason/,
+  );
+});
+test("suppression after a regex containing a backtick", (t) => {
+  assert.match(
+    lint(
+      t,
+      "export const tick = (x: string) => x.split(/`/);\n/* oxlint-disable */\nconst hidden = 1;",
+    ),
+    /:2 .*reason/,
+  );
+});
+test("template text and JSX text are ignored but interpolation is code", (t) => {
+  const code = [
+    "export const label = `" + disable,
+    "${",
+    " " + disable,
+    " 1}`;",
+    "export const jsx = <p>" + disable + "</p>;",
+  ].join("\n");
+  const output = lint(t, code, "", "packages/a/x.tsx");
+  assert.match(output, /:3 .*reason/);
+  assert.equal(output.match(/reason/g)?.length, 1);
+});

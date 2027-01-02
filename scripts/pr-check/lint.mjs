@@ -111,34 +111,38 @@ function checkCatch(ts, n, report, line) {
       "no-empty: explain the empty catch or handle the error.",
     );
 }
-function checkSuppressions(ts, text, report) {
-  const scanner = ts.createScanner(
-    ts.ScriptTarget.Latest,
-    false,
-    ts.LanguageVariant.Standard,
-    text,
-  );
-  const starts = ts.computeLineStarts(text);
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
-    if (
-      token !== ts.SyntaxKind.SingleLineCommentTrivia &&
-      token !== ts.SyntaxKind.MultiLineCommentTrivia
-    )
-      continue;
-    const match = scanner
-      .getTokenText()
-      .match(/^\/(?:\/|\*)\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?\b(.*)/);
-    if (!match) continue;
-    const rules = match[1].replace("*/", "").trim();
+function* suppressions(ts, ast, added) {
+  const starts = ast.getLineStarts();
+  for (const line of added) {
+    const start = starts[line - 1];
+    const text = ast.text.slice(start, starts[line]).trimEnd();
+    for (const match of text.matchAll(
+      /\/[/*]\s*(?:oxlint|eslint)-disable(?:-next-line|-line)?\b/g,
+    )) {
+      const pos = start + match.index;
+      const token = ts.getTokenAtPosition(ast, pos);
+      if (
+        token.getStart(ast) <= pos &&
+        pos < token.end &&
+        (ts.isStringLiteral(token) ||
+          ts.isTemplateLiteralToken(token) ||
+          ts.isRegularExpressionLiteral(token) ||
+          ts.isJsxText(token))
+      )
+        continue;
+      const tail = text.slice(match.index + match[0].length);
+      yield [line, tail.split("*/", 1)[0].trim()];
+    }
+  }
+}
+function checkSuppressions(ts, ast, added, report) {
+  for (const [line, rules] of suppressions(ts, ast, added)) {
     if (/(?:^| )-- .*\w/.test(rules)) continue;
     if (
       !rules ||
       /unused-vars|max-lines-per-function|no-empty|no-focused-tests|catch|import/.test(rules)
     )
-      report(
-        ts.computeLineAndCharacterOfPosition(starts, scanner.getTokenPos()).line + 1,
-        "Give a reason after -- for disabling a rule.",
-      );
+      report(line, "Give a reason after -- for disabling a rule.");
   }
 }
 function prepare(dir, ctx, errors) {
@@ -157,9 +161,9 @@ function prepare(dir, ctx, errors) {
     const report = (line, message) => {
       if (added.has(line)) errors.push(file + ":" + line + " " + message);
     };
-    checkSuppressions(ts, text, report);
     let manifest;
     const current = parse(file, text, (n, ast) => {
+      if (n === ast) checkSuppressions(ts, ast, added, report);
       const line = ast.getLineAndCharacterOfPosition(n.getStart()).line + 1;
       checkHandler(ts, n, report, ast, file);
       const spec =
