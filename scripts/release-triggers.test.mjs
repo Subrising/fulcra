@@ -171,6 +171,7 @@ const OTHER_WORKFLOWS = {
   ".github/workflows/desktop-packages.yml": ["workflow_call", "workflow_dispatch"],
   ".github/workflows/merge-pr.yml": ["workflow_dispatch"],
   ".github/workflows/nix.yml": ["workflow_call", "workflow_dispatch"],
+  ".github/workflows/pr-proof.yml": ["workflow_dispatch"],
   ".github/workflows/upstream-watch.yml": ["schedule", "workflow_dispatch"],
 };
 

@@ -12,6 +12,10 @@ on:
         description: Full tested head SHA
         required: true
         type: string
+      pass_reason:
+        description: Explain any judge override in at least 20 characters (public)
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -63,6 +67,7 @@ jobs:
       - name: Check the PR, tested SHA, and merge title
         run: |
           set -euo pipefail
+          cp -R scripts/pr-check "$RUNNER_TEMP/pr-check"
           cp scripts/check-machine-data.mjs "$RUNNER_TEMP/check-machine-data.mjs"
           cp scripts/check-commit-identity.mjs "$RUNNER_TEMP/check-commit-identity.mjs"
           cp .github/scripts/ci-check.mjs "$RUNNER_TEMP/ci-check.mjs"
@@ -101,6 +106,80 @@ jobs:
         run: |
           set -euo pipefail
           node "$RUNNER_TEMP/check-machine-data.mjs" --commits "origin/main..$SHA"
+
+      - name: Judge the pull request
+        env:
+          PASS_REASON: ${{ inputs.pass_reason }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from "node:fs";
+          import { execFileSync } from "node:child_process";
+          const { RUNNER_TEMP: temp, PASS_REASON = "", GITHUB_STEP_SUMMARY: log, GH_REPO, PR } = process.env;
+          const reason = PASS_REASON.trim();
+          let body, scan;
+          function scanFailed() {
+            console.error("The machine data scan could not run");
+            process.exit(2);
+          }
+          try {
+            const scanner = await import(`${temp}/check-machine-data.mjs`);
+            const rules = scanner.parsePrivateRules(process.env.FULCRA_PRIVATE_PATTERNS);
+            if (!rules.length) scanFailed();
+            rules.push(...scanner.genericRules);
+            scan = text => {
+              try {
+                if (scanner.findInText(text, rules, "PR").length) {
+                  console.error("Remove machine data");
+                  process.exit(2);
+                }
+              } catch { scanFailed(); }
+            };
+            const pr = JSON.parse(readFileSync(`${temp}/pr.json`, "utf8"));
+            body = pr.body ?? "";
+            for (const text of [body, pr.title, PASS_REASON]) scan(text);
+          } catch { scanFailed(); }
+
+          const timeout = Math.min(60000, Math.max(1, Number(process.env.JUDGE_GH_TIMEOUT_MS) || 60000));
+          function gh(route, comment) {
+            const args = ["api", `repos/${GH_REPO}/${route}`];
+            if (comment) args.push("--method", "POST", "--input", "-");
+            return execFileSync("gh", args, {
+              timeout, killSignal: "SIGKILL", stdio: "pipe", maxBuffer: 128 * 1024 * 1024,
+              input: comment ? JSON.stringify({ body: comment }) : undefined,
+            });
+          }
+          let step = "load the judge", stopped = true, comment, summary;
+          const failure = name => "The judge could not run: " + name;
+          try {
+            const { mergeCheck } = await import(`${temp}/pr-check/judge.mjs`);
+            const result = mergeCheck({ body, reason, gh, scan, at: name => { step = name; } });
+            step = "read its result";
+            if (typeof result.stopped !== "boolean" || !result.comment?.trim() || !result.summary?.trim()) throw new Error();
+            ({ stopped, comment, summary } = result);
+          } catch {
+            const safe = (reason || "none").replaceAll("@", "@\u200b").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+            comment = summary = failure(step) + "\n<pre>Pass reason: " + safe + "</pre>";
+          }
+          scan(summary);
+          scan(comment);
+          try {
+            appendFileSync(log, summary + "\n");
+          } catch {
+            stopped = true;
+            comment = failure("write the summary") + "\n" + comment;
+            scan(comment);
+          }
+          try {
+            gh(`issues/${PR}/comments`, comment);
+          } catch {
+            stopped = true;
+            const message = failure("post the comment");
+            console.error(message);
+            try { appendFileSync(log, message + "\n"); } catch { console.error(failure("write the summary")); }
+          }
+          if (stopped && [...reason].length < 20) process.exitCode = 1;
+          NODE
 
       # GitHub's merge button and merge API write their own author. This step writes the merge commit with the
       # owner's noreply address. main is an ancestor of the tested SHA, so the merge has exactly the tested tree.
