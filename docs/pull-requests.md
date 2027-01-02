@@ -49,6 +49,6 @@ Each removed, skipped or weaker test needs a written reason, for every kind.
 - A test that is red on main and on the head does not stop. The result names it as "already red on main".
 - A change of the check itself always stops and needs a person.
 
-**When it stops and you are sure:** start Merge PR with `pass_reason`. The reason is posted on the pull request. All sessions use one GitHub account, so the check cannot know who wrote the reason: only a lead may use it.
+**When it stops and you are sure:** start Merge PR with `pass_reason`. The reason is posted on the pull request. This also works when the check itself breaks, so a broken check cannot stop its own repair. Private machine data always stops, and no reason helps. All sessions use one GitHub account, so the check cannot know who wrote the reason: only a lead may use it.
 
 **What it does not do:** it does not stop a force-push or a release, it does not find copied code, and it does not protect against test code that attacks the machine it runs on. Browser tests run in CI and do not count as red here.

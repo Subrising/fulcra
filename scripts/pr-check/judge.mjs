@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { calculateFacts } from "./facts.mjs";
@@ -193,7 +193,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 }
 
 // Run metadata binds the two commits. The read-only job reports kind and red strength separately.
-function latestProof(ids, api) {
+function latestProof(ids, api, at) {
   for (let page = 1; ; page++) {
     const { workflow_runs: runs } = api(
       `actions/workflows/pr-proof.yml/runs?head_sha=${ids.main}&event=workflow_dispatch&status=success&per_page=100&page=${page}`,
@@ -203,6 +203,7 @@ function latestProof(ids, api) {
       if (runs.length < 100) return null;
       continue;
     }
+    at("read the proof file");
     const artifact = api(`actions/runs/${run.id}/artifacts`).artifacts.find(
       (a) => a.name === "pr-proof" && !a.expired,
     );
@@ -217,6 +218,15 @@ function latestProof(ids, api) {
       !report.kind
     )
       return null;
+    for (const items of [report.skips, report.alreadyRed]) {
+      if (
+        items !== undefined &&
+        !items.every((item) => typeof item?.file === "string" && typeof item.name === "string")
+      )
+        throw new Error();
+    }
+    if (report.notes !== undefined && !report.notes.every((note) => typeof note === "string"))
+      throw new Error();
     const weak = report.red?.some((test) => test.strength === "weak");
     return {
       ...run,
@@ -230,47 +240,37 @@ function latestProof(ids, api) {
   }
 }
 
-export function mergeCheck({ findInText, genericRules, parsePrivateRules }) {
-  const {
-    PR: pr,
-    SHA: head,
-    GH_REPO: repo,
-    RUNNER_TEMP: temp,
-    PASS_REASON: reason = "",
-    FULCRA_PRIVATE_PATTERNS,
-  } = process.env;
+export function mergeCheck({ body, reason, gh, scan, at }) {
+  const { PR: pr, SHA: head } = process.env;
+  at("read Git");
   const main = git("rev-parse", "origin/main").trim();
+  const template = readTemplate(main);
   const ids = { pr, head, main };
-  const { body } = JSON.parse(readFileSync(temp + "/pr.json", "utf8"));
+  at("calculate the facts");
+  const facts = calculateFacts({ base: main, head, git });
+  scan(plainLines({ facts }).join("\n"));
   const api = (route, binary = false) => {
-    const data = execFileSync("gh", ["api", `repos/${repo}/${route}`], {
-      ...options,
-      encoding: "buffer",
-    });
+    const data = gh(route);
     return binary ? data : JSON.parse(data);
   };
-  const run = latestProof(ids, api);
-  const facts = calculateFacts({ base: main, head, git });
-  const result = judge({
-    ...ids,
-    facts,
-    body: body ?? "",
-    reason,
-    run,
-    template: readTemplate(main),
-  });
-  const lines = plainLines(result);
-  const rules = [...genericRules, ...parsePrivateRules(FULCRA_PRIVATE_PATTERNS)];
-  for (const text of [body ?? "", reason, lines.join("\n")]) {
-    if (findInText(text, rules, "pull request").length)
-      throw new Error("Remove machine data before posting.");
+  let run,
+    stage = "read the proof run";
+  const failures = [];
+  try {
+    run = latestProof(ids, api, (name) => {
+      stage = name;
+    });
+  } catch {
+    failures.push("The judge could not run: " + stage);
   }
-  const comment = render(lines, 60000);
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, render(lines, 900000) + "\n");
-  execFileSync(
-    "gh",
-    ["api", `repos/${repo}/issues/${pr}/comments`, "--method", "POST", "--input", "-"],
-    { ...options, input: JSON.stringify({ body: comment }) },
-  );
-  if (!result.pass) process.exitCode = 1;
+  at("check the pull request");
+  const result = judge({ ...ids, facts, body, reason, run, template });
+  result.stops.unshift(...failures);
+  const lines = plainLines(result);
+  scan(lines.join("\n"));
+  return {
+    stopped: result.stops.length > 0,
+    comment: render(lines, 60000),
+    summary: render(lines, 900000),
+  };
 }

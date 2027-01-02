@@ -284,7 +284,7 @@ test("CLI facts only, JSON, missing proof and errors", (t) => {
   assert.equal(JSON.parse(json.stdout).pass, true);
 });
 
-test("Merge PR scans before publishing, selects the newest good proof and logs overrides", (t) => {
+function mergeFixture(t, changes = {}) {
   const workflow = readFileSync(
     new URL("../../.github/workflows/merge-pr.yml", import.meta.url),
     "utf8",
@@ -299,7 +299,7 @@ test("Merge PR scans before publishing, selects the newest good proof and logs o
     .split("\n      - ")[0]
     .replace(/^          /gm, "");
   assert.doesNotMatch(script, /\$\{\{/);
-  const { cwd, put, base, head, git } = repo(t, {}, { [path]: good });
+  const { cwd, put, base, head, git } = repo(t, {}, { [path]: good, ...changes });
   git("update-ref", "refs/remotes/origin/main", base);
   const run = proof({ ...ids, main: base, head });
   put(
@@ -313,22 +313,24 @@ test("Merge PR scans before publishing, selects the newest good proof and logs o
   put(
     "gh",
     `#!/bin/sh
+echo raw-error-canary >&2
 case "$2" in
-*/workflows/pr-proof.yml/runs*) cat runs;;
+*/workflows*) if [ "$HANG" = yes ]; then exec sleep 4; fi; cat runs;;
 */runs/124/artifacts*) echo '{"artifacts":[{"id":41,"name":"other"},{"id":42,"name":"pr-proof"}]}';;
 */artifacts/42/zip) cat report.zip;;
-*/issues/7/comments) cat >> comments;;
+*/issues/7/comments) if [ "$REFUSE" = yes ]; then exit 4; fi; cat >> comments;;
 *) exit 9;;
 esac`,
   );
   execFileSync("chmod", ["+x", "gh"], { cwd });
   put("comments", "");
   put("summary", "");
-  function call(text, reason = "") {
-    put("temp/pr.json", JSON.stringify({ body: text, title: "$(exit 3)" }));
+  function call(text, reason = "", env = {}, title = "$(exit 3)") {
+    put("temp/pr.json", JSON.stringify({ body: text, title }));
     return spawnSync("bash", ["-c", script], {
       cwd,
       encoding: "utf8",
+      timeout: 3000,
       env: {
         ...process.env,
         PATH: cwd + ":" + process.env.PATH,
@@ -339,6 +341,7 @@ esac`,
         GITHUB_STEP_SUMMARY: join(cwd, "summary"),
         PASS_REASON: reason,
         FULCRA_PRIVATE_PATTERNS: 'private-text\nraw & "quoted"',
+        ...env,
       },
     });
   }
@@ -351,6 +354,11 @@ esac`,
     readFileSync(new URL("../check-machine-data.mjs", import.meta.url)),
   );
   const read = (file) => readFileSync(join(cwd, file), "utf8");
+  return { put, base, head, call, read, cwd };
+}
+
+test("Merge PR scans before publishing, selects the newest good proof and logs overrides", (t) => {
+  const { put, base, head, call, read, cwd } = mergeFixture(t);
   const reason = "Reviewed the stop $(touch unsafe)";
   assert.notEqual(call(body + " private-text", reason).status, 0);
   assert.notEqual(call(body, reason + " private-text").status, 0);
@@ -805,4 +813,111 @@ test("JSX attributes in assertion helpers do not hide their calls", (t) => {
   const { tests } = repo(t, {}, { "packages/app/panel.test.tsx": code }).facts;
   assert.equal(tests.assertions[0].after, 2);
   assert.deepEqual(tests.noAssertion, []);
+});
+
+const override = "Reviewed the broken proof check";
+for (const [name, step, file, env] of [
+  ["invalid JSON", "read the proof run", "runs"],
+  ["broken zip", "read the proof file", "report.zip"],
+  ["invalid judge", "load the judge", "temp/pr-check/judge.mjs"],
+  ["missing facts", "load the judge", "temp/pr-check/facts.mjs"],
+  ["missing body", "load the judge", "temp/pr-check/body.mjs"],
+  ["broken Git", "read Git", null, { GIT_DIR: "raw-error-canary" }],
+  ["hung gh", "read the proof run", null, { HANG: "yes", JUDGE_GH_TIMEOUT_MS: "150" }],
+]) {
+  test("technical stop: " + name, (t) => {
+    const { call, read, put } = mergeFixture(t);
+    if (file) put(file, name.startsWith("missing") ? null : "raw-error-canary @!");
+    for (const reason of ["", "x".repeat(19), override]) {
+      put("comments", "");
+      put("summary", "");
+      const result = call(body, reason, env);
+      assert.equal(result.status, reason === override ? 0 : 1);
+      for (const text of [read("summary"), JSON.parse(read("comments")).body]) {
+        assert.ok(text.includes("The judge could not run: " + step));
+        assert.ok(text.includes(reason || "none"));
+      }
+      assert.doesNotMatch(
+        result.stderr + result.stdout + read("comments") + read("summary"),
+        /raw-error-canary|SyntaxError|at file:/,
+      );
+    }
+  });
+}
+for (const [name, answer] of [
+  ["empty", "{}"],
+  ["no stop flag", '{ comment: "x", summary: "x" }'],
+  ["no answer", "undefined"],
+]) {
+  test("technical stop: the judge returns wrong data: " + name, (t) => {
+    const { call, read, put } = mergeFixture(t);
+    put(
+      "temp/pr-check/judge.mjs",
+      `export const mergeCheck = ({ at }) => { at("read Git"); return ${answer}; };`,
+    );
+    for (const reason of ["", override]) {
+      put("summary", "");
+      assert.equal(call(body, reason).status, reason ? 0 : 1);
+      assert.match(read("summary"), /The judge could not run: read its result/);
+    }
+  });
+}
+test("technical stop: comment failure retains a normal stop", (t) => {
+  const { call, read, put } = mergeFixture(t);
+  for (const reason of ["", override]) {
+    put("summary", "");
+    const child = call(body, reason, { REFUSE: "yes" });
+    assert.equal(child.status, reason ? 0 : 1);
+    assert.match(read("summary"), /The judge could not run: post the comment/);
+    assert.match(read("summary"), /parser.test.ts/);
+    assert.ok(read("summary").includes(reason || "none"));
+    assert.doesNotMatch(child.stderr + child.stdout + read("summary"), /raw-error-canary/);
+  }
+  put("runs", '{"workflow_runs":[]}');
+  for (const reason of ["", override]) {
+    put("summary", "");
+    assert.equal(call(body, reason, { REFUSE: "yes" }).status, reason ? 0 : 1);
+    assert.match(read("summary"), /Run PR proof/);
+    assert.match(read("summary"), /post the comment/);
+  }
+});
+test("hard stop: machine data and scan errors cannot be passed", (t) => {
+  const { call, read, put } = mergeFixture(t);
+  put("temp/pr-check/judge.mjs", "raw-error-canary @!");
+  for (const child of [
+    call(body + " private-text", override),
+    call(body, override + " private-text"),
+    call(body, override, {}, "private-text"),
+  ]) {
+    assert.equal(child.status, 2);
+    assert.match(child.stderr, /Remove machine data/);
+    assert.doesNotMatch(child.stderr + child.stdout, /private-text|raw-error-canary/);
+  }
+  put("temp/check-machine-data.mjs", "raw-error-canary @!");
+  const broken = call(body, override);
+  assert.equal(broken.status, 2);
+  assert.match(broken.stderr, /The machine data scan could not run/);
+  assert.doesNotMatch(broken.stderr + broken.stdout, /raw-error-canary/);
+  assert.equal(read("summary") + read("comments"), "");
+});
+test("hard stop: private file name during proof failure", (t) => {
+  const { put, call, read } = mergeFixture(t, { "private-text.ts": "export {}" });
+  put("runs", "raw-error-canary");
+  const child = call(body, override);
+  assert.equal(child.status, 2);
+  assert.match(child.stderr, /Remove machine data/);
+  assert.equal(read("summary") + read("comments"), "");
+});
+
+test("technical stop: malformed proof data preserves the facts and normal stops", (t) => {
+  const { put, call, read, cwd, base, head } = mergeFixture(t);
+  put("proof.json", JSON.stringify({ base, head, kind: "fix", verdict: "pass", skips: [null] }));
+  execFileSync("zip", ["-q", "report.zip", "proof.json"], { cwd });
+  const result = call(body.replace("server and cli", "cli"), "x".repeat(20));
+  assert.equal(result.status, 0);
+  for (const text of [read("summary"), JSON.parse(read("comments")).body]) {
+    assert.match(text, /The judge could not run: read the proof file/);
+    assert.match(text, /Name server in Blast radius/);
+    assert.match(text, /parser.test.ts/);
+  }
 });

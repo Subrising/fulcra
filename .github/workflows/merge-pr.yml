@@ -113,14 +113,72 @@ jobs:
         run: |
           set -euo pipefail
           node --input-type=module <<'NODE'
-          const temp = process.env.RUNNER_TEMP;
-          const { mergeCheck } = await import(`${temp}/pr-check/judge.mjs`);
-          try {
-            mergeCheck(await import(`${temp}/check-machine-data.mjs`));
-          } catch {
-            console.error("Could not verify the PR, proof or machine data. Check the inputs and API access.");
-            process.exitCode = 2;
+          import { appendFileSync, readFileSync } from "node:fs";
+          import { execFileSync } from "node:child_process";
+          const { RUNNER_TEMP: temp, PASS_REASON = "", GITHUB_STEP_SUMMARY: log, GH_REPO, PR } = process.env;
+          const reason = PASS_REASON.trim();
+          let body, scan;
+          function scanFailed() {
+            console.error("The machine data scan could not run");
+            process.exit(2);
           }
+          try {
+            const scanner = await import(`${temp}/check-machine-data.mjs`);
+            const rules = scanner.parsePrivateRules(process.env.FULCRA_PRIVATE_PATTERNS);
+            if (!rules.length) scanFailed();
+            rules.push(...scanner.genericRules);
+            scan = text => {
+              try {
+                if (scanner.findInText(text, rules, "PR").length) {
+                  console.error("Remove machine data");
+                  process.exit(2);
+                }
+              } catch { scanFailed(); }
+            };
+            const pr = JSON.parse(readFileSync(`${temp}/pr.json`, "utf8"));
+            body = pr.body ?? "";
+            for (const text of [body, pr.title, PASS_REASON]) scan(text);
+          } catch { scanFailed(); }
+
+          const timeout = Math.min(60000, Math.max(1, Number(process.env.JUDGE_GH_TIMEOUT_MS) || 60000));
+          function gh(route, comment) {
+            const args = ["api", `repos/${GH_REPO}/${route}`];
+            if (comment) args.push("--method", "POST", "--input", "-");
+            return execFileSync("gh", args, {
+              timeout, killSignal: "SIGKILL", stdio: "pipe", maxBuffer: 128 * 1024 * 1024,
+              input: comment ? JSON.stringify({ body: comment }) : undefined,
+            });
+          }
+          let step = "load the judge", stopped = true, comment, summary;
+          const failure = name => "The judge could not run: " + name;
+          try {
+            const { mergeCheck } = await import(`${temp}/pr-check/judge.mjs`);
+            const result = mergeCheck({ body, reason, gh, scan, at: name => { step = name; } });
+            step = "read its result";
+            if (typeof result.stopped !== "boolean" || !result.comment?.trim() || !result.summary?.trim()) throw new Error();
+            ({ stopped, comment, summary } = result);
+          } catch {
+            const safe = (reason || "none").replaceAll("@", "@\u200b").replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+            comment = summary = failure(step) + "\n<pre>Pass reason: " + safe + "</pre>";
+          }
+          scan(summary);
+          scan(comment);
+          try {
+            appendFileSync(log, summary + "\n");
+          } catch {
+            stopped = true;
+            comment = failure("write the summary") + "\n" + comment;
+            scan(comment);
+          }
+          try {
+            gh(`issues/${PR}/comments`, comment);
+          } catch {
+            stopped = true;
+            const message = failure("post the comment");
+            console.error(message);
+            try { appendFileSync(log, message + "\n"); } catch { console.error(failure("write the summary")); }
+          }
+          if (stopped && [...reason].length < 20) process.exitCode = 1;
           NODE
 
       # GitHub's merge button and merge API write their own author. This step writes the merge commit with the
