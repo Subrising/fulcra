@@ -3,6 +3,7 @@ import { writeFileSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { calculateFacts } from "./facts.mjs";
+import { helper, isDocument } from "./paths.mjs";
 import { checkBody } from "./body.mjs";
 
 export function checkProofRun(run, { pr, head, main }) {
@@ -34,7 +35,7 @@ export function judge({ facts, body, template = "", run, reason = "", ...ids }) 
   if (
     kind === "documents" &&
     facts.files.some((f) =>
-      [f.path, f.oldPath].some((path) => path && !/\.(mdx?|txt|rst|adoc)$/i.test(path)),
+      [f.path, f.oldPath].some((path) => path && (!isDocument(path) || helper(path))),
     )
   )
     stops.push("Use documents only for document changes.");
@@ -42,7 +43,7 @@ export function judge({ facts, body, template = "", run, reason = "", ...ids }) 
     stops.push("The PR changes its own judge. Give a pass reason of at least 20 characters.");
   if (!valid || (run.kind && run.kind !== kind))
     stops.push("Run PR proof for this kind, head and main.");
-  else facts = { ...facts, ...proofFacts(run) };
+  else facts = { ...facts, ...proofFacts(run, kind) };
   reason = reason.trim();
   const pass = !stops.length || [...reason].length >= 20;
   return { facts, stops, reason, pass };
@@ -62,9 +63,12 @@ function withSkips(facts, skips) {
   };
 }
 
-function proofFacts({ strength, repeats, alreadyRed = [], notes = [] }) {
+function proofFacts({ strength, repeats, alreadyRed = [], notes = [] }, kind) {
   const proof =
-    { weak: "red, weak", green: "green before and after, never seen red" }[strength] ?? "passed";
+    kind === "documents"
+      ? "no test needed"
+      : ({ weak: "red, weak", green: "green before and after, never seen red" }[strength] ??
+        "passed");
   return { proof, repeats, alreadyRed, notes };
 }
 
@@ -166,7 +170,7 @@ function cli() {
   const read = (file) => readFileSync(file, "utf8");
   const run = v.proof ? JSON.parse(read(v.proof)) : null;
   if (v.facts) {
-    if (run?.strength) Object.assign(facts, proofFacts(run));
+    if (run?.strength) Object.assign(facts, proofFacts(run, run.kind));
     return console.log(markdown({ facts }));
   }
   const template = readTemplate(base);

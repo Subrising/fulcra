@@ -83,6 +83,7 @@ test("a repair and direct importers by name and relative path", (t) => {
     },
     { [path]: good, "packages/server/parser.ts": "new" },
   );
+  assert.match(markdown(judge({ facts, body, run: proof(), ...ids })), /Proof: passed/);
   assert.deepEqual(facts.importers.sort(), ["cli", "helper"]);
   assert.match(check(facts), /helper/);
   assert.equal(check(facts, body.replace("cli", "cli helper")), "");
@@ -276,6 +277,8 @@ test("CLI facts only, JSON, missing proof and errors", (t) => {
   assert.equal(facts.status, 0, facts.stderr);
   assert.match(facts.stdout, /parser.test.ts/);
   assert.doesNotMatch(facts.stdout, /Stops|Pass reason/);
+  put("documents", JSON.stringify({ kind: "documents", strength: "none" }));
+  assert.match(cli("--facts", "--proof", "documents").stdout, /Proof: no test needed/);
   assert.equal(cli("--body", "body").status, 1);
   assert.equal(cli("--body", "body", "--pass-reason", "Reviewed the missing proof").status, 0);
   assert.equal(cli("--body", "absent").status, 2);
@@ -635,6 +638,45 @@ test("review skip forms and multiline each", (t) => {
   assert.equal(tests.skipped.length, 7);
   assert.equal(tests.noAssertion.length, 1);
 });
+const documentsBody = body.replace("Kind: fix", "Kind: documents").replace("cli", "repository");
+
+test("a timeout in docs/testing.md is low risk", (t) => {
+  const { facts } = repo(t, {}, { "docs/testing.md": "timeout" });
+  assert.equal(facts.risk, "low");
+});
+
+test("documents need proof but no test", (t) => {
+  const { facts } = repo(t, {}, { "docs/guide.md": "guide" });
+  assert.match(check(facts, documentsBody, null), /Run PR proof/);
+  const result = judge({ facts, body: documentsBody, run: proof(), ...ids });
+  assert.deepEqual(result.stops, []);
+  assert.equal(result.facts.proof, "no test needed");
+  assert.match(markdown(result), /Proof: no test needed/);
+});
+
+test("only the folder makes a document a helper", async () => {
+  const { helper: isHelper } = await import("./paths.mjs");
+  for (const ext of ["md", "mdx", "txt", "rst", "adoc"])
+    assert.equal(isHelper("docs/mock-input." + ext), false);
+  for (const dir of ["test-fixtures", "snapshots", "__snapshots__", "test-data", "testdata"])
+    assert.equal(isHelper(dir + "/input.md"), true);
+});
+
+test("a fixture document is a test helper", (t) => {
+  const { facts } = repo(t, {}, { "packages/server/fixtures/input.md": "input" });
+  assert.equal(check(facts, testsBody, green), "");
+  assert.equal(check(facts, documentsBody), "Use documents only for document changes.");
+});
+
+test("a document under .github is repository automation", (t) => {
+  const { facts } = repo(t, {}, { ".github/testing.md": "timeout" });
+  assert.equal(facts.risk, "high");
+  assert.deepEqual(
+    facts.riskReasons.map((r) => r.reason),
+    ["repository automation"],
+  );
+});
+
 test("review documents cannot rename away product", (t) => {
   const { facts } = repo(
     t,
