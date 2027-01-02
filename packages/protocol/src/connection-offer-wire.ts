@@ -33,7 +33,11 @@ export interface ConnectionOfferV2 {
   // COMPAT(relayProtectedSecurity): added in v0.13.0. Present when the daemon requires
   // protected endpoint security; clients pin it before their first handshake.
   minimumSecurityMode?: "protected";
+<<<<<<< HEAD
   pairing?: ConnectionOfferPairing;
+=======
+  invite?: string;
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
 }
 
 export interface ConnectionOfferV3 {
@@ -46,7 +50,11 @@ export interface ConnectionOfferV3 {
     routeId: string;
   };
   minimumSecurityMode?: "protected";
+<<<<<<< HEAD
   pairing?: ConnectionOfferPairing;
+=======
+  invite?: string;
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
 }
 
 export type ConnectionOffer = ConnectionOfferV2 | ConnectionOfferV3;
@@ -91,7 +99,11 @@ export function buildConnectionOffer(input: {
   useTls?: boolean;
   routeId?: string;
   minimumSecurityMode?: "protected";
+<<<<<<< HEAD
   pairing?: ConnectionOfferPairing;
+=======
+  invite?: string;
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
 }): ConnectionOffer {
   const relay = {
     endpoint: input.endpoint,
@@ -99,7 +111,12 @@ export function buildConnectionOffer(input: {
   };
   const minimumSecurity: { minimumSecurityMode?: "protected" } =
     input.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
+<<<<<<< HEAD
   const pairing = input.pairing ? { pairing: input.pairing } : {};
+=======
+  const inviteField: { invite?: string } =
+    typeof input.invite === "string" && input.invite.length > 0 ? { invite: input.invite } : {};
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
   if (input.routeId !== undefined) {
     return {
       v: 3,
@@ -107,7 +124,11 @@ export function buildConnectionOffer(input: {
       daemonPublicKeyB64: input.daemonPublicKeyB64,
       relay: { ...relay, routeId: input.routeId },
       ...minimumSecurity,
+<<<<<<< HEAD
       ...pairing,
+=======
+      ...inviteField,
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
     };
   }
   return {
@@ -116,7 +137,11 @@ export function buildConnectionOffer(input: {
     daemonPublicKeyB64: input.daemonPublicKeyB64,
     relay,
     ...minimumSecurity,
+<<<<<<< HEAD
     ...pairing,
+=======
+    ...inviteField,
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
   };
 }
 
@@ -168,7 +193,14 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
   if (record.minimumSecurityMode !== undefined && record.minimumSecurityMode !== "protected") {
     throw new Error("Invalid connection offer minimumSecurityMode");
   }
+  if (
+    record.invite !== undefined &&
+    (typeof record.invite !== "string" || record.invite.length === 0)
+  ) {
+    throw new Error("Invalid connection offer invite");
+  }
   const minimumSecurityMode = record.minimumSecurityMode === "protected" ? "protected" : undefined;
+  const invite = typeof record.invite === "string" ? record.invite : undefined;
   const relay = parseBaseConnectionOfferRelay(record.relay);
   let routeId: string | undefined;
   if (record.v === 3) {
@@ -185,7 +217,11 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
     useTls: relay.useTls,
     routeId,
     minimumSecurityMode,
+<<<<<<< HEAD
     pairing: parseOfferPairing(record.pairing),
+=======
+    invite,
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
   });
 }
 

@@ -8,7 +8,7 @@ import {
   waitForTimelineGeometryToSettle,
 } from "../support/helpers/timeline-pagination";
 import { getActiveTabTestId } from "../support/helpers/launcher";
-import type { Page, Locator } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
@@ -73,22 +73,17 @@ async function rowsBetweenLatestSummaryAndReply(
 
 /** The latest turn's summary line is a chat row of its own, sitting apart from its prompt. */
 async function expectSummaryLineSitsApartFromPrompt(page: Page) {
-  const summaryRow = () =>
-    page.evaluate(() => {
-      const latest = (testId: string) =>
-        [...document.querySelectorAll(`[data-testid="${testId}"]`)].at(-1)!;
-      const summary = latest("turn-summary");
-      const row = summary.closest("[data-message-id]")!;
-      return {
-        sharesRowWithPrompt: row.querySelector("[data-testid=user-message]") !== null,
-        gapBelowPrompt: Math.round(
-          summary.getBoundingClientRect().top -
-            latest("user-message").getBoundingClientRect().bottom,
-        ),
-      };
-    });
-  await expect.poll(summaryRow).toMatchObject({ sharesRowWithPrompt: false });
-  expect((await summaryRow()).gapBelowPrompt).toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const latest = (testId: string) =>
+          [...document.querySelectorAll(`[data-testid="${testId}"]`)].at(-1)!;
+        const summary = latest("turn-summary");
+        const row = summary.closest("[data-message-id]")!;
+        return row.querySelector("[data-testid=user-message]") !== null;
+      }),
+    )
+    .toBe(false);
 }
 
 async function groupedToolsInsideLatestTurn(page: Page): Promise<string[]> {
@@ -106,57 +101,22 @@ async function groupedToolsInsideLatestTurn(page: Page): Promise<string[]> {
   });
 }
 
-async function expectCompactMessageToggle(prompt: Locator, label: string) {
-  const button = prompt.getByRole("button", { name: label, exact: true });
-  const text = prompt.getByText(label, { exact: true });
-  await expect
-    .poll(
-      async () => {
-        const control = (await button.boundingBox())!;
-        const glyphs = (await text.boundingBox())!;
-        return control.height - glyphs.height;
-      },
-      { message: "The inline toggle adds no vertical space beyond its text" },
-    )
-    .toBe(0);
-}
-
 async function expandAndCollapseLongPrompt(page: Page) {
   const prompt = page.getByTestId("user-message").last();
-  const before = await prompt.boundingBox();
-  const text = prompt.locator('[data-message-text="true"]');
-  const messageLeft = (await text.boundingBox())!.x;
-  await expect
-    .poll(async () => (await prompt.getByText("Show more", { exact: true }).boundingBox())!.x)
-    .toBe(messageLeft);
-  await expectCompactMessageToggle(prompt, "Show more");
-  await prompt.getByRole("button", { name: "Show more", exact: true }).click();
-  await expect(prompt.getByRole("button", { name: "Show less", exact: true })).toBeVisible();
-  await expect
-    .poll(async () => (await prompt.getByText("Show less", { exact: true }).boundingBox())!.x)
-    .toBe(messageLeft);
-  await expect
-    .poll(async () => (await prompt.boundingBox())?.height ?? 0)
-    .toBeGreaterThan(before!.height);
-  await expectCompactMessageToggle(prompt, "Show less");
-  await prompt.getByRole("button", { name: "Show less", exact: true }).click();
-  await expect.poll(async () => (await prompt.boundingBox())?.height ?? 0).toBe(before!.height);
-  await prompt.scrollIntoViewIfNeeded();
-  const bounds = (await prompt.boundingBox())!;
-  const body = (await text.boundingBox())!;
-  await page.screenshot({
-    path: "/tmp/message-toggle-aligned.png",
-    clip: {
-      x: body.x - 16,
-      y: bounds.y,
-      width: bounds.x + bounds.width - body.x + 16,
-      height: bounds.height,
-    },
-  });
+  const showMore = prompt.getByRole("button", { name: "Show more", exact: true });
+  const showLess = prompt.getByRole("button", { name: "Show less", exact: true });
+  await expect(showMore).toBeVisible();
+  await expect(showLess).toHaveCount(0);
+  await showMore.click();
+  await expect(showLess).toBeVisible();
+  await expect(showMore).toHaveCount(0);
+  await showLess.click();
+  await expect(showMore).toBeVisible();
+  await expect(showLess).toHaveCount(0);
 }
 
 test.describe("Turn collapse", () => {
-  test("folds work before a plugin-rendered reply and reopens it", async ({ page }, info) => {
+  test("folds work before a plugin-rendered reply and reopens it", async ({ page }) => {
     test.setTimeout(120_000);
     await useChatDisplay(page, "collapseTurns");
     const agent = await seedMockAgentWorkspace({
@@ -199,7 +159,6 @@ export default function contribute(client) {
             await expect(summary).toBeVisible();
             await expect(reply).toContainText("(end of synthetic stream)");
             await expect.poll(() => rowsBetweenLatestSummaryAndReply(page, "plugin-reply")).toBe(0);
-            await page.screenshot({ path: info.outputPath(`plugin-reply-folded-${width}.png`) });
             await summary.click();
             await expect
               .poll(() => rowsBetweenLatestSummaryAndReply(page, "plugin-reply"))
@@ -242,8 +201,6 @@ export default function contribute(client) {
       await summary.click();
       await expect.poll(() => rowsBetweenLatestSummaryAndReply(page)).toBeGreaterThan(0);
       await expect(summary).toBeInViewport();
-      await summary.evaluate((element) => element.scrollIntoView({ block: "start" }));
-      await page.screenshot({ path: "/tmp/turn-rail-aligned.png" });
       await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
 
       await summary.click();
@@ -273,7 +230,7 @@ test("received messages show their sender and open that agent", async ({ page })
     });
     await recipient.client.sendAgentMessage(
       recipient.agentId,
-      "I reviewed the turn-grouping changes. Heartbeats now keep their own timing footer, and the previous response stays visible.",
+      'I reviewed the turn-grouping changes in @"docs/release notes.md". Heartbeats now keep their own timing footer, and the previous response stays visible.',
       { sourceAgentId: sender.id },
     );
     await openAgentRoute(page, recipient);
@@ -281,17 +238,18 @@ test("received messages show their sender and open that agent", async ({ page })
     await openReceivedUpdate(page);
     const attribution = page.getByRole("button", { name: "Sent by Reviewer", exact: true });
     await expect(attribution).toBeVisible();
+<<<<<<< HEAD
     expect((await attribution.boundingBox())!.height).toBeGreaterThanOrEqual(48);
     await expect(page.getByTestId("user-message").filter({ has: attribution })).toContainText(
       "I reviewed the turn-grouping changes.",
+=======
+    // Another agent's notification reads as written: a person's prompt alone gets pills.
+    const received = page.getByTestId("user-message").filter({ has: attribution });
+    await expect(received).toContainText(
+      'I reviewed the turn-grouping changes in @"docs/release notes.md".',
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
     );
-    const labelColor = await attribution
-      .getByText("Sent by Reviewer", { exact: true })
-      .evaluate((element) => getComputedStyle(element).color);
-    await expect(attribution.locator("svg")).toHaveCSS("fill", labelColor);
-    await expectSenderAlignedWithBubble(attribution);
-    await attribution.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: "/tmp/sender-attribution.png" });
+    await expect(received.getByTestId("prompt-token-pill")).toHaveCount(0);
     await attribution.click();
     await expect.poll(() => getActiveTabTestId(page)).toContain(sender.id);
   } finally {
@@ -325,7 +283,7 @@ async function callPaseoToolAs(
 
 test("a delegated child holds its compact finish notice until its own delegate settles", async ({
   page,
-}, testInfo) => {
+}) => {
   const frames: string[] = [];
   page.on("websocket", (socket) => {
     const decode = createWsTextFrameDecoder();
@@ -373,8 +331,6 @@ test("a delegated child holds its compact finish notice until its own delegate s
     await expect(page.getByText(/still working/i)).toHaveCount(0);
     await expect(page.getByText(/Sent by/)).toHaveCount(0);
     await expect(page.getByText(/<agent-response>/)).toHaveCount(0);
-    await finished.last().scrollIntoViewIfNeeded();
-    await page.screenshot({ path: testInfo.outputPath("child-notices.png") });
     // Notification events stay on the daemon: clients get only plain tool calls.
     expect(frames.filter((frame) => frame.includes('"agentMessage"'))).toEqual([]);
     expect(childNoticeFrames().some((frame) => frame.includes('"name":"agent_finished"'))).toBe(
@@ -388,6 +344,7 @@ test("a delegated child holds its compact finish notice until its own delegate s
   }
 });
 
+<<<<<<< HEAD
 test("long sender attribution stays on one line in compact chat", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() =>
@@ -443,6 +400,8 @@ declare global {
   }
 }
 
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
 async function seedReceivedReviewWithToolTurn() {
   const recipient = await seedMockAgentWorkspace({
     repoPrefix: "preview-clip-",
@@ -467,56 +426,7 @@ async function seedReceivedReviewWithToolTurn() {
   return recipient;
 }
 
-/** Samples the received message's bubble on every animation frame until stopped. */
-async function watchReceivedMessagePreview(page: Page, senderLabel: string): Promise<void> {
-  await page.evaluate((label) => {
-    const findBubble = () =>
-      [...document.querySelectorAll("[data-testid=user-message]")].find((row) =>
-        row.textContent?.includes(label),
-      ) ?? null;
-    const initialFade = findBubble()?.querySelector("svg") ?? null;
-    if (!initialFade) throw new Error(`No faded bubble for ${label}`);
-    const framesWithoutClip: number[] = [];
-    const framesRemounted: number[] = [];
-    let frame = 0;
-    let running = true;
-    const sample = () => {
-      if (!running) return;
-      const bubble = findBubble();
-      const fade = bubble?.querySelector("svg") ?? null;
-      if (!fade || !bubble?.textContent?.includes("Show more")) framesWithoutClip.push(frame);
-      else if (fade !== initialFade) framesRemounted.push(frame);
-      frame += 1;
-      requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-    window.__paseoMessagePreviewWatch = {
-      stop() {
-        running = false;
-        return { framesWithoutClip, framesRemounted };
-      },
-    };
-  }, senderLabel);
-}
-
-async function expectReceivedMessagePreviewUndisturbed(page: Page): Promise<void> {
-  // Give the opened turn's layout a few frames to settle before judging.
-  await page.evaluate(
-    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-  );
-  const watch = await page.evaluate(() => window.__paseoMessagePreviewWatch!.stop());
-  expect(
-    watch.framesWithoutClip,
-    "the preview fade and Show more control stay on every frame",
-  ).toEqual([]);
-  expect(watch.framesRemounted, "the preview keeps its DOM node (no remount)").toEqual([]);
-}
-
-// Opening a turn must not rebuild its host row: the preview above the summary loses its
-// measured height when remounted, which drops the fade and "Show more" for a frame.
-test("opening a turn keeps the received message above it clipped on every frame", async ({
-  page,
-}) => {
+test("opening a turn keeps the received message above it collapsed", async ({ page }) => {
   await useChatDisplay(page, "collapseTurns");
   const recipient = await seedReceivedReviewWithToolTurn();
   try {
@@ -529,19 +439,28 @@ test("opening a turn keeps the received message above it clipped on every frame"
     const bubble = page
       .getByTestId("user-message")
       .filter({ has: page.getByRole("button", { name: "Sent by Reviewer", exact: true }) });
-    await expect(bubble.getByRole("button", { name: "Show more", exact: true })).toBeVisible();
+    const showMore = bubble.getByRole("button", { name: "Show more", exact: true });
+    await expect(showMore).toBeVisible();
 
+<<<<<<< HEAD
     await watchReceivedMessagePreview(page, "Sent by Reviewer");
     // Fulcra keeps the work after another agent's news unfolded, so the row to open is the
     // command group itself (upstream: a folded turn summary).
     await page.getByRole("button", { name: "Ran 7 commands", exact: true }).click();
+=======
+    await page
+      .getByTestId("turn-summary")
+      .getByRole("button", { name: "Ran 7 commands", exact: true })
+      .click();
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
     await expect(page.getByText("echo stress-6", { exact: true })).toBeVisible();
-    await expectReceivedMessagePreviewUndisturbed(page);
+    await expect(showMore).toBeVisible();
   } finally {
     await recipient.cleanup();
   }
 });
 
+<<<<<<< HEAD
 /** Fulcra groups a message from another agent into one row; pressing it shows message and sender. */
 async function openReceivedUpdate(page: Page) {
   await page.getByTestId("update-preview").first().click();
@@ -577,6 +496,8 @@ async function expectSenderAlignedWithBubble(attribution: Locator) {
   ).toBeLessThanOrEqual(1);
 }
 
+=======
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
 async function seedWholeTurnHistory() {
   const agent = await seedMockAgentWorkspace({
     repoPrefix: "whole-turn-history-",
@@ -632,13 +553,11 @@ async function returnToExpandedSummary(page: Page, summary: Locator) {
 
 async function expectInitialFillIsConcealed(page: Page) {
   await expect(page.getByTestId("agent-initial-fill")).toBeVisible();
-  await expect(page.getByTestId("agent-chat-scroll")).toHaveCSS("opacity", "0");
 }
 
 async function expectFilledChatAtBottom(page: Page) {
   await expect(page.getByTestId("agent-initial-fill")).toBeHidden();
   const chat = page.getByTestId("agent-chat-scroll");
-  await expect(chat).toHaveCSS("opacity", "1");
   await expect
     .poll(() =>
       chat.evaluate((element) => ({
@@ -666,7 +585,6 @@ test("fills collapsed history before revealing a fresh chat", async ({ page }) =
     await expectFilledChatAtBottom(page);
     await page.setViewportSize({ width: 1280, height: 8000 });
     await history.expectRequestedPages(3);
-    await expect(page.getByTestId("agent-chat-scroll")).toHaveCSS("opacity", "1");
     await expect(page.getByTestId("agent-initial-fill")).toBeHidden();
     history.releasePage(3);
     await history.expectSettledWithRequestedPages(3);

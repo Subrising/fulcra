@@ -1,3 +1,4 @@
+import { readLines } from "./read-lines.js";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import { randomBytes } from "node:crypto";
@@ -63,9 +64,13 @@ export class MspConnection {
     this.child.stderr.on("data", (chunk: string) => {
       this.stderr = (this.stderr + chunk).slice(-8192);
     });
+<<<<<<< HEAD
     // Split at "\n" only: node:readline also splits at U+2028 and U+2029 inside a message.
     let pending = "";
     const receiveLine = (line: string) => {
+=======
+    const lines = readLines(this.child.stdout, (line) => {
+>>>>>>> refs/remotes/upstream/tags/v0.23.0
       try {
         this.receive(frameSchema.parse(JSON.parse(line)));
       } catch (error) {
